@@ -201,3 +201,23 @@ python3 doc/measurements/sorp_random_points.py --depth-mat BLOCK_RUN/dat/blk.mat
 ```sh
 doc/measurements/triad_dewit_repeat.sh BUILD_OMP/bin/swan.exe 8 10 /tmp/dewit 12-15
 ```
+
+### A change that should leave the output as it was
+
+- `compare_builds.py`: runs the example decks and 51 small decks that it
+  writes itself with two builds, and compares every output file byte for
+  byte: the serial build before the change against the serial build after
+  it, and against the OpenMP builds on one, two and four threads. The small
+  decks reach paths that no example deck reaches (a current on a
+  curvilinear and on an unstructured grid, a sector, obstacles, the budgets
+  as output, the S&L scheme, the limiters on the propagation velocities).
+  Used for the commits of 21 November 2026 in
+  [speed-vs-upstream.md](../../benchmarks/speed-vs-upstream.md), with
+  `51fa9a9` as the build before.
+
+```sh
+python3 doc/measurements/compare_builds.py \
+    --reference-serial BEFORE/bin/swan.exe --reference-openmp BEFORE_OMP/bin/swan.exe \
+    --serial AFTER/bin/swan.exe --openmp AFTER_OMP/bin/swan.exe \
+    --work /tmp/compare --cpus 0,2,4,6 [--skip-slow] [--large-mesh]
+```

@@ -305,7 +305,12 @@ pinned cores, about a minute and a half for a run of 37 iterations
 207 s at `e68e9be`). On 15 November 2026, at `2466aa4`, the same run took 85 s,
 against 236 s at `e68e9be` and 152 s (35 iterations) for the operational
 binary RWS 41.31A.1, which is an Intel build (one run each on four threads,
-under WSL2 on CPUs 0, 2, 4 and 6, because that binary is a Linux program). Use them only for questions about that deck itself, never as a check
+under WSL2 on CPUs 0, 2, 4 and 6, because that binary is a Linux program).
+On 21 November 2026, under Windows on four performance cores, it took 77 s
+with the source of `eac0131` against 80 s at `51fa9a9` (medians of six
+runs), and 193 s against 210 s on one thread. On six threads it was no
+faster than on four that evening, for either program, with the laptop in
+use (benchmarks/speed-vs-upstream.md). Use them only for questions about that deck itself, never as a check
 of a code change. Before starting one, work out the run time and say it, and
 give each process its own cores (`taskset`); `OMP_PROC_BIND` alone puts the
 threads of every process on the same first cores.
@@ -425,6 +430,23 @@ Two measured facts to keep in mind when looking for speed:
   answer: on Voordelta by up to 11 cm in Hsig at the deck's own stop and by
   up to 22 cm after 200 iterations, on the operational so-rp deck by up to
   5 mm.
+- **An instruction count is not a time.** On Voordelta at `51fa9a9`,
+  clearing memory was 16% of the instructions that callgrind counts and 5%
+  of the time in a `perf` profile; the limiter `PHILIM` was 3% of the
+  instructions and 7% of the time (21 November 2026). A clear is a few fast
+  instructions per cache line; the limiter was a test per bin that mostly
+  says no. An instruction count compares two forms of the same loop well.
+  To find where the time goes, or whether a change is worth its code,
+  profile under WSL (`perf record -e cpu-clock:u`) and then time under
+  Windows. The commits of 21 November (`eac0131`)
+  take 5% off Voordelta, a quarter off a run on an unstructured grid and a
+  quarter off a run with ST6 (benchmarks/speed-vs-upstream.md). With them
+  the fork runs Voordelta 3.2 times as fast as upstream on one core with
+  both built at `-O3`, 3.3 to 3.4 times with MPI on one to six processes
+  and 2.6 to 3.5 times with OpenMP, and 3.5 to 5.0 times as fast as
+  upstream as it builds itself (same day, source of `eac0131`, under
+  Windows on the performance cores; the OpenMP runs on four and six
+  threads spread by up to 40% because the laptop was in use).
 
 ## Convergence: "converged" is not the same as "stopped changing"
 

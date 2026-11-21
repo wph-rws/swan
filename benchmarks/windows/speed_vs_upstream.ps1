@@ -66,7 +66,8 @@ param(
     [int[]] $UpstreamWorkers,
     # Leave out the speed part (to measure only the residual).
     [switch] $SkipSpeed,
-    # Directory with the deck and its input files. All files are copied.
+    # Directory with the deck and its input files. All files and
+    # subdirectories are copied.
     [Parameter(Mandatory = $true)] [string] $DeckDir,
     # Name of the deck in -DeckDir. It is copied to INPUT.
     [string] $DeckFile = 'voordelta.swn',
@@ -190,7 +191,7 @@ function Invoke-SwanRun([string] $Exe, [int[]] $Cpus, [string] $Name, [string] $
     $work = Join-Path $WorkRoot $Name
     if (Test-Path $work) { Remove-Item -Recurse -Force $work }
     New-Item -ItemType Directory -Force -Path $work | Out-Null
-    Copy-Item -Path (Join-Path $DeckDir '*') -Destination $work
+    Copy-Item -Recurse -Path (Join-Path $DeckDir '*') -Destination $work
     $deck = Get-Content (Join-Path $DeckDir $DeckFile)
     if ($ExtraLine) {
         $at = 0

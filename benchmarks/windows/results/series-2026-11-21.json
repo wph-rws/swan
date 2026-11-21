@@ -1,0 +1,3928 @@
+{
+ "sorp-base-c4-omp": {
+  "logical_cpus": [
+   {
+    "logical_cpu": 12,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 14,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 16,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 18,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 10,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 0,
+    "performance_core": true
+   }
+  ],
+  "machine": [
+   {
+    "when": "before",
+    "time": "2026-11-21T18:50:59",
+    "on_mains": true,
+    "load_percent": [
+     0,
+     0,
+     7,
+     3,
+     5
+    ]
+   },
+   {
+    "when": "after",
+    "time": "2026-11-21T18:51:42",
+    "on_mains": true,
+    "load_percent": [
+     5,
+     0,
+     6,
+     5,
+     0
+    ]
+   }
+  ],
+  "speed": [
+   {
+    "workers": 1,
+    "cpus": "12",
+    "upstream_median_s": 0.78,
+    "fork_median_s": 0.69,
+    "factor": 1.13,
+    "upstream_s": [
+     0.765,
+     0.749,
+     0.779,
+     0.764,
+     0.921,
+     0.79,
+     0.801,
+     0.763,
+     0.79
+    ],
+    "fork_s": [
+     0.8,
+     0.705,
+     0.688,
+     0.661,
+     0.704,
+     0.71,
+     0.668,
+     0.671,
+     0.67
+    ]
+   },
+   {
+    "workers": 2,
+    "cpus": "12 14",
+    "upstream_median_s": 0.51,
+    "fork_median_s": 0.46,
+    "factor": 1.11,
+    "upstream_s": [
+     0.462,
+     0.989,
+     0.472,
+     0.592,
+     0.474,
+     0.524,
+     0.511,
+     0.463,
+     0.572
+    ],
+    "fork_s": [
+     0.402,
+     0.46,
+     0.422,
+     0.497,
+     0.519,
+     0.422,
+     0.887,
+     0.407,
+     0.463
+    ]
+   },
+   {
+    "workers": 4,
+    "cpus": "12 14 16 18",
+    "upstream_median_s": 0.3,
+    "fork_median_s": 0.28,
+    "factor": 1.09,
+    "upstream_s": [
+     0.318,
+     0.304,
+     0.298,
+     0.326,
+     0.3,
+     0.295,
+     0.424,
+     0.305,
+     0.36
+    ],
+    "fork_s": [
+     0.254,
+     0.432,
+     0.243,
+     0.396,
+     0.28,
+     0.271,
+     0.256,
+     0.283,
+     0.306
+    ]
+   },
+   {
+    "workers": 6,
+    "cpus": "12 14 16 18 10 0",
+    "upstream_median_s": 0.28,
+    "fork_median_s": 0.26,
+    "factor": 1.06,
+    "upstream_s": [
+     0.275,
+     0.272,
+     1.309,
+     0.312,
+     0.281,
+     0.273,
+     0.407,
+     0.257,
+     0.274
+    ],
+    "fork_s": [
+     0.26,
+     0.27,
+     0.377,
+     0.242,
+     0.259,
+     0.265,
+     0.313,
+     0.212,
+     0.227
+    ]
+   }
+  ],
+  "all_runs_same_answer": true,
+  "failed_runs": 0
+ },
+ "sorp-c4-p3-omp": {
+  "logical_cpus": [
+   {
+    "logical_cpu": 12,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 14,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 16,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 18,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 10,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 0,
+    "performance_core": true
+   }
+  ],
+  "machine": [
+   {
+    "when": "before",
+    "time": "2026-11-21T18:20:57",
+    "on_mains": true,
+    "load_percent": [
+     4,
+     0,
+     4,
+     6,
+     8
+    ]
+   },
+   {
+    "when": "after",
+    "time": "2026-11-21T18:21:56",
+    "on_mains": true,
+    "load_percent": [
+     13,
+     1,
+     0,
+     4,
+     4
+    ]
+   }
+  ],
+  "speed": [
+   {
+    "workers": 1,
+    "cpus": "12",
+    "upstream_median_s": 0.68,
+    "fork_median_s": 0.64,
+    "factor": 1.06,
+    "upstream_s": [
+     0.683,
+     0.662,
+     0.669,
+     0.684,
+     0.713,
+     0.664,
+     0.693,
+     0.678,
+     0.675,
+     0.662,
+     0.678,
+     0.687,
+     0.69,
+     0.669,
+     0.681
+    ],
+    "fork_s": [
+     0.641,
+     0.633,
+     0.64,
+     0.648,
+     0.639,
+     0.624,
+     0.635,
+     0.663,
+     0.628,
+     0.632,
+     0.632,
+     0.642,
+     0.667,
+     0.64,
+     0.653
+    ]
+   },
+   {
+    "workers": 2,
+    "cpus": "12 14",
+    "upstream_median_s": 0.42,
+    "fork_median_s": 0.43,
+    "factor": 0.99,
+    "upstream_s": [
+     0.412,
+     0.415,
+     0.419,
+     0.435,
+     0.419,
+     0.445,
+     0.477,
+     0.412,
+     0.417,
+     0.48,
+     0.472,
+     0.505,
+     0.422,
+     0.423,
+     0.405
+    ],
+    "fork_s": [
+     0.416,
+     0.41,
+     0.576,
+     0.426,
+     0.382,
+     0.474,
+     0.445,
+     0.444,
+     0.395,
+     0.535,
+     0.462,
+     0.458,
+     0.402,
+     0.388,
+     0.389
+    ]
+   },
+   {
+    "workers": 4,
+    "cpus": "12 14 16 18",
+    "upstream_median_s": 0.27,
+    "fork_median_s": 0.27,
+    "factor": 1.02,
+    "upstream_s": [
+     0.499,
+     0.296,
+     0.276,
+     0.471,
+     0.278,
+     0.279,
+     0.271,
+     0.269,
+     0.254,
+     0.263,
+     0.286,
+     0.273,
+     0.252,
+     0.252,
+     0.257
+    ],
+    "fork_s": [
+     0.27,
+     0.247,
+     0.268,
+     0.247,
+     0.26,
+     0.254,
+     0.305,
+     0.254,
+     0.382,
+     0.257,
+     0.26,
+     0.303,
+     0.268,
+     0.285,
+     0.271
+    ]
+   },
+   {
+    "workers": 6,
+    "cpus": "12 14 16 18 10 0",
+    "upstream_median_s": 0.23,
+    "fork_median_s": 0.23,
+    "factor": 1,
+    "upstream_s": [
+     0.303,
+     0.224,
+     0.222,
+     0.231,
+     0.232,
+     0.225,
+     0.296,
+     0.223,
+     0.314,
+     0.251,
+     0.229,
+     0.218,
+     0.242,
+     0.302,
+     0.223
+    ],
+    "fork_s": [
+     0.237,
+     0.223,
+     0.212,
+     0.232,
+     1.411,
+     0.252,
+     0.241,
+     0.221,
+     0.228,
+     0.226,
+     0.261,
+     0.236,
+     0.227,
+     1.188,
+     0.211
+    ]
+   }
+  ],
+  "all_runs_same_answer": true,
+  "failed_runs": 0
+ },
+ "sorp-c4-p3-ser": {
+  "logical_cpus": [
+   {
+    "logical_cpu": 12,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 14,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 16,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 18,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 10,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 0,
+    "performance_core": true
+   }
+  ],
+  "machine": [
+   {
+    "when": "before",
+    "time": "2026-11-21T18:31:39",
+    "on_mains": true,
+    "load_percent": [
+     4,
+     0,
+     0,
+     8,
+     6
+    ]
+   },
+   {
+    "when": "after",
+    "time": "2026-11-21T18:31:55",
+    "on_mains": true,
+    "load_percent": [
+     6,
+     9,
+     2,
+     15,
+     1
+    ]
+   }
+  ],
+  "speed": [
+   {
+    "workers": 1,
+    "cpus": "12",
+    "upstream_median_s": 0.66,
+    "fork_median_s": 0.63,
+    "factor": 1.06,
+    "upstream_s": [
+     0.68,
+     0.666,
+     0.662,
+     0.655,
+     0.665,
+     0.659,
+     0.671
+    ],
+    "fork_s": [
+     0.625,
+     0.634,
+     0.622,
+     0.635,
+     0.627,
+     0.628,
+     0.626
+    ]
+   }
+  ],
+  "all_runs_same_answer": true,
+  "failed_runs": 0
+ },
+ "sorp-e68-c4-omp": {
+  "logical_cpus": [
+   {
+    "logical_cpu": 12,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 14,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 16,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 18,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 10,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 0,
+    "performance_core": true
+   }
+  ],
+  "machine": [
+   {
+    "when": "before",
+    "time": "2026-11-21T18:59:40",
+    "on_mains": true,
+    "load_percent": [
+     5,
+     0,
+     6,
+     11,
+     8
+    ]
+   },
+   {
+    "when": "after",
+    "time": "2026-11-21T19:00:39",
+    "on_mains": true,
+    "load_percent": [
+     8,
+     0,
+     2,
+     5,
+     3
+    ]
+   }
+  ],
+  "speed": [
+   {
+    "workers": 1,
+    "cpus": "12",
+    "upstream_median_s": 1.81,
+    "fork_median_s": 0.67,
+    "factor": 2.69,
+    "upstream_s": [
+     1.824,
+     1.787,
+     1.781,
+     1.81,
+     1.828,
+     1.775,
+     1.782,
+     1.842,
+     1.817
+    ],
+    "fork_s": [
+     0.663,
+     0.663,
+     0.664,
+     0.683,
+     0.688,
+     0.697,
+     0.667,
+     0.685,
+     0.672
+    ]
+   },
+   {
+    "workers": 2,
+    "cpus": "12 14",
+    "upstream_median_s": 1.05,
+    "fork_median_s": 0.47,
+    "factor": 2.23,
+    "upstream_s": [
+     1.053,
+     1.043,
+     1.03,
+     1.024,
+     1.028,
+     1.091,
+     1.115,
+     1.105,
+     1.072
+    ],
+    "fork_s": [
+     0.459,
+     0.495,
+     0.473,
+     0.418,
+     0.429,
+     0.49,
+     0.479,
+     0.41,
+     0.489
+    ]
+   },
+   {
+    "workers": 4,
+    "cpus": "12 14 16 18",
+    "upstream_median_s": 0.58,
+    "fork_median_s": 0.27,
+    "factor": 2.19,
+    "upstream_s": [
+     0.562,
+     0.582,
+     0.592,
+     0.581,
+     0.609,
+     0.587,
+     0.596,
+     0.569,
+     0.566
+    ],
+    "fork_s": [
+     0.253,
+     0.252,
+     0.27,
+     0.274,
+     0.259,
+     0.271,
+     0.253,
+     0.294,
+     0.266
+    ]
+   },
+   {
+    "workers": 6,
+    "cpus": "12 14 16 18 10 0",
+    "upstream_median_s": 0.52,
+    "fork_median_s": 0.26,
+    "factor": 2.01,
+    "upstream_s": [
+     0.494,
+     0.532,
+     0.522,
+     0.474,
+     0.49,
+     0.518,
+     0.469,
+     0.678,
+     0.533
+    ],
+    "fork_s": [
+     0.268,
+     0.258,
+     0.241,
+     0.232,
+     0.269,
+     0.258,
+     0.241,
+     0.235,
+     0.277
+    ]
+   }
+  ],
+  "all_runs_same_answer": true,
+  "failed_runs": 0
+ },
+ "sorp-p1-p2-omp": {
+  "logical_cpus": [
+   {
+    "logical_cpu": 12,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 14,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 16,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 18,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 10,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 0,
+    "performance_core": true
+   }
+  ],
+  "machine": [
+   {
+    "when": "before",
+    "time": "2026-11-21T17:40:27",
+    "on_mains": true,
+    "load_percent": [
+     7,
+     4,
+     0,
+     2,
+     7
+    ]
+   },
+   {
+    "when": "after",
+    "time": "2026-11-21T17:41:27",
+    "on_mains": true,
+    "load_percent": [
+     9,
+     3,
+     5,
+     6,
+     1
+    ]
+   }
+  ],
+  "speed": [
+   {
+    "workers": 1,
+    "cpus": "12",
+    "upstream_median_s": 0.66,
+    "fork_median_s": 0.64,
+    "factor": 1.02,
+    "upstream_s": [
+     0.631,
+     0.637,
+     0.659,
+     0.636,
+     0.642,
+     0.656,
+     0.639,
+     0.651,
+     0.666,
+     0.845,
+     0.659,
+     0.635,
+     0.655,
+     0.671,
+     0.659
+    ],
+    "fork_s": [
+     0.637,
+     0.63,
+     0.641,
+     0.632,
+     0.649,
+     0.645,
+     0.639,
+     0.72,
+     0.644,
+     0.674,
+     0.644,
+     0.648,
+     0.649,
+     0.656,
+     0.638
+    ]
+   },
+   {
+    "workers": 2,
+    "cpus": "12 14",
+    "upstream_median_s": 0.42,
+    "fork_median_s": 0.43,
+    "factor": 0.98,
+    "upstream_s": [
+     0.38,
+     0.382,
+     0.421,
+     0.391,
+     0.441,
+     0.433,
+     0.439,
+     0.386,
+     0.464,
+     0.408,
+     0.484,
+     0.434,
+     0.459,
+     0.388,
+     0.389
+    ],
+    "fork_s": [
+     0.39,
+     0.404,
+     0.482,
+     0.392,
+     0.445,
+     0.47,
+     0.585,
+     0.391,
+     0.433,
+     0.512,
+     0.448,
+     0.421,
+     0.428,
+     0.404,
+     0.389
+    ]
+   },
+   {
+    "workers": 4,
+    "cpus": "12 14 16 18",
+    "upstream_median_s": 0.26,
+    "fork_median_s": 0.26,
+    "factor": 0.98,
+    "upstream_s": [
+     0.289,
+     0.243,
+     0.257,
+     0.246,
+     0.248,
+     0.242,
+     0.304,
+     0.24,
+     0.256,
+     0.257,
+     0.284,
+     0.254,
+     0.256,
+     0.252,
+     0.264
+    ],
+    "fork_s": [
+     0.261,
+     0.244,
+     0.261,
+     0.255,
+     0.255,
+     0.238,
+     0.299,
+     0.266,
+     0.249,
+     0.26,
+     0.275,
+     0.273,
+     0.278,
+     0.254,
+     0.25
+    ]
+   },
+   {
+    "workers": 6,
+    "cpus": "12 14 16 18 10 0",
+    "upstream_median_s": 0.23,
+    "fork_median_s": 0.24,
+    "factor": 0.97,
+    "upstream_s": [
+     0.209,
+     0.299,
+     0.222,
+     0.219,
+     0.208,
+     0.223,
+     0.233,
+     1.274,
+     0.219,
+     1.346,
+     0.287,
+     0.229,
+     0.256,
+     0.222,
+     0.233
+    ],
+    "fork_s": [
+     0.231,
+     0.244,
+     0.221,
+     0.253,
+     0.254,
+     0.226,
+     0.248,
+     0.23,
+     0.231,
+     0.381,
+     0.254,
+     1.134,
+     0.22,
+     0.237,
+     0.216
+    ]
+   }
+  ],
+  "all_runs_same_answer": true,
+  "failed_runs": 0
+ },
+ "sorp-p3-g-omp": {
+  "logical_cpus": [
+   {
+    "logical_cpu": 12,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 14,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 16,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 18,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 10,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 0,
+    "performance_core": true
+   }
+  ],
+  "machine": [
+   {
+    "when": "before",
+    "time": "2026-11-21T18:37:10",
+    "on_mains": true,
+    "load_percent": [
+     12,
+     1,
+     15,
+     7,
+     13
+    ]
+   },
+   {
+    "when": "after",
+    "time": "2026-11-21T18:38:08",
+    "on_mains": true,
+    "load_percent": [
+     4,
+     0,
+     5,
+     2,
+     3
+    ]
+   }
+  ],
+  "speed": [
+   {
+    "workers": 1,
+    "cpus": "12",
+    "upstream_median_s": 0.64,
+    "fork_median_s": 0.63,
+    "factor": 1.01,
+    "upstream_s": [
+     0.616,
+     0.621,
+     0.637,
+     0.632,
+     0.621,
+     0.647,
+     0.634,
+     0.638,
+     0.641,
+     0.637,
+     0.645,
+     0.634,
+     0.655,
+     0.624,
+     0.641
+    ],
+    "fork_s": [
+     0.634,
+     0.681,
+     0.683,
+     0.654,
+     0.612,
+     0.604,
+     0.631,
+     0.641,
+     0.645,
+     0.633,
+     0.632,
+     0.65,
+     0.624,
+     0.625,
+     0.624
+    ]
+   },
+   {
+    "workers": 2,
+    "cpus": "12 14",
+    "upstream_median_s": 0.42,
+    "fork_median_s": 0.41,
+    "factor": 1.01,
+    "upstream_s": [
+     0.371,
+     0.409,
+     0.68,
+     0.526,
+     0.468,
+     0.454,
+     0.469,
+     0.39,
+     0.437,
+     0.384,
+     0.381,
+     0.377,
+     0.391,
+     0.485,
+     0.417
+    ],
+    "fork_s": [
+     0.404,
+     0.405,
+     0.525,
+     0.488,
+     0.394,
+     0.411,
+     0.456,
+     0.374,
+     0.427,
+     0.378,
+     0.441,
+     0.397,
+     0.399,
+     0.52,
+     0.421
+    ]
+   },
+   {
+    "workers": 4,
+    "cpus": "12 14 16 18",
+    "upstream_median_s": 0.25,
+    "fork_median_s": 0.25,
+    "factor": 1.02,
+    "upstream_s": [
+     0.25,
+     0.584,
+     0.239,
+     0.251,
+     0.238,
+     0.261,
+     0.251,
+     0.252,
+     0.252,
+     0.241,
+     0.248,
+     0.294,
+     0.238,
+     0.244,
+     0.255
+    ],
+    "fork_s": [
+     0.242,
+     0.321,
+     0.299,
+     0.259,
+     0.242,
+     0.24,
+     0.235,
+     0.243,
+     0.255,
+     0.251,
+     0.235,
+     0.275,
+     0.245,
+     0.247,
+     0.308
+    ]
+   },
+   {
+    "workers": 6,
+    "cpus": "12 14 16 18 10 0",
+    "upstream_median_s": 0.22,
+    "fork_median_s": 0.23,
+    "factor": 0.97,
+    "upstream_s": [
+     0.222,
+     0.458,
+     0.252,
+     0.29,
+     0.219,
+     0.217,
+     0.206,
+     0.216,
+     0.222,
+     0.226,
+     0.407,
+     0.224,
+     0.221,
+     0.227,
+     0.467
+    ],
+    "fork_s": [
+     0.212,
+     1.123,
+     0.536,
+     0.231,
+     0.218,
+     0.217,
+     0.245,
+     0.212,
+     0.257,
+     0.222,
+     0.236,
+     0.227,
+     0.215,
+     0.267,
+     0.448
+    ]
+   }
+  ],
+  "all_runs_same_answer": true,
+  "failed_runs": 0
+ },
+ "sorp-uvgl-c4-omp": {
+  "logical_cpus": [
+   {
+    "logical_cpu": 12,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 14,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 16,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 18,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 10,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 0,
+    "performance_core": true
+   }
+  ],
+  "machine": [
+   {
+    "when": "before",
+    "time": "2026-11-21T19:10:56",
+    "on_mains": true,
+    "load_percent": [
+     11,
+     11,
+     5,
+     4,
+     4
+    ]
+   },
+   {
+    "when": "after",
+    "time": "2026-11-21T19:12:02",
+    "on_mains": true,
+    "load_percent": [
+     6,
+     5,
+     1,
+     0,
+     11
+    ]
+   }
+  ],
+  "speed": [
+   {
+    "workers": 1,
+    "cpus": "12",
+    "upstream_median_s": 2.2,
+    "fork_median_s": 0.67,
+    "factor": 3.28,
+    "upstream_s": [
+     2.204,
+     2.197,
+     2.317,
+     2.187,
+     2.194,
+     2.15,
+     2.246,
+     2.16,
+     2.22
+    ],
+    "fork_s": [
+     0.68,
+     0.674,
+     0.663,
+     0.697,
+     0.665,
+     0.67,
+     0.654,
+     0.669,
+     0.672
+    ]
+   },
+   {
+    "workers": 2,
+    "cpus": "12 14",
+    "upstream_median_s": 1.29,
+    "fork_median_s": 0.48,
+    "factor": 2.68,
+    "upstream_s": [
+     1.297,
+     1.272,
+     1.276,
+     1.327,
+     1.367,
+     1.294,
+     1.259,
+     1.264,
+     1.29
+    ],
+    "fork_s": [
+     0.531,
+     0.592,
+     0.489,
+     0.46,
+     0.503,
+     0.445,
+     0.467,
+     0.464,
+     0.481
+    ]
+   },
+   {
+    "workers": 4,
+    "cpus": "12 14 16 18",
+    "upstream_median_s": 0.7,
+    "fork_median_s": 0.27,
+    "factor": 2.56,
+    "upstream_s": [
+     0.712,
+     0.681,
+     0.845,
+     0.695,
+     0.699,
+     0.681,
+     0.689,
+     0.709,
+     0.674
+    ],
+    "fork_s": [
+     0.332,
+     0.263,
+     0.272,
+     0.284,
+     0.273,
+     0.256,
+     0.272,
+     0.27,
+     0.27
+    ]
+   },
+   {
+    "workers": 6,
+    "cpus": "12 14 16 18 10 0",
+    "upstream_median_s": 0.57,
+    "fork_median_s": 0.24,
+    "factor": 2.39,
+    "upstream_s": [
+     0.571,
+     0.597,
+     0.562,
+     0.568,
+     0.604,
+     0.558,
+     0.557,
+     0.572,
+     0.594
+    ],
+    "fork_s": [
+     0.27,
+     0.234,
+     0.237,
+     0.242,
+     0.25,
+     0.227,
+     0.275,
+     0.239,
+     0.228
+    ]
+   }
+  ],
+  "all_runs_same_answer": false,
+  "failed_runs": 0
+ },
+ "st6-base-c4-omp": {
+  "logical_cpus": [
+   {
+    "logical_cpu": 12,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 14,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 16,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 18,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 10,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 0,
+    "performance_core": true
+   }
+  ],
+  "machine": [
+   {
+    "when": "before",
+    "time": "2026-11-21T18:51:48",
+    "on_mains": true,
+    "load_percent": [
+     0,
+     2,
+     9,
+     15,
+     0
+    ]
+   },
+   {
+    "when": "after",
+    "time": "2026-11-21T18:52:28",
+    "on_mains": true,
+    "load_percent": [
+     10,
+     12,
+     10,
+     6,
+     18
+    ]
+   }
+  ],
+  "speed": [
+   {
+    "workers": 1,
+    "cpus": "12",
+    "upstream_median_s": 2.39,
+    "fork_median_s": 2.24,
+    "factor": 1.07,
+    "upstream_s": [
+     2.442,
+     2.386,
+     2.382,
+     2.415,
+     2.372,
+     2.393,
+     2.39
+    ],
+    "fork_s": [
+     2.205,
+     2.245,
+     2.241,
+     2.213,
+     2.207,
+     2.288,
+     2.457
+    ]
+   }
+  ],
+  "all_runs_same_answer": true,
+  "failed_runs": 0
+ },
+ "st6-c4-p3-omp": {
+  "logical_cpus": [
+   {
+    "logical_cpu": 12,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 14,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 16,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 18,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 10,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 0,
+    "performance_core": true
+   }
+  ],
+  "machine": [
+   {
+    "when": "before",
+    "time": "2026-11-21T18:46:06",
+    "on_mains": true,
+    "load_percent": [
+     7,
+     6,
+     0,
+     7,
+     0
+    ]
+   },
+   {
+    "when": "after",
+    "time": "2026-11-21T18:47:13",
+    "on_mains": true,
+    "load_percent": [
+     14,
+     0,
+     13,
+     7,
+     15
+    ]
+   }
+  ],
+  "speed": [
+   {
+    "workers": 1,
+    "cpus": "12",
+    "upstream_median_s": 2.21,
+    "fork_median_s": 1.63,
+    "factor": 1.35,
+    "upstream_s": [
+     2.235,
+     2.199,
+     2.213,
+     2.21,
+     2.207,
+     2.211,
+     2.215,
+     2.208,
+     2.218,
+     2.209,
+     2.201,
+     2.229,
+     2.251,
+     2.227,
+     2.193
+    ],
+    "fork_s": [
+     1.738,
+     1.615,
+     1.637,
+     1.634,
+     1.638,
+     1.622,
+     1.623,
+     1.653,
+     1.623,
+     1.663,
+     1.623,
+     1.634,
+     1.66,
+     1.625,
+     1.621
+    ]
+   }
+  ],
+  "all_runs_same_answer": false,
+  "failed_runs": 0
+ },
+ "st6-c4-p3-ser": {
+  "logical_cpus": [
+   {
+    "logical_cpu": 12,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 14,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 16,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 18,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 10,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 0,
+    "performance_core": true
+   }
+  ],
+  "machine": [
+   {
+    "when": "before",
+    "time": "2026-11-21T18:45:26",
+    "on_mains": true,
+    "load_percent": [
+     5,
+     0,
+     0,
+     14,
+     6
+    ]
+   },
+   {
+    "when": "after",
+    "time": "2026-11-21T18:46:00",
+    "on_mains": true,
+    "load_percent": [
+     6,
+     9,
+     0,
+     5,
+     6
+    ]
+   }
+  ],
+  "speed": [
+   {
+    "workers": 1,
+    "cpus": "12",
+    "upstream_median_s": 2.24,
+    "fork_median_s": 1.67,
+    "factor": 1.34,
+    "upstream_s": [
+     2.23,
+     2.297,
+     2.238,
+     2.228,
+     2.25,
+     2.258,
+     2.233
+    ],
+    "fork_s": [
+     1.653,
+     1.74,
+     1.673,
+     1.671,
+     1.713,
+     1.657,
+     1.696
+    ]
+   }
+  ],
+  "all_runs_same_answer": false,
+  "failed_runs": 0
+ },
+ "st6-e68-c4-omp": {
+  "logical_cpus": [
+   {
+    "logical_cpu": 12,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 14,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 16,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 18,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 10,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 0,
+    "performance_core": true
+   }
+  ],
+  "machine": [
+   {
+    "when": "before",
+    "time": "2026-11-21T19:00:45",
+    "on_mains": true,
+    "load_percent": [
+     11,
+     0,
+     6,
+     10,
+     6
+    ]
+   },
+   {
+    "when": "after",
+    "time": "2026-11-21T19:01:36",
+    "on_mains": true,
+    "load_percent": [
+     7,
+     0,
+     1,
+     0,
+     2
+    ]
+   }
+  ],
+  "speed": [
+   {
+    "workers": 1,
+    "cpus": "12",
+    "upstream_median_s": 4.04,
+    "fork_median_s": 2.23,
+    "factor": 1.81,
+    "upstream_s": [
+     4.105,
+     4.044,
+     4.048,
+     3.999,
+     4.048,
+     4.018,
+     4.007
+    ],
+    "fork_s": [
+     2.248,
+     2.252,
+     2.229,
+     2.276,
+     2.232,
+     2.222,
+     2.214
+    ]
+   }
+  ],
+  "all_runs_same_answer": false,
+  "failed_runs": 0
+ },
+ "st6-uvgl-c4-omp": {
+  "logical_cpus": [
+   {
+    "logical_cpu": 12,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 14,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 16,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 18,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 10,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 0,
+    "performance_core": true
+   }
+  ],
+  "machine": [
+   {
+    "when": "before",
+    "time": "2026-11-21T19:12:08",
+    "on_mains": true,
+    "load_percent": [
+     9,
+     5,
+     7,
+     14,
+     0
+    ]
+   },
+   {
+    "when": "after",
+    "time": "2026-11-21T19:13:01",
+    "on_mains": true,
+    "load_percent": [
+     5,
+     0,
+     11,
+     0,
+     6
+    ]
+   }
+  ],
+  "speed": [
+   {
+    "workers": 1,
+    "cpus": "12",
+    "upstream_median_s": 4.34,
+    "fork_median_s": 2.21,
+    "factor": 1.96,
+    "upstream_s": [
+     4.462,
+     4.333,
+     4.358,
+     4.36,
+     4.345,
+     4.326,
+     4.324
+    ],
+    "fork_s": [
+     2.197,
+     2.229,
+     2.214,
+     2.22,
+     2.214,
+     2.21,
+     2.198
+    ]
+   }
+  ],
+  "all_runs_same_answer": false,
+  "failed_runs": 0
+ },
+ "unstruc-base-c4-omp": {
+  "logical_cpus": [
+   {
+    "logical_cpu": 12,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 14,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 16,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 18,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 10,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 0,
+    "performance_core": true
+   }
+  ],
+  "machine": [
+   {
+    "when": "before",
+    "time": "2026-11-21T18:52:34",
+    "on_mains": true,
+    "load_percent": [
+     6,
+     7,
+     0,
+     8,
+     0
+    ]
+   },
+   {
+    "when": "after",
+    "time": "2026-11-21T18:55:57",
+    "on_mains": true,
+    "load_percent": [
+     9,
+     0,
+     0,
+     10,
+     13
+    ]
+   }
+  ],
+  "speed": [
+   {
+    "workers": 1,
+    "cpus": "12",
+    "upstream_median_s": 6.98,
+    "fork_median_s": 6.61,
+    "factor": 1.06,
+    "upstream_s": [
+     7.063,
+     7.048,
+     6.906,
+     6.948,
+     6.98
+    ],
+    "fork_s": [
+     6.61,
+     6.703,
+     6.545,
+     6.62,
+     6.507
+    ]
+   },
+   {
+    "workers": 2,
+    "cpus": "12 14",
+    "upstream_median_s": 6.56,
+    "fork_median_s": 5.81,
+    "factor": 1.13,
+    "upstream_s": [
+     6.564,
+     6.302,
+     6.723,
+     6.453,
+     6.84
+    ],
+    "fork_s": [
+     5.044,
+     4.932,
+     5.875,
+     5.942,
+     5.808
+    ]
+   },
+   {
+    "workers": 4,
+    "cpus": "12 14 16 18",
+    "upstream_median_s": 3.88,
+    "fork_median_s": 3.65,
+    "factor": 1.06,
+    "upstream_s": [
+     3.876,
+     3.688,
+     4.088,
+     3.956,
+     3.649
+    ],
+    "fork_s": [
+     3.961,
+     3.403,
+     3.866,
+     3.649,
+     3.435
+    ]
+   },
+   {
+    "workers": 6,
+    "cpus": "12 14 16 18 10 0",
+    "upstream_median_s": 2.99,
+    "fork_median_s": 2.74,
+    "factor": 1.09,
+    "upstream_s": [
+     3.023,
+     3.145,
+     2.909,
+     2.988,
+     2.885
+    ],
+    "fork_s": [
+     2.842,
+     2.65,
+     2.711,
+     2.736,
+     2.786
+    ]
+   }
+  ],
+  "all_runs_same_answer": true,
+  "failed_runs": 0
+ },
+ "unstruc-c4-p3-omp": {
+  "logical_cpus": [
+   {
+    "logical_cpu": 12,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 14,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 16,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 18,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 10,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 0,
+    "performance_core": true
+   }
+  ],
+  "machine": [
+   {
+    "when": "before",
+    "time": "2026-11-21T18:22:03",
+    "on_mains": true,
+    "load_percent": [
+     10,
+     0,
+     0,
+     9,
+     11
+    ]
+   },
+   {
+    "when": "after",
+    "time": "2026-11-21T18:30:36",
+    "on_mains": true,
+    "load_percent": [
+     5,
+     3,
+     1,
+     2,
+     9
+    ]
+   }
+  ],
+  "speed": [
+   {
+    "workers": 1,
+    "cpus": "12",
+    "upstream_median_s": 6.59,
+    "fork_median_s": 4.84,
+    "factor": 1.36,
+    "upstream_s": [
+     6.809,
+     6.669,
+     6.549,
+     6.587,
+     6.593,
+     6.633,
+     6.646,
+     6.544,
+     6.624,
+     6.537,
+     6.586,
+     6.704,
+     6.591,
+     6.529,
+     6.621
+    ],
+    "fork_s": [
+     4.799,
+     4.908,
+     4.825,
+     4.84,
+     4.791,
+     5.008,
+     4.887,
+     4.875,
+     4.747,
+     4.978,
+     4.805,
+     4.88,
+     4.795,
+     4.886,
+     4.827
+    ]
+   },
+   {
+    "workers": 2,
+    "cpus": "12 14",
+    "upstream_median_s": 6.19,
+    "fork_median_s": 4.62,
+    "factor": 1.34,
+    "upstream_s": [
+     6.408,
+     6.182,
+     6.377,
+     6.097,
+     6.035,
+     6.137,
+     6.259,
+     6.292,
+     5.659,
+     6.425,
+     6.191,
+     6.07,
+     6.551,
+     5.876,
+     6.296
+    ],
+    "fork_s": [
+     4.715,
+     4.575,
+     4.615,
+     4.616,
+     4.307,
+     4.599,
+     4.552,
+     4.687,
+     4.345,
+     4.659,
+     4.685,
+     4.667,
+     4.782,
+     4.377,
+     4.795
+    ]
+   },
+   {
+    "workers": 4,
+    "cpus": "12 14 16 18",
+    "upstream_median_s": 3.6,
+    "fork_median_s": 2.7,
+    "factor": 1.33,
+    "upstream_s": [
+     3.544,
+     3.732,
+     3.405,
+     3.785,
+     3.456,
+     3.695,
+     3.68,
+     3.773,
+     3.451,
+     3.452,
+     3.623,
+     3.422,
+     3.736,
+     3.458,
+     3.604
+    ],
+    "fork_s": [
+     2.705,
+     2.771,
+     2.583,
+     2.755,
+     2.669,
+     2.804,
+     2.598,
+     2.672,
+     3.052,
+     2.593,
+     2.782,
+     2.563,
+     2.904,
+     2.64,
+     2.82
+    ]
+   },
+   {
+    "workers": 6,
+    "cpus": "12 14 16 18 10 0",
+    "upstream_median_s": 2.7,
+    "fork_median_s": 2.12,
+    "factor": 1.28,
+    "upstream_s": [
+     2.658,
+     2.806,
+     2.662,
+     2.744,
+     2.687,
+     2.842,
+     2.646,
+     2.686,
+     2.837,
+     2.699,
+     2.792,
+     2.683,
+     2.741,
+     2.705,
+     2.804
+    ],
+    "fork_s": [
+     2.159,
+     2.141,
+     2.109,
+     2.186,
+     2.042,
+     2.208,
+     2.069,
+     2.117,
+     2.178,
+     2.01,
+     2.074,
+     2.046,
+     2.191,
+     2.115,
+     2.165
+    ]
+   }
+  ],
+  "all_runs_same_answer": true,
+  "failed_runs": 0
+ },
+ "unstruc-c4-p3-ser": {
+  "logical_cpus": [
+   {
+    "logical_cpu": 12,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 14,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 16,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 18,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 10,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 0,
+    "performance_core": true
+   }
+  ],
+  "machine": [
+   {
+    "when": "before",
+    "time": "2026-11-21T18:32:01",
+    "on_mains": true,
+    "load_percent": [
+     12,
+     0,
+     0,
+     14,
+     1
+    ]
+   },
+   {
+    "when": "after",
+    "time": "2026-11-21T18:33:27",
+    "on_mains": true,
+    "load_percent": [
+     12,
+     0,
+     4,
+     9,
+     8
+    ]
+   }
+  ],
+  "speed": [
+   {
+    "workers": 1,
+    "cpus": "12",
+    "upstream_median_s": 6.46,
+    "fork_median_s": 4.72,
+    "factor": 1.37,
+    "upstream_s": [
+     6.568,
+     6.442,
+     6.44,
+     6.478,
+     6.555,
+     6.462,
+     6.402
+    ],
+    "fork_s": [
+     4.774,
+     4.789,
+     4.715,
+     4.828,
+     4.707,
+     4.698,
+     4.72
+    ]
+   }
+  ],
+  "all_runs_same_answer": true,
+  "failed_runs": 0
+ },
+ "unstruc-e68-c4-omp": {
+  "logical_cpus": [
+   {
+    "logical_cpu": 12,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 14,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 16,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 18,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 10,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 0,
+    "performance_core": true
+   }
+  ],
+  "machine": [
+   {
+    "when": "before",
+    "time": "2026-11-21T19:01:43",
+    "on_mains": true,
+    "load_percent": [
+     3,
+     0,
+     0,
+     2,
+     11
+    ]
+   },
+   {
+    "when": "after",
+    "time": "2026-11-21T19:06:35",
+    "on_mains": true,
+    "load_percent": [
+     4,
+     8,
+     1,
+     0,
+     2
+    ]
+   }
+  ],
+  "speed": [
+   {
+    "workers": 1,
+    "cpus": "12",
+    "upstream_median_s": 13.18,
+    "fork_median_s": 6.51,
+    "factor": 2.02,
+    "upstream_s": [
+     12.995,
+     13.17,
+     13.234,
+     13.439,
+     13.18
+    ],
+    "fork_s": [
+     6.558,
+     6.514,
+     6.505,
+     6.847,
+     6.496
+    ]
+   },
+   {
+    "workers": 2,
+    "cpus": "12 14",
+    "upstream_median_s": 12.08,
+    "fork_median_s": 5.94,
+    "factor": 2.03,
+    "upstream_s": [
+     12.879,
+     11.193,
+     12.079,
+     12.748,
+     12.003
+    ],
+    "fork_s": [
+     5.842,
+     5.943,
+     6.102,
+     5.869,
+     6.466
+    ]
+   },
+   {
+    "workers": 4,
+    "cpus": "12 14 16 18",
+    "upstream_median_s": 6.95,
+    "fork_median_s": 3.62,
+    "factor": 1.92,
+    "upstream_s": [
+     6.946,
+     7.35,
+     6.759,
+     6.923,
+     7.091
+    ],
+    "fork_s": [
+     3.521,
+     3.683,
+     3.622,
+     3.504,
+     3.824
+    ]
+   },
+   {
+    "workers": 6,
+    "cpus": "12 14 16 18 10 0",
+    "upstream_median_s": 5.08,
+    "fork_median_s": 2.78,
+    "factor": 1.83,
+    "upstream_s": [
+     4.796,
+     4.898,
+     5.086,
+     5.112,
+     5.082
+    ],
+    "fork_s": [
+     2.776,
+     2.675,
+     2.676,
+     2.791,
+     2.83
+    ]
+   }
+  ],
+  "all_runs_same_answer": true,
+  "failed_runs": 0
+ },
+ "unstruc-p3-g-omp": {
+  "logical_cpus": [
+   {
+    "logical_cpu": 12,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 14,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 16,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 18,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 10,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 0,
+    "performance_core": true
+   }
+  ],
+  "machine": [
+   {
+    "when": "before",
+    "time": "2026-11-21T18:38:15",
+    "on_mains": true,
+    "load_percent": [
+     1,
+     5,
+     0,
+     0,
+     6
+    ]
+   },
+   {
+    "when": "after",
+    "time": "2026-11-21T18:45:19",
+    "on_mains": true,
+    "load_percent": [
+     9,
+     6,
+     1,
+     3,
+     2
+    ]
+   }
+  ],
+  "speed": [
+   {
+    "workers": 1,
+    "cpus": "12",
+    "upstream_median_s": 4.85,
+    "fork_median_s": 4.57,
+    "factor": 1.06,
+    "upstream_s": [
+     4.948,
+     4.911,
+     4.867,
+     4.825,
+     4.978,
+     4.893,
+     4.875,
+     4.812,
+     4.832,
+     4.82,
+     4.812,
+     4.851,
+     4.844,
+     4.788,
+     4.89
+    ],
+    "fork_s": [
+     4.509,
+     4.59,
+     4.555,
+     4.715,
+     4.563,
+     4.825,
+     4.646,
+     4.583,
+     4.544,
+     4.6,
+     4.585,
+     4.554,
+     4.53,
+     4.568,
+     4.553
+    ]
+   },
+   {
+    "workers": 2,
+    "cpus": "12 14",
+    "upstream_median_s": 4.54,
+    "fork_median_s": 4.24,
+    "factor": 1.07,
+    "upstream_s": [
+     4.747,
+     4.526,
+     4.538,
+     4.483,
+     3.762,
+     4.867,
+     4.759,
+     4.53,
+     4.478,
+     4.553,
+     4.721,
+     4.46,
+     4.673,
+     4.482,
+     4.634
+    ],
+    "fork_s": [
+     4.307,
+     4.238,
+     4.31,
+     4.241,
+     3.581,
+     4.178,
+     4.48,
+     4.303,
+     4.223,
+     4.115,
+     4.436,
+     4.335,
+     4.033,
+     4.239,
+     4.507
+    ]
+   },
+   {
+    "workers": 4,
+    "cpus": "12 14 16 18",
+    "upstream_median_s": 2.68,
+    "fork_median_s": 2.56,
+    "factor": 1.05,
+    "upstream_s": [
+     2.716,
+     2.677,
+     2.588,
+     2.756,
+     2.666,
+     2.595,
+     2.716,
+     2.62,
+     2.816,
+     2.597,
+     2.718,
+     2.674,
+     2.742,
+     2.611,
+     2.764
+    ],
+    "fork_s": [
+     2.503,
+     2.692,
+     2.485,
+     2.571,
+     2.556,
+     2.427,
+     2.66,
+     2.487,
+     2.603,
+     2.42,
+     2.597,
+     2.443,
+     2.678,
+     2.473,
+     2.597
+    ]
+   },
+   {
+    "workers": 6,
+    "cpus": "12 14 16 18 10 0",
+    "upstream_median_s": 2.11,
+    "fork_median_s": 2.01,
+    "factor": 1.05,
+    "upstream_s": [
+     2.071,
+     2.103,
+     2.093,
+     2.123,
+     2.041,
+     2.152,
+     2.186,
+     2.072,
+     2.13,
+     2.108,
+     2.152,
+     2.052,
+     2.11,
+     2.104,
+     2.15
+    ],
+    "fork_s": [
+     1.976,
+     2.02,
+     1.971,
+     2.058,
+     1.976,
+     2.073,
+     2.17,
+     1.994,
+     2.075,
+     1.948,
+     2.013,
+     1.963,
+     2.085,
+     2.004,
+     2.049
+    ]
+   }
+  ],
+  "all_runs_same_answer": true,
+  "failed_runs": 0
+ },
+ "unstruc-uvgl-c4-omp": {
+  "logical_cpus": [
+   {
+    "logical_cpu": 12,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 14,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 16,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 18,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 10,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 0,
+    "performance_core": true
+   }
+  ],
+  "machine": [
+   {
+    "when": "before",
+    "time": "2026-11-21T19:13:08",
+    "on_mains": true,
+    "load_percent": [
+     14,
+     7,
+     0,
+     5,
+     8
+    ]
+   },
+   {
+    "when": "after",
+    "time": "2026-11-21T19:19:58",
+    "on_mains": true,
+    "load_percent": [
+     6,
+     3,
+     6,
+     17,
+     1
+    ]
+   }
+  ],
+  "speed": [
+   {
+    "workers": 1,
+    "cpus": "12",
+    "upstream_median_s": 20.08,
+    "fork_median_s": 6.54,
+    "factor": 3.07,
+    "upstream_s": [
+     20.02,
+     20.034,
+     20.347,
+     20.075,
+     20.56
+    ],
+    "fork_s": [
+     6.494,
+     6.563,
+     6.539,
+     6.557,
+     6.504
+    ]
+   },
+   {
+    "workers": 2,
+    "cpus": "12 14",
+    "upstream_median_s": 18.7,
+    "fork_median_s": 6.02,
+    "factor": 3.1,
+    "upstream_s": [
+     18.386,
+     19.72,
+     18.699,
+     18.568,
+     19.268
+    ],
+    "fork_s": [
+     6.502,
+     6.136,
+     5.292,
+     6.024,
+     5.979
+    ]
+   },
+   {
+    "workers": 4,
+    "cpus": "12 14 16 18",
+    "upstream_median_s": 12.58,
+    "fork_median_s": 3.62,
+    "factor": 3.47,
+    "upstream_s": [
+     12.761,
+     12.245,
+     11.833,
+     12.863,
+     12.576
+    ],
+    "fork_s": [
+     3.657,
+     3.689,
+     3.339,
+     3.623,
+     3.389
+    ]
+   },
+   {
+    "workers": 6,
+    "cpus": "12 14 16 18 10 0",
+    "upstream_median_s": 10.17,
+    "fork_median_s": 2.7,
+    "factor": 3.77,
+    "upstream_s": [
+     10.381,
+     9.85,
+     10.17,
+     10.271,
+     9.833
+    ],
+    "fork_s": [
+     2.695,
+     2.621,
+     2.712,
+     2.814,
+     2.677
+    ]
+   }
+  ],
+  "all_runs_same_answer": false,
+  "failed_runs": 0
+ },
+ "voordelta-base-c4-omp": {
+  "logical_cpus": [
+   {
+    "logical_cpu": 12,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 14,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 16,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 18,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 10,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 0,
+    "performance_core": true
+   }
+  ],
+  "machine": [
+   {
+    "when": "before",
+    "time": "2026-11-21T18:48:28",
+    "on_mains": true,
+    "load_percent": [
+     9,
+     8,
+     11,
+     8,
+     14
+    ]
+   },
+   {
+    "when": "after",
+    "time": "2026-11-21T18:50:53",
+    "on_mains": true,
+    "load_percent": [
+     13,
+     0,
+     12,
+     0,
+     5
+    ]
+   }
+  ],
+  "speed": [
+   {
+    "workers": 1,
+    "cpus": "12",
+    "upstream_median_s": 3.53,
+    "fork_median_s": 3.08,
+    "factor": 1.14,
+    "upstream_s": [
+     3.544,
+     3.557,
+     3.554,
+     3.469,
+     3.517,
+     3.518,
+     3.531,
+     3.66,
+     3.463
+    ],
+    "fork_s": [
+     3.071,
+     3.099,
+     3.085,
+     3.093,
+     3.058,
+     3.134,
+     3.063,
+     3.127,
+     3.048
+    ]
+   },
+   {
+    "workers": 2,
+    "cpus": "12 14",
+    "upstream_median_s": 2.22,
+    "fork_median_s": 1.93,
+    "factor": 1.15,
+    "upstream_s": [
+     2.194,
+     2.223,
+     2.265,
+     2.26,
+     2.231,
+     2.111,
+     2.14,
+     2.189,
+     2.275
+    ],
+    "fork_s": [
+     1.934,
+     1.928,
+     1.873,
+     1.967,
+     1.893,
+     2.013,
+     1.948,
+     1.917,
+     2.05
+    ]
+   },
+   {
+    "workers": 4,
+    "cpus": "12 14 16 18",
+    "upstream_median_s": 1.26,
+    "fork_median_s": 1.11,
+    "factor": 1.14,
+    "upstream_s": [
+     1.254,
+     1.257,
+     1.308,
+     1.252,
+     1.252,
+     1.263,
+     1.347,
+     1.292,
+     1.266
+    ],
+    "fork_s": [
+     1.095,
+     1.108,
+     1.145,
+     1.097,
+     1.163,
+     1.099,
+     1.107,
+     1.113,
+     1.256
+    ]
+   },
+   {
+    "workers": 6,
+    "cpus": "12 14 16 18 10 0",
+    "upstream_median_s": 1.02,
+    "fork_median_s": 0.94,
+    "factor": 1.08,
+    "upstream_s": [
+     1.016,
+     1.068,
+     1.015,
+     1.001,
+     1.002,
+     1.237,
+     1.028,
+     0.995,
+     1.016
+    ],
+    "fork_s": [
+     0.905,
+     1.012,
+     0.957,
+     0.943,
+     0.906,
+     0.941,
+     0.944,
+     0.933,
+     0.962
+    ]
+   }
+  ],
+  "all_runs_same_answer": true,
+  "failed_runs": 0
+ },
+ "voordelta-c4-p3-omp": {
+  "logical_cpus": [
+   {
+    "logical_cpu": 12,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 14,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 16,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 18,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 10,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 0,
+    "performance_core": true
+   }
+  ],
+  "machine": [
+   {
+    "when": "before",
+    "time": "2026-11-21T18:17:12",
+    "on_mains": true,
+    "load_percent": [
+     11,
+     0,
+     10,
+     1,
+     0
+    ]
+   },
+   {
+    "when": "after",
+    "time": "2026-11-21T18:20:50",
+    "on_mains": true,
+    "load_percent": [
+     10,
+     10,
+     7,
+     0,
+     8
+    ]
+   }
+  ],
+  "speed": [
+   {
+    "workers": 1,
+    "cpus": "12",
+    "upstream_median_s": 3.09,
+    "fork_median_s": 2.94,
+    "factor": 1.05,
+    "upstream_s": [
+     3.158,
+     3.09,
+     3.035,
+     3.069,
+     3.118,
+     3.129,
+     3.089,
+     3.126,
+     3.044,
+     3.045,
+     3.157,
+     3.039,
+     3.115,
+     3.048,
+     3.118
+    ],
+    "fork_s": [
+     3.094,
+     3.117,
+     2.906,
+     2.923,
+     3.013,
+     2.998,
+     2.911,
+     2.984,
+     2.902,
+     2.934,
+     2.929,
+     2.919,
+     3.039,
+     2.935,
+     2.949
+    ]
+   },
+   {
+    "workers": 2,
+    "cpus": "12 14",
+    "upstream_median_s": 1.93,
+    "fork_median_s": 1.83,
+    "factor": 1.05,
+    "upstream_s": [
+     1.915,
+     1.945,
+     1.884,
+     1.974,
+     1.93,
+     1.978,
+     1.893,
+     1.965,
+     1.937,
+     2.001,
+     1.888,
+     1.925,
+     1.925,
+     2,
+     1.891
+    ],
+    "fork_s": [
+     1.839,
+     1.849,
+     1.832,
+     1.93,
+     1.94,
+     1.779,
+     1.848,
+     1.743,
+     1.833,
+     1.788,
+     1.793,
+     1.805,
+     1.837,
+     1.833,
+     1.835
+    ]
+   },
+   {
+    "workers": 4,
+    "cpus": "12 14 16 18",
+    "upstream_median_s": 1.13,
+    "fork_median_s": 1.07,
+    "factor": 1.06,
+    "upstream_s": [
+     1.1,
+     1.148,
+     1.095,
+     1.13,
+     1.064,
+     1.134,
+     1.142,
+     1.116,
+     1.095,
+     1.191,
+     1.14,
+     1.099,
+     1.171,
+     1.33,
+     1.156
+    ],
+    "fork_s": [
+     1.097,
+     1.14,
+     1.066,
+     1.039,
+     1.236,
+     1.099,
+     1.035,
+     1.072,
+     1.065,
+     1.056,
+     1.063,
+     1.084,
+     1.132,
+     1.116,
+     1.055
+    ]
+   },
+   {
+    "workers": 6,
+    "cpus": "12 14 16 18 10 0",
+    "upstream_median_s": 0.94,
+    "fork_median_s": 0.9,
+    "factor": 1.03,
+    "upstream_s": [
+     1.003,
+     0.941,
+     0.941,
+     0.936,
+     0.938,
+     0.961,
+     0.907,
+     0.979,
+     0.936,
+     0.934,
+     0.918,
+     0.93,
+     0.918,
+     0.956,
+     0.922
+    ],
+    "fork_s": [
+     0.972,
+     0.874,
+     0.901,
+     0.898,
+     0.905,
+     0.901,
+     0.916,
+     0.863,
+     0.908,
+     0.916,
+     0.935,
+     0.934,
+     0.889,
+     0.973,
+     0.875
+    ]
+   }
+  ],
+  "all_runs_same_answer": true,
+  "failed_runs": 0
+ },
+ "voordelta-c4-p3-ser": {
+  "logical_cpus": [
+   {
+    "logical_cpu": 12,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 14,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 16,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 18,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 10,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 0,
+    "performance_core": true
+   }
+  ],
+  "machine": [
+   {
+    "when": "before",
+    "time": "2026-11-21T18:30:43",
+    "on_mains": true,
+    "load_percent": [
+     11,
+     0,
+     5,
+     12,
+     0
+    ]
+   },
+   {
+    "when": "after",
+    "time": "2026-11-21T18:31:32",
+    "on_mains": true,
+    "load_percent": [
+     11,
+     0,
+     3,
+     10,
+     3
+    ]
+   }
+  ],
+  "speed": [
+   {
+    "workers": 1,
+    "cpus": "12",
+    "upstream_median_s": 3.11,
+    "fork_median_s": 2.95,
+    "factor": 1.06,
+    "upstream_s": [
+     3.171,
+     3.105,
+     3.094,
+     3.157,
+     3.111,
+     3.085,
+     3.118
+    ],
+    "fork_s": [
+     3.078,
+     2.947,
+     2.939,
+     2.947,
+     2.937,
+     2.948,
+     2.917
+    ]
+   }
+  ],
+  "all_runs_same_answer": true,
+  "failed_runs": 0
+ },
+ "voordelta-e68-c4-omp": {
+  "logical_cpus": [
+   {
+    "logical_cpu": 12,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 14,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 16,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 18,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 10,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 0,
+    "performance_core": true
+   }
+  ],
+  "machine": [
+   {
+    "when": "before",
+    "time": "2026-11-21T18:56:04",
+    "on_mains": true,
+    "load_percent": [
+     6,
+     0,
+     10,
+     0,
+     7
+    ]
+   },
+   {
+    "when": "after",
+    "time": "2026-11-21T18:59:34",
+    "on_mains": true,
+    "load_percent": [
+     6,
+     0,
+     0,
+     8,
+     9
+    ]
+   }
+  ],
+  "speed": [
+   {
+    "workers": 1,
+    "cpus": "12",
+    "upstream_median_s": 7.14,
+    "fork_median_s": 3.07,
+    "factor": 2.33,
+    "upstream_s": [
+     7.25,
+     7.198,
+     7.12,
+     7.153,
+     7.145,
+     7.154,
+     7.107,
+     7.096,
+     7.113
+    ],
+    "fork_s": [
+     3.031,
+     3.08,
+     3.068,
+     3.104,
+     3.032,
+     3.255,
+     3.019,
+     3.032,
+     3.073
+    ]
+   },
+   {
+    "workers": 2,
+    "cpus": "12 14",
+    "upstream_median_s": 4.15,
+    "fork_median_s": 1.93,
+    "factor": 2.15,
+    "upstream_s": [
+     4.26,
+     4.145,
+     4.145,
+     4.291,
+     4.147,
+     4.131,
+     4.126,
+     4.223,
+     4.295
+    ],
+    "fork_s": [
+     1.968,
+     1.871,
+     1.943,
+     2.002,
+     1.929,
+     1.883,
+     1.828,
+     1.921,
+     1.945
+    ]
+   },
+   {
+    "workers": 4,
+    "cpus": "12 14 16 18",
+    "upstream_median_s": 2.25,
+    "fork_median_s": 1.08,
+    "factor": 2.08,
+    "upstream_s": [
+     2.231,
+     2.196,
+     2.249,
+     2.287,
+     2.294,
+     2.227,
+     2.252,
+     2.285,
+     2.244
+    ],
+    "fork_s": [
+     1.083,
+     1.081,
+     1.123,
+     1.085,
+     1.069,
+     1.094,
+     1.08,
+     1.07,
+     1.141
+    ]
+   },
+   {
+    "workers": 6,
+    "cpus": "12 14 16 18 10 0",
+    "upstream_median_s": 1.66,
+    "fork_median_s": 0.91,
+    "factor": 1.83,
+    "upstream_s": [
+     1.834,
+     1.67,
+     1.705,
+     1.658,
+     1.662,
+     1.625,
+     1.64,
+     1.659,
+     2.665
+    ],
+    "fork_s": [
+     0.895,
+     0.928,
+     0.927,
+     0.888,
+     0.908,
+     0.908,
+     0.906,
+     0.886,
+     0.936
+    ]
+   }
+  ],
+  "all_runs_same_answer": true,
+  "failed_runs": 0
+ },
+ "voordelta-p1-p2-omp": {
+  "logical_cpus": [
+   {
+    "logical_cpu": 12,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 14,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 16,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 18,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 10,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 0,
+    "performance_core": true
+   }
+  ],
+  "machine": [
+   {
+    "when": "before",
+    "time": "2026-11-21T17:36:45",
+    "on_mains": true,
+    "load_percent": [
+     3,
+     0,
+     2,
+     2,
+     1
+    ]
+   },
+   {
+    "when": "after",
+    "time": "2026-11-21T17:40:21",
+    "on_mains": true,
+    "load_percent": [
+     3,
+     0,
+     4,
+     5,
+     14
+    ]
+   }
+  ],
+  "speed": [
+   {
+    "workers": 1,
+    "cpus": "12",
+    "upstream_median_s": 3,
+    "fork_median_s": 3.01,
+    "factor": 1,
+    "upstream_s": [
+     3.013,
+     2.988,
+     2.997,
+     2.958,
+     2.972,
+     2.982,
+     3.016,
+     2.985,
+     3.031,
+     3.008,
+     2.949,
+     2.949,
+     3.032,
+     3.09,
+     2.998
+    ],
+    "fork_s": [
+     3.136,
+     3.059,
+     3.018,
+     2.994,
+     2.991,
+     3.011,
+     3.03,
+     3.015,
+     2.988,
+     3.022,
+     2.988,
+     2.987,
+     3,
+     3.074,
+     2.962
+    ]
+   },
+   {
+    "workers": 2,
+    "cpus": "12 14",
+    "upstream_median_s": 1.85,
+    "fork_median_s": 1.83,
+    "factor": 1.01,
+    "upstream_s": [
+     1.812,
+     1.805,
+     1.959,
+     1.854,
+     1.832,
+     1.873,
+     1.88,
+     1.91,
+     1.824,
+     1.847,
+     1.837,
+     1.867,
+     1.874,
+     1.858,
+     1.803
+    ],
+    "fork_s": [
+     1.813,
+     1.9,
+     1.874,
+     1.825,
+     1.793,
+     1.851,
+     1.862,
+     2.087,
+     1.808,
+     1.77,
+     1.828,
+     1.843,
+     1.832,
+     1.966,
+     1.797
+    ]
+   },
+   {
+    "workers": 4,
+    "cpus": "12 14 16 18",
+    "upstream_median_s": 1.09,
+    "fork_median_s": 1.09,
+    "factor": 1,
+    "upstream_s": [
+     1.068,
+     1.109,
+     1.105,
+     1.153,
+     1.062,
+     1.081,
+     1.094,
+     1.043,
+     1.058,
+     1.129,
+     1.098,
+     1.098,
+     1.089,
+     1.057,
+     1.092
+    ],
+    "fork_s": [
+     1.065,
+     1.09,
+     1.107,
+     1.169,
+     1.139,
+     1.061,
+     1.096,
+     1.072,
+     1.115,
+     1.105,
+     1.044,
+     1.254,
+     1.087,
+     1.046,
+     1.072
+    ]
+   },
+   {
+    "workers": 6,
+    "cpus": "12 14 16 18 10 0",
+    "upstream_median_s": 0.91,
+    "fork_median_s": 0.91,
+    "factor": 1,
+    "upstream_s": [
+     0.914,
+     0.928,
+     0.903,
+     0.942,
+     0.902,
+     0.898,
+     0.926,
+     0.888,
+     0.911,
+     0.91,
+     0.909,
+     0.921,
+     0.908,
+     0.92,
+     0.912
+    ],
+    "fork_s": [
+     0.914,
+     0.905,
+     0.902,
+     0.896,
+     0.924,
+     0.923,
+     0.904,
+     0.986,
+     0.923,
+     0.884,
+     0.876,
+     0.913,
+     0.928,
+     0.905,
+     1.34
+    ]
+   }
+  ],
+  "all_runs_same_answer": true,
+  "failed_runs": 0
+ },
+ "voordelta-p3-g-omp": {
+  "logical_cpus": [
+   {
+    "logical_cpu": 12,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 14,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 16,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 18,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 10,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 0,
+    "performance_core": true
+   }
+  ],
+  "machine": [
+   {
+    "when": "before",
+    "time": "2026-11-21T18:33:33",
+    "on_mains": true,
+    "load_percent": [
+     16,
+     6,
+     8,
+     11,
+     0
+    ]
+   },
+   {
+    "when": "after",
+    "time": "2026-11-21T18:37:04",
+    "on_mains": true,
+    "load_percent": [
+     9,
+     0,
+     4,
+     0,
+     4
+    ]
+   }
+  ],
+  "speed": [
+   {
+    "workers": 1,
+    "cpus": "12",
+    "upstream_median_s": 2.94,
+    "fork_median_s": 2.85,
+    "factor": 1.03,
+    "upstream_s": [
+     3.065,
+     2.94,
+     2.913,
+     2.924,
+     2.895,
+     2.94,
+     2.912,
+     2.918,
+     2.889,
+     2.954,
+     2.952,
+     2.957,
+     2.948,
+     2.874,
+     2.956
+    ],
+    "fork_s": [
+     2.845,
+     2.856,
+     2.846,
+     2.857,
+     2.815,
+     2.897,
+     2.822,
+     2.856,
+     2.818,
+     2.923,
+     2.885,
+     2.798,
+     2.829,
+     2.853,
+     2.8
+    ]
+   },
+   {
+    "workers": 2,
+    "cpus": "12 14",
+    "upstream_median_s": 1.82,
+    "fork_median_s": 1.76,
+    "factor": 1.04,
+    "upstream_s": [
+     1.715,
+     1.819,
+     1.713,
+     1.784,
+     1.846,
+     1.833,
+     1.893,
+     1.782,
+     1.869,
+     1.873,
+     1.716,
+     1.844,
+     1.815,
+     1.828,
+     1.762
+    ],
+    "fork_s": [
+     1.672,
+     1.768,
+     1.702,
+     1.671,
+     1.77,
+     1.981,
+     1.758,
+     1.73,
+     1.882,
+     1.668,
+     1.681,
+     1.79,
+     1.767,
+     1.753,
+     1.756
+    ]
+   },
+   {
+    "workers": 4,
+    "cpus": "12 14 16 18",
+    "upstream_median_s": 1.07,
+    "fork_median_s": 1.04,
+    "factor": 1.03,
+    "upstream_s": [
+     1.041,
+     1.082,
+     1.023,
+     1.066,
+     1.106,
+     1.068,
+     1.077,
+     1.141,
+     1.041,
+     1.051,
+     1.082,
+     1.08,
+     1.056,
+     1.044,
+     1.048
+    ],
+    "fork_s": [
+     1.112,
+     1.027,
+     1.022,
+     1.015,
+     1.152,
+     1.015,
+     1.038,
+     1.037,
+     1.041,
+     1.014,
+     1.055,
+     1.021,
+     1.037,
+     1.027,
+     1.039
+    ]
+   },
+   {
+    "workers": 6,
+    "cpus": "12 14 16 18 10 0",
+    "upstream_median_s": 0.9,
+    "fork_median_s": 0.89,
+    "factor": 1.02,
+    "upstream_s": [
+     0.86,
+     0.892,
+     0.854,
+     0.908,
+     1.937,
+     0.958,
+     0.975,
+     0.964,
+     0.889,
+     0.908,
+     1.849,
+     0.905,
+     0.874,
+     0.902,
+     0.898
+    ],
+    "fork_s": [
+     0.89,
+     0.906,
+     0.961,
+     0.872,
+     0.866,
+     0.901,
+     0.875,
+     0.935,
+     0.862,
+     0.875,
+     0.91,
+     0.872,
+     0.995,
+     0.887,
+     0.897
+    ]
+   }
+  ],
+  "all_runs_same_answer": true,
+  "failed_runs": 0
+ },
+ "voordelta-uvgl-c4-omp": {
+  "logical_cpus": [
+   {
+    "logical_cpu": 12,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 14,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 16,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 18,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 10,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 0,
+    "performance_core": true
+   }
+  ],
+  "machine": [
+   {
+    "when": "before",
+    "time": "2026-11-21T19:06:41",
+    "on_mains": true,
+    "load_percent": [
+     2,
+     0,
+     5,
+     16,
+     4
+    ]
+   },
+   {
+    "when": "after",
+    "time": "2026-11-21T19:10:49",
+    "on_mains": true,
+    "load_percent": [
+     0,
+     0,
+     5,
+     3,
+     4
+    ]
+   }
+  ],
+  "speed": [
+   {
+    "workers": 1,
+    "cpus": "12",
+    "upstream_median_s": 9.21,
+    "fork_median_s": 3.07,
+    "factor": 3,
+    "upstream_s": [
+     9.233,
+     9.22,
+     9.195,
+     9.219,
+     9.158,
+     9.326,
+     9.212,
+     9.175,
+     9.137
+    ],
+    "fork_s": [
+     3.084,
+     3.085,
+     3.017,
+     3.077,
+     3.068,
+     3.134,
+     3.025,
+     3.038,
+     3.053
+    ]
+   },
+   {
+    "workers": 2,
+    "cpus": "12 14",
+    "upstream_median_s": 5.37,
+    "fork_median_s": 1.91,
+    "factor": 2.81,
+    "upstream_s": [
+     5.367,
+     5.42,
+     5.441,
+     5.439,
+     5.108,
+     5.653,
+     5.253,
+     5.317,
+     5.331
+    ],
+    "fork_s": [
+     1.941,
+     1.939,
+     1.881,
+     1.821,
+     1.913,
+     2.002,
+     1.857,
+     1.855,
+     2.058
+    ]
+   },
+   {
+    "workers": 4,
+    "cpus": "12 14 16 18",
+    "upstream_median_s": 2.85,
+    "fork_median_s": 1.09,
+    "factor": 2.61,
+    "upstream_s": [
+     2.846,
+     2.85,
+     2.828,
+     2.865,
+     2.87,
+     2.847,
+     2.769,
+     3.009,
+     2.824
+    ],
+    "fork_s": [
+     1.115,
+     1.087,
+     1.093,
+     1.09,
+     1.124,
+     1.053,
+     1.087,
+     1.129,
+     1.089
+    ]
+   },
+   {
+    "workers": 6,
+    "cpus": "12 14 16 18 10 0",
+    "upstream_median_s": 2.08,
+    "fork_median_s": 0.9,
+    "factor": 2.31,
+    "upstream_s": [
+     2.14,
+     2.082,
+     2.093,
+     2.048,
+     2.063,
+     2.043,
+     2.07,
+     2.098,
+     3.05
+    ],
+    "fork_s": [
+     0.919,
+     0.917,
+     0.901,
+     0.895,
+     0.895,
+     0.91,
+     0.896,
+     0.942,
+     0.898
+    ]
+   }
+  ],
+  "all_runs_same_answer": true,
+  "failed_runs": 0
+ }
+}

@@ -26,9 +26,12 @@ efficiency cores and two low-power efficiency cores.
   both programs gave the same block files and the same numbers in the site
   table.
 
-Four later commits were measured on 17 and 18 November 2026; the section
-"Work taken out on 17 and 18 November 2026" has those numbers, with the fork
-against upstream again.
+The numbers of the first three sections are those of 15 November. More
+work was taken out on 17, 18 and 21 November 2026, each in a section of
+its own, and "The whole round again on 21 November 2026" has the tables of
+the first sections for the fork as it is now (`eac0131`): 3.2 times as
+fast as upstream on one core with both at `-O3`, and 4.6 times against
+upstream as it builds itself.
 
 The measurement script is [`windows/speed_vs_upstream.ps1`](windows/speed_vs_upstream.ps1);
 [`windows/`](windows/) holds the build commands, the scripts of each series
@@ -378,6 +381,392 @@ and tells nothing about the kind of core): the DIA 11%, clearing memory
 memory took 17%. `ADDDIS` is bound by its sums: it adds the terms of all
 bins one after the other, and that order fixes the last bit.
 
+## Work taken out on 21 November 2026
+
+Commit `eac0131`, after `51fa9a9`, takes more work out of a run, in three
+parts. The first two give the same output as before, byte for byte. The
+third changes the last digits of a run with ST6, and nothing else.
+
+- **Each visit to a grid point.** `PHILIM` steps over the
+  directions of the sweep instead of asking for every direction of the
+  circle whether it belongs to the sweep. `SPROXY` works out the
+  propagation velocities at the upwave points of the stencil for the bins
+  of the sweep alone; at the grid point itself it still works them out for
+  all bins, because `SWPSEL`, `SPROSD`, `DSPHER`, `STRSSB` and the
+  obstacles read them there. The matrix is cleared once per visit where it
+  was cleared twice, and off-diagonals that the run never fills are not
+  cleared at all.
+- **Unstructured grids.** A vertex is updated once for every
+  cell around it. `SwanSweepSel` no longer works out the directions of the
+  sweep again for every frequency when there is no current.
+  `SwanTranspAc` clears only the part of the matrix and of the budgets
+  that will be read. The wave number, the group velocity and the
+  velocities of the vertex itself are worked out once for the vertex
+  instead of once for every cell, and those of the two other vertices only
+  for the directions of the sweep. The threads share the clearing at the
+  start of an iteration.
+- **Three sums of ST6.** `CALC_SDS` keeps a running sum where
+  it integrated from the first frequency again for every frequency.
+  `CALC_LFACTOR` sums the wind stress over the directions once, so that
+  `CALC_TAU_TOTAL`, which the search for the stress calls about ten times
+  at each visit, only sums over the frequencies. `SSWELL_ZIEGER` works out
+  the directional narrowness for one frequency at a time. The terms are
+  added in another order than in upstream, so the rounding differs.
+
+The commit also adds an example deck in spherical coordinates, a path that
+no deck or test reached.
+
+### How it was measured
+
+As in "How it was measured" above: under Windows, programs built with GNU
+Fortran 16.2.0 of MSYS2 at `-O3`, one thread per performance core on the
+logical CPUs 12, 14, 16, 18, 10 and 0, the two programs of a series in
+turn, on mains power. The programs were built from the source of `eac0131`
+and of `51fa9a9` (whose Fortran sources are those of `0ec1db1`). A table
+gives the median of fifteen runs per build for the OpenMP builds and of
+seven for the serial builds. The series ran between 18:17 and 18:47;
+Windows showed 0 to 16% load before and after each series. Other work had
+run on the laptop until shortly before, so the machine was less quiet than
+on 17 November, and a difference of 1 or 2% between two medians says
+little here.
+
+Voordelta and the small deck with the so-rp physics are those of 17
+November, forced to eight iterations. The unstructured deck is the
+unstructured Voordelta example on a mesh of 500 m
+(`generate_mesh.py --spacing 500`: 18,471 vertices), also forced to eight
+iterations. The ST6 deck is `examples/source_terms_st6` as it is; it is
+one-dimensional, so it has one row and the number of threads does not
+matter.
+[`windows/sweep_2026_11_21.ps1`](windows/sweep_2026_11_21.ps1) is the
+script of the series and
+[`windows/results/series-2026-11-21.json`](windows/results/series-2026-11-21.json)
+has every run.
+
+In every series of the first two commits all runs of both programs gave
+the same block files and the same numbers in the table, at every number
+of threads.
+
+### Before and after
+
+`51fa9a9` / `eac0131`:
+
+| Threads | Voordelta | so-rp physics | Unstructured |
+|---:|---:|---:|---:|
+| 1 | 3.090 / 2.935 s = 5% less | 0.678 / 0.640 s = 6% less | 6.593 / 4.840 s = 27% less |
+| 2 | 1.930 / 1.833 s = 5% less | 0.422 / 0.426 s | 6.191 / 4.616 s = 25% less |
+| 4 | 1.134 / 1.072 s = 5% less | 0.273 / 0.268 s = 2% less | 3.604 / 2.705 s = 25% less |
+| 6 | 0.936 / 0.905 s = 3% less | 0.231 / 0.232 s | 2.705 / 2.117 s = 22% less |
+| serial build | 3.111 / 2.947 s = 5% less | 0.665 / 0.627 s = 6% less | 6.462 / 4.720 s = 27% less |
+
+The ST6 deck: 2.238 / 1.673 s for the serial builds and 2.211 / 1.634 s
+for the OpenMP builds on one thread, 25 and 26% less.
+
+On a structured grid the gain is 5% on Voordelta and, on one thread, 6% on
+the so-rp deck. On two to six threads the runs of the so-rp deck take a
+quarter to half a second and their medians lie within the spread of the
+runs: no gain shows there. On an unstructured grid a run takes a quarter
+less time at every number of threads. Neither program gets much faster
+from one thread to two on the unstructured deck (6.6 to 6.2 s and 4.8 to
+4.6 s); that is as it was.
+
+### Where it comes from
+
+A profile under WSL (`perf` on the OpenMP builds with one thread, two runs
+each; it samples the program counter and tells nothing about the kind of
+core) gives the share of each routine in the run time of `51fa9a9`, and
+what is left of it at `eac0131`:
+
+| Share of the time of `51fa9a9` | Voordelta | Unstructured |
+|---|---:|---:|
+| the limiter (`PHILIM`) | 6.9% → 4.0% | 5.4% → 2.6% |
+| the propagation velocities (`SPROXY`, `SwanPropvelX`) | 6.6% → 4.6% | 4.8% → 1.9% |
+| clearing memory | 5.3% → 3.1% | 12.6% → 3.2% |
+| choosing the sweep (`SwanSweepSel`) | | 11.3% → 2.3% |
+| `SwanTranspX` | | 5.4% → 3.7% |
+| `SwanCompUnstruc` itself | | 4.6% → 2.5% |
+| the whole run | 6% less | 28% less |
+
+Counting instructions (callgrind) ranks this work differently, and wrongly.
+On Voordelta clearing memory was 16% of the instructions and 5% of the
+time, and the limiter 3% of the instructions and 7% of the time: a clear
+is a few fast instructions per cache line, and the limiter is a test per
+bin that mostly says no. An instruction count compares two forms of the
+same loop well; it does not say where the time goes.
+
+### The fork against upstream again
+
+The same decks for upstream (`43e9bbb`, at `-O3`; its OpenMP build with
+`-fno-ivopts -fno-ipa-cp-clone`, as above) and for the fork as it was
+pushed on 13 November (`e68e9be`), on 16 November (`4ea92ec`) and on 18
+November (`51fa9a9`), each in a series of its own against `51fa9a9`,
+between 18:48 and 19:19 on the same day: nine runs per build, five on the
+unstructured deck and seven on the ST6 deck. All are OpenMP builds.
+
+Voordelta, eight iterations:
+
+| Threads | Upstream | `e68e9be` | `4ea92ec` | `51fa9a9` | `eac0131` | Upstream / `eac0131` |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 9.212 s | 7.145 s | 3.531 s | 3.090 s | 2.935 s | 3.1 times |
+| 2 | 5.367 s | 4.147 s | 2.223 s | 1.930 s | 1.833 s | 2.9 times |
+| 4 | 2.847 s | 2.249 s | 1.263 s | 1.134 s | 1.072 s | 2.7 times |
+| 6 | 2.082 s | 1.662 s | 1.016 s | 0.936 s | 0.905 s | 2.3 times |
+
+The so-rp physics deck, eight iterations:
+
+| Threads | Upstream | `e68e9be` | `4ea92ec` | `51fa9a9` | `eac0131` | Upstream / `eac0131` |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 2.197 s | 1.810 s | 0.779 s | 0.678 s | 0.640 s | 3.4 times |
+| 2 | 1.290 s | 1.053 s | 0.511 s | 0.422 s | 0.426 s | 3.0 times |
+| 4 | 0.695 s | 0.582 s | 0.305 s | 0.273 s | 0.268 s | 2.6 times |
+| 6 | 0.571 s | 0.518 s | 0.275 s | 0.231 s | 0.232 s | 2.5 times |
+
+The unstructured deck, eight iterations:
+
+| Threads | Upstream | `e68e9be` | `4ea92ec` | `51fa9a9` | `eac0131` | Upstream / `eac0131` |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 20.08 s | 13.18 s | 6.980 s | 6.593 s | 4.840 s | 4.1 times |
+| 2 | 18.70 s | 12.08 s | 6.564 s | 6.191 s | 4.616 s | 4.1 times |
+| 4 | 12.58 s | 6.946 s | 3.876 s | 3.604 s | 2.705 s | 4.6 times |
+| 6 | 10.17 s | 5.082 s | 2.988 s | 2.705 s | 2.117 s | 4.8 times |
+
+The ST6 deck, one thread: upstream 4.345 s, `e68e9be` 4.044 s, `4ea92ec`
+2.390 s, `51fa9a9` 2.211 s, `eac0131` 1.634 s: 2.7 times as fast as
+upstream.
+
+The times of `51fa9a9` and `eac0131` are those of the table above; in the
+three series of this table `51fa9a9` took 3.07 to 3.09 s on Voordelta on
+one thread and 6.51 to 6.61 s on the unstructured deck, so the series can
+be set side by side. The large step is the one between `e68e9be` and
+`4ea92ec` (abrupt underflow and the work of 13 to 15 November, above).
+Upstream and the fork gave the same block files and table numbers on
+Voordelta; on the other three decks their output differs through the bug
+fixes and the deliberate differences that the delta inventory lists.
+
+### The checks of the output
+
+Each of the two commits that keep the output was built on its own and
+compared with `51fa9a9` by
+[`compare_builds.py`](../doc/measurements/compare_builds.py): every output
+file of the example decks and of 51 small decks, with the serial build
+and with OpenMP on one, two and four threads. For each of them all 96 decks were the same; the three
+exact-quadruplet decks and the unstructured Voordelta example on its own
+mesh were left out there. The final state was compared on all 100 decks,
+those four among them, and differs on the ST6 deck alone. Ninety repeated
+runs of the final state with two and six threads on two or three CPUs, on
+a structured, an unstructured and a spherical deck, with and without a
+current, all gave the output of the serial build of `51fa9a9`. The final
+state passed the serial, OpenMP and MPI test suites, pytest, the strict
+gate and the measured upstream-delta gate under Linux with gfortran 16.2.
+
+The ST6 commit changes the output of a run with ST6 and of nothing else.
+On `st6_testpoints` the table and the test-point spectra are the same in
+every printed digit after 1, 2, 5 and 10 iterations; after 20 iterations
+four numbers of the table differ in their last digit; at the end of the
+deck, after 50 iterations of an iteration that does not settle, Hsig
+differs by up to 2.0 mm and Tm01 by up to 0.0006 s. The output is the
+same with the serial build and with OpenMP on four threads. The delta
+inventory records it as the third deliberate difference with upstream.
+
+### What was tried and did not go in
+
+A first form of this work (`268fcaf`, on no branch that was merged) did
+more. On the decks above it is 3% faster than `eac0131` on Voordelta, no
+faster on the so-rp deck and 5 to 7% faster on the unstructured deck
+(2.940 / 2.846 s, 0.637 / 0.633 s and 4.851 / 4.568 s on one thread). What
+it did beyond `eac0131`, with the share of the run time of Voordelta that
+the profile gives it:
+
+- **Filling the velocities of the grid point itself for the sweep alone**
+  (1% of the time). `DSPHER` reads them for all bins, so in spherical
+  coordinates the output was wrong and changed with the number of
+  threads; `examples/spherical` now shows that. Every routine that reads
+  those velocities would have to be kept on a list by hand.
+- **`STRSD` and `SWSNL2` written without branches**, with the choice
+  between two reals made on their bit patterns. `STRSD` took 0.6% less of
+  the time on Voordelta and 1.0% more on the unstructured deck; `SWSNL2`
+  0.1 and 0.2% more.
+- **`SINTGRL` in one loop, a copy of part of the old spectrum in
+  `SOLPRE`, and the transport loop of `SORDUP` in two forms.** 0.0 to
+  0.3% each. `ADDDIS` in two forms ran no fewer instructions on a deck
+  with the dissipation as output, and more on the ST6 deck.
+- **A table of sinh(2kd).** It is only read with a current; there it took
+  0.5% off the instructions and changed the last digits of the output,
+  because the stored value is rounded differently from the one worked out
+  in place.
+- **`SwanPropvelS` without clearing its two spectra at every cell.** 2.6%
+  of the time of the unstructured deck. It rests on which bins the
+  routines after it read; the first form cleared them after all in
+  spherical coordinates and with the limiter on c_theta.
+- **Another way of waiting for the row before in the OpenMP sweep**: a
+  counter per row instead of a flag per grid point
+  ([`windows/row_counter.patch`](windows/row_counter.patch)). Timed on its
+  own against the flag (the two `p1-p2` series of the results): 2.997 /
+  3.011 s, 1.854 / 1.832 s, 1.092 / 1.090 s and 0.911 / 0.913 s on
+  Voordelta on 1, 2, 4 and 6 threads, and no gain on the so-rp deck
+  either. The counter assumes that the rows of the sweep run along y,
+  which the MPI layout does not always do.
+
+## The whole round again on 21 November 2026
+
+After the commits of this day the tables of the first sections were
+measured again: the fork against upstream with a serial, an OpenMP and an
+MPI build, the other routes, and the operational so-rp deck. The fork is
+built from the source of `eac0131`; "before" is `51fa9a9`.
+
+### How it was measured
+
+As in the first section: under Windows, GNU Fortran 16.2.0 of MSYS2, one
+worker per performance core on the logical CPUs 12, 14, 16, 18, 10 and 0,
+the two programs of a series in turn, on mains power. Upstream is
+`43e9bbb` in four builds: as it builds itself (`-O`) and at `-O3`, each
+with OpenMP (with `-fno-ivopts`, and at `-O3` also `-fno-ipa-cp-clone`, as
+above) and with MPI. Upstream's CMake does not apply the MPI switch to the
+source, so `switch.pl -dos -cvis -mpi` was applied by hand in a copy.
+
+The laptop was in use: a browser and the editor ran, and Windows showed 0
+to 18% load before and after the series. That shows in the runs. The runs
+on one worker and the MPI runs mostly lie within 3% of each other. The
+OpenMP runs on two to six threads do not: now and then a run took 30 to
+40% longer than the others, and a run of less than a second sometimes
+several times as long. So the series on four and six OpenMP threads ran a
+second time with more runs (22:32 to 23:02, after the first pass of 21:12
+to 22:31), and their numbers below are the median of all runs of both
+passes. The second pass was no quieter. Where the spread is large the
+table gives the fastest and the slowest run as well; something else on the
+machine can only make a run longer.
+
+In every series all runs of both programs gave the same block files and
+the same numbers in the table.
+
+[`windows/full_round_2026_11_21.ps1`](windows/full_round_2026_11_21.ps1)
+and
+[`windows/full_round_2026_11_21_second_pass.ps1`](windows/full_round_2026_11_21_second_pass.ps1)
+are the scripts,
+[`windows/build_full_round.cmd`](windows/build_full_round.cmd) has the
+builds of upstream, and
+[`windows/results/full-round-2026-11-21.json`](windows/results/full-round-2026-11-21.json)
+and
+[`windows/results/full-round-2026-11-21-second-pass.json`](windows/results/full-round-2026-11-21-second-pass.json)
+have every run.
+
+### The fork against upstream, Voordelta
+
+The whole run of `examples/voordelta`, each program to its own stop.
+
+One core, both programs built without OpenMP or MPI (three runs per build
+for upstream's default build, five for `-O3`):
+
+| Upstream build | Upstream | Fork | Fork vs upstream | On 15 November |
+|---|---:|---:|---:|---:|
+| default (`-O`) | 38.77 s | 8.39 s | 4.62x | 3.89x |
+| `-O3` | 26.86 s | 8.49 s | 3.16x | 2.75x |
+
+OpenMP threads (default build: three runs, eight on six threads; `-O3`:
+five runs, fourteen on four and on six threads):
+
+| Workers | Upstream default | Fork | Factor | Upstream `-O3` | Fork | Factor |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 41.26 s | 8.32 s | 4.96x | 28.95 s | 8.28 s | 3.50x |
+| 2 | 24.83 s | 5.48 s | 4.53x | 17.23 s | 5.49 s | 3.14x |
+| 4 | 12.56 s | 3.12 s | 4.02x | 9.62 s | 3.28 s | 2.93x |
+| 6 | 10.91 s | 3.08 s | 3.54x | 7.88 s | 3.02 s | 2.61x |
+
+MPI processes (MS-MPI 10.1; three runs for the default build, five for
+`-O3`):
+
+| Workers | Upstream default | Fork | Factor | Upstream `-O3` | Fork | Factor |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 40.78 s | 8.58 s | 4.75x | 28.87 s | 8.58 s | 3.37x |
+| 2 | 24.70 s | 5.29 s | 4.67x | 17.75 s | 5.28 s | 3.36x |
+| 4 | 14.34 s | 3.11 s | 4.61x | 10.39 s | 3.17 s | 3.27x |
+| 6 | 11.21 s | 2.48 s | 4.53x | 8.18 s | 2.51 s | 3.26x |
+
+So with both sides at `-O3` the fork is now 3.2 times as fast as upstream
+on one core, 3.3 to 3.4 times with MPI and 2.6 to 3.5 times with OpenMP;
+on 15 November that was 2.4 to 3.0 times. Against upstream as it builds
+itself it is 3.5 to 5.0 times as fast, where it was 3.3 to 4.0 times.
+
+The two OpenMP factors on four and six threads at `-O3` are the least
+certain. On six threads the fourteen runs of the fork lay between 2.71
+and 4.36 s and those of upstream between 6.85 and 9.36 s; on four threads
+between 3.01 and 4.40 s and between 9.05 and 11.82 s. With MPI the six
+processes took 2.45 to 2.65 s in every run of the fork. On 17 November,
+with the laptop not in use, the fork at `4ffe8af` took 2.67 s on six
+OpenMP threads, so the 3.0 s of this table is the machine of this evening
+and not a loss in the program.
+
+### Before and after, the whole run
+
+Voordelta, `51fa9a9` / `eac0131`, five runs per build in turn (fourteen
+for OpenMP on two, four and six threads):
+
+| Workers | Serial build | OpenMP | MPI |
+|---:|---:|---:|---:|
+| 1 | 8.92 / 8.30 s = 7% less | 8.78 / 8.29 s = 6% less | 9.13 / 8.65 s = 5% less |
+| 2 | | 5.75 / 5.62 s | 5.63 / 5.29 s = 6% less |
+| 4 | | 3.32 / 3.15 s = 5% less | 3.31 / 3.13 s = 5% less |
+| 6 | | 2.94 / 3.00 s | 2.59 / 2.49 s = 4% less |
+
+The OpenMP runs on two threads lay between 5.1 and 9.2 s for both
+programs and those on six threads between 2.5 and 4.1 s, so those two
+cells show no difference either way; their fastest runs are 5.25 / 5.10 s
+and 2.68 / 2.53 s. Everywhere else the whole run takes 4 to 7% less time,
+as the eight iterations of "Before and after" above did.
+
+### Other routes
+
+OpenMP builds, `51fa9a9` / `eac0131`. On one thread the median of three
+to five runs (two for the unstructured deck). On four threads the six
+short decks ran 5 to 20 times and their runs spread by a factor of two to
+six, so for them the table gives the fastest run of each program; for
+`slope` and the unstructured deck it gives the median of three and of two
+runs, which lay within 9% and 3% of each other.
+
+| Deck | 1 thread | 4 threads |
+|---|---:|---:|
+| so-rp physics on a small grid (`windows/decks/sorp_physics`) | 1.34 / 1.24 s = 8% less | 0.48 / 0.45 s |
+| nonstationary, regular grid (`examples/nonstationary/regular`) | 0.60 / 0.57 s = 5% less | 0.32 / 0.31 s |
+| nonstationary, S&L scheme with a current (`windows/decks/nonstat_sandl`) | 1.18 / 1.17 s | 0.53 / 0.54 s |
+| strong current (`windows/decks/current_strong`) | 0.25 / 0.24 s | 0.13 / 0.13 s |
+| obstacles (`windows/decks/obstacle`) | 0.16 / 0.15 s = 4% less | 0.09 / 0.09 s |
+| `examples/testmodels/sphys` | 3.23 / 3.00 s = 7% less | 1.07 / 1.02 s |
+| `examples/testmodels/slope` | 8.41 / 7.90 s = 6% less | 3.04 / 2.89 s = 5% less |
+| unstructured Voordelta (`examples/voordelta_unstructured`, 114,426 vertices) | 85.47 / 62.14 s = 27% less | 44.85 / 33.66 s = 25% less |
+
+These are the decks of the table of 15 November, without the ST6 deck,
+which is in "Before and after" above. Against the times of `2466aa4` in
+that table the fork now takes 11 to 38% less on one thread (the deck with
+a strong current 11%, the unstructured deck 38%); those times are of
+another day on a busier machine, so that comparison is rough.
+
+### The operational so-rp deck
+
+The corrected template at the reference condition (20 m/s from 310°, NAP
++3.00 m, barrier open), each run to the deck's own stop, OpenMP builds,
+`51fa9a9` / `eac0131`:
+
+| Threads | Runs per build | `51fa9a9` | `eac0131` | |
+|---:|---:|---:|---:|---:|
+| 1 | 1 | 209.8 s | 193.1 s | 8% less |
+| 2 | 1 | 131.5 s | 123.2 s | 6% less |
+| 4 | 6 | 79.6 s (77.0 to 82.7) | 76.7 s (72.6 to 111.2) | 4% less |
+| 6 | 5 | 102.2 s (88.1 to 108.7) | 85.8 s (67.4 to 104.5) | |
+
+Both programs gave the same Hsig field, the same spectra and the same
+table in every run.
+
+On six threads this run was no faster than on four: two of the five runs
+of `eac0131` (67.4 and 71.9 s) are below its four-thread times, the other
+three took longer, and every run of `51fa9a9` took longer than on four
+threads. That holds for both programs, so it is not something these
+commits did. It was not looked into. Two things that may play a part: a
+run of more than a minute on all six performance cores runs into the
+power limit of the laptop, and with six threads there is no performance
+core left for the other programs on the machine, so they share a core
+with a thread of the run, and in the row pipeline one slow thread holds
+up all of them. Until it is measured on a quiet machine, the six-thread
+times of this deck say nothing about the program.
+
 ## Scaling with the number of threads
 
 On six threads the fork takes 3.0 to 3.4 s for Voordelta where one thread
@@ -568,6 +957,14 @@ every argument with a hyphen as an option and never ends.
   2026 and says which directories and builds it expects; their timings
   are in `results/series-2026-11-17.json` and, for the rotation commit,
   `results/series-2026-11-18.json`.
+- `windows/sweep_2026_11_21.ps1` runs the series of the commits of 21
+  November 2026 (`results/series-2026-11-21.json`).
+- `windows/full_round_2026_11_21.ps1` and its second pass run the whole
+  round of 21 November 2026; `windows/build_full_round.cmd` builds the
+  programs that `build.cmd` does not, and says how upstream gets its MPI
+  build. The scripts name the directories and the decks they expect; the
+  operational so-rp deck needs the grid and the bottom of `so-rp_swan/`,
+  which are not in git.
 
 `benchmark_parallel.py` and `residual_cost.py` in this directory do the same
 kind of measurement under Linux, pinned to CPU numbers. Use them to compare

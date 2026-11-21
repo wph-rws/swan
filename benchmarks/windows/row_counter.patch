@@ -1,0 +1,247 @@
+diff --git a/src/swancom1.f90 b/src/swancom1.f90
+index d6c1aa2..87a40e9 100644
+--- a/src/swancom1.f90
++++ b/src/swancom1.f90
+@@ -986,8 +986,9 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
+ 
+    REAL, DIMENSION(:,:), ALLOCATABLE :: QTL1, QTL2
+ 
+-   !$ LOGICAL, ALLOCATABLE :: LLOCK(:,:)
+-   !$ LOGICAL LLOCKED
++   !$ INTEGER, ALLOCATABLE :: ROW_DONE(:,:)
++   !$ LOGICAL, ALLOCATABLE :: IS_WET(:,:)
++   !$ INTEGER :: ICOL, UPWIND_DONE, SPIN_COUNT
+    LOGICAL :: UNDERFLOW_WAS_GRADUAL
+ 
+    INTEGER, ALLOCATABLE :: ISLMIN(:), NFLIM(:), NRSCAL(:)
+@@ -1235,7 +1236,8 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
+    END IF
+ 
+ !     *** Lock array for thread management                                40.22
+-   !$ ALLOCATE(LLOCK(MXC,MYC))
++   !$ ALLOCATE(ROW_DONE(16,MYC))
++   !$ ALLOCATE(IS_WET(MXC,MYC))
+ !
+ 
+ !     A residual threshold the solver cannot honour must stop the run: an
+@@ -1379,7 +1381,7 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
+       !$OMP PRIVATE(I1GRD,I2GRD,I1MYC,I2MYC) &
+       !$OMP PRIVATE(JDUM,ROW_ACTIVE,STOP_REQUESTED,SWEEP_LAYOUT) &
+       !$OMP PRIVATE(QTL1,QTL2) &
+-      !$OMP PRIVATE(LLOCKED) &
++      !$OMP PRIVATE(ICOL, UPWIND_DONE, SPIN_COUNT) &
+       !$OMP PRIVATE(UNDERFLOW_WAS_GRADUAL) &
+       !$OMP FIRSTPRIVATE(TESTFL, RDFSIN)
+ !
+@@ -1783,12 +1785,20 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
+          END DO
+       END IF
+ 
+-!     Each thread has cleared its own part of COMPDA above. The master
+-!     region below writes the filtered De Wit biphase into COMPDA(:,JBIPH)
+-!     for the whole grid (SWBIPM), so it has to wait until every thread
+-!     has finished clearing. Without this barrier a thread that is still
+-!     clearing its part overwrites the filtered biphase with zero, and the
+-!     result changes from run to run with more than one thread.
++!     Each thread has cleared its own part of COMPDA above. Also mark
++!     wet points once per iteration for the OpenMP row pipeline below so
++!     dry upwind points do not force an atomic read during the four
++!     sweeps. The master region below writes the filtered De Wit biphase
++!     into COMPDA(:,JBIPH) for the whole grid (SWBIPM), so it has to
++!     wait until every thread has finished clearing. Without this
++!     barrier a thread that is still clearing its part overwrites the
++!     filtered biphase with zero, and the result changes from run to run
++!     with more than one thread.
++      !$ DO IY = I1MYC, I2MYC
++         !$ DO IX = 1, MXC
++            !$ IS_WET(IX,IY) = COMPDA(KGRPNT(IX,IY),JDP2).GE.DEPMIN
++         !$ END DO
++      !$ END DO
+       !$OMP BARRIER
+ 
+ !----------------------------------------------------------------------   40.31
+@@ -1893,29 +1903,11 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
+       DO ISWP = 0, 3
+          SWPDIR = configured_sweep_direction(ISWP, IBCOL)
+ !
+-!           Initialize LLOCK in parallel                                  40.31
+-!           Make .FALSE. at grid points where depth is negative           40.31
+-         !$ DO IY = I1MYC,I2MYC
+-            !$ DO IX = 1, MXC
+-               !$ IF (COMPDA(KGRPNT(IX,IY),JDP2).GE.DEPMIN) THEN
+-                  !$ LLOCK(IX,IY) = .TRUE.
+-               !$ ELSE
+-                  !$ LLOCK(IX,IY) = .FALSE.
+-               !$ ENDIF
+-            !$ ENDDO
+-         !$ ENDDO
+-!
+-!----------------------------------------------------------------------   40.31
+-!     Synchronize threads before setting LLOCK for boundary.              40.31
+-!----------------------------------------------------------------------   40.31
+-         !$OMP BARRIER
+-!
+ !----------------------------------------------------------------------   40.31
+ !     Begin master thread region.                                         40.31
+ !----------------------------------------------------------------------   40.31
+          !$OMP MASTER
+ !
+-!           make LLOCK False for points on boundary                       40.22
+          IF (SWPDIR.EQ.1) THEN
+             KSX = -1
+             KSY = -1
+@@ -1924,7 +1916,6 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
+             IF (KREPTX.EQ.0) THEN
+                IX1 = 2
+                IF (.NOT.LMXF) IX1 = IX1-1+IHALOX
+-               !$ LLOCK(IX1-1,:) = .FALSE.
+             ELSE
+                IX1 = 1
+             ENDIF
+@@ -1934,7 +1925,6 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
+             IF (.NOT.LMXL) IX2 = IX2-IHALOX
+             IF (.NOT.LMYF) IY1 = IY1-1+IHALOY
+             IF (.NOT.LMYL) IY2 = IY2-IHALOY
+-            !$ LLOCK(:,IY1-1) = .FALSE.
+          ELSE IF (SWPDIR.EQ.2) THEN
+             KSX = +1
+             KSY = -1
+@@ -1943,7 +1933,6 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
+             IF (KREPTX.EQ.0) THEN
+                IX1 = MXC-1
+                IF (.NOT.LMXL) IX1 = IX1+1-IHALOX
+-               !$ LLOCK(IX1+1,:) = .FALSE.
+             ELSE
+                IX1 = MXC
+             ENDIF
+@@ -1953,7 +1942,6 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
+             IF (.NOT.LMXF) IX2 = IX2+IHALOX
+             IF (.NOT.LMYF) IY1 = IY1-1+IHALOY
+             IF (.NOT.LMYL) IY2 = IY2-IHALOY
+-            !$ LLOCK(:,IY1-1) = .FALSE.
+          ELSE IF (SWPDIR.EQ.3) THEN
+             KSX = +1
+             KSY = +1
+@@ -1962,7 +1950,6 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
+             IF (KREPTX.EQ.0) THEN
+                IX1 = MXC-1
+                IF (.NOT.LMXL) IX1 = IX1+1-IHALOX
+-               !$ LLOCK(IX1+1,:) = .FALSE.
+             ELSE
+                IX1 = MXC
+             ENDIF
+@@ -1972,7 +1959,6 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
+             IF (.NOT.LMXF) IX2 = IX2+IHALOX
+             IF (.NOT.LMYL) IY1 = IY1+1-IHALOY
+             IF (.NOT.LMYF) IY2 = IY2+IHALOY
+-            !$ LLOCK(:,IY1+1) = .FALSE.
+          ELSE IF (SWPDIR.EQ.4) THEN
+             KSX = -1
+             KSY = +1
+@@ -1981,7 +1967,6 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
+             IF (KREPTX.EQ.0) THEN
+                IX1 = 2
+                IF (.NOT.LMXF) IX1 = IX1-1+IHALOX
+-               !$ LLOCK(IX1-1,:) = .FALSE.
+             ELSE
+                IX1 = 1
+             ENDIF
+@@ -1991,7 +1976,6 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
+             IF (.NOT.LMXL) IX2 = IX2-IHALOX
+             IF (.NOT.LMYL) IY1 = IY1+1-IHALOY
+             IF (.NOT.LMYF) IY2 = IY2+IHALOY
+-            !$ LLOCK(:,IY1+1) = .FALSE.
+          ENDIF
+ 
+          IYSTEP = KSY
+@@ -2003,6 +1987,12 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
+             IY2    = 1
+             KSY    = 0
+             IYSTEP = 1
++         ELSE
++!           Reset per-row progress counters (padded to one 64-byte cache
++!           line per row to avoid false sharing). Mark the upwind
++!           boundary row as already complete.
++            !$ ROW_DONE(1, 1:MYC) = 0
++            !$ ROW_DONE(1, IY1 + IYSTEP) = MXC + 1
+          ENDIF
+ 
+          IF (SCREEN.NE.PRINTF) THEN
+@@ -2057,26 +2047,38 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
+                   AC2, KGRPNT, STOP_REQUESTED)
+                IF (STOP_REQUESTED) SWCOMP_STOP_REQUESTED = .TRUE.
+ 
++               !$ ICOL = 0
++               !$ UPWIND_DONE = 0
+                DO II = SWEEP_LAYOUT%inner_first, SWEEP_LAYOUT%inner_last, &
+                   SWEEP_LAYOUT%inner_step
+                   CALL map_sweep_point(SWEEP_LAYOUT, JDUM, II, &
+                      ROW_ACTIVE, IX, IY)
++                  !$ ICOL = ICOL + 1
+ !
+ !----------------------------------------------------------------------   40.22
+-!               Wait until the upwind row is available.  A scalar atomic
+-!               read/write pair publishes LLOCK without flushing the
+-!               complete lock array; TASKYIELD lets another ready thread
+-!               progress while this pipeline stage is blocked.
++!               Wait until the upwind row has completed this column.
++!               Skip the atomic read when the cached upwind progress is
++!               already ahead or when the upwind point is dry. Yield
++!               only periodically while spinning so oversubscribed runs
++!               stay responsive without hammering GOMP_taskyield.
+ !----------------------------------------------------------------------   40.22
+                   !$ IF ( .NOT.ONED ) THEN
+-                     !$ LLOCKED = .TRUE.
+-                     !$ DO WHILE(LLOCKED)
+-                        !$OMP ATOMIC READ
+-                        !$ LLOCKED = LLOCK(IX,IY+IYSTEP)
+-                        !$ IF (LLOCKED) THEN
+-                           !$OMP TASKYIELD
+-                        !$ ENDIF
+-                     !$ END DO
++                     !$ IF ( UPWIND_DONE .LT. ICOL ) THEN
++                        !$ IF ( IS_WET(IX,IY+IYSTEP) ) THEN
++                           !$ SPIN_COUNT = 0
++                           !$ DO WHILE(UPWIND_DONE .LT. ICOL)
++                              !$OMP ATOMIC READ
++                              !$ UPWIND_DONE = ROW_DONE(1,IY+IYSTEP)
++                              !$ IF (UPWIND_DONE .LT. ICOL) THEN
++                                 !$ SPIN_COUNT = SPIN_COUNT + 1
++                                 !$ IF (SPIN_COUNT .GE. 128) THEN
++                                    !$OMP TASKYIELD
++                                    !$ SPIN_COUNT = 0
++                                 !$ END IF
++                              !$ END IF
++                           !$ END DO
++                        !$ END IF
++                     !$ END IF
+                   !$ END IF
+ !
+                   IF (timing_enabled) CALL SWTSTA(104)
+@@ -2095,12 +2097,12 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
+                   END IF
+ !
+ !----------------------------------------------------------------------   40.22
+-!               Once the computation is done for grid point (IX,IY) the   40.22
+-!               thread signals that the data is available by changing     40.22
+-!               LLOCK(IX,IY).                                             40.22
++!               Publish completion of column ICOL in row IY.
+ !----------------------------------------------------------------------   40.22
+-                  !$OMP ATOMIC WRITE
+-                  !$ LLOCK(IX,IY) = .FALSE.
++                  !$ IF ( .NOT.ONED ) THEN
++                     !$OMP ATOMIC WRITE
++                     !$ ROW_DONE(1,IY) = ICOL
++                  !$ END IF
+ 
+                END DO
+ 
+@@ -2526,7 +2528,7 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
+    DEALLOCATE(MEMQCB)
+    DEALLOCATE(MEMSINA)
+    DEALLOCATE(MEMSINB)
+-   !$ DEALLOCATE(LLOCK)
++   !$ DEALLOCATE(ROW_DONE, IS_WET)
+    DEALLOCATE(SWTSDA)
+    IF (timing_enabled) CALL SWTSTO(101)
+ !----------------------------------------------------------------------   40.22
