@@ -5,7 +5,8 @@ module swan_propvel_x
    public :: SwanPropvelX
 contains
 
-subroutine SwanPropvelX ( cax, cay, ux2, uy2, cgo, ecos, esin, diffr, kcgrd, icmax )
+subroutine SwanPropvelX ( cax, cay, ux2, uy2, cgo, ecos, esin, diffr, kcgrd, icmax, &
+                          ic_first, ic_last, is_first, is_last, id_lo, id_hi )
    USE swan_service_interfaces, ONLY: STRACE
 
 !   --|-----------------------------------------------------------|--
@@ -63,9 +64,12 @@ subroutine SwanPropvelX ( cax, cay, ux2, uy2, cgo, ecos, esin, diffr, kcgrd, icm
 
    integer, intent(in)                           :: icmax ! number of active stencil points
    integer, dimension(icmax), intent(in)         :: kcgrd ! grid addresses of the stencil points
+   integer, intent(in), optional                 :: ic_first, ic_last ! stencil points to fill; all if absent
+   integer, intent(in), optional                 :: is_first, is_last ! frequency bins to fill; all if absent
+   integer, intent(in), optional                 :: id_lo, id_hi ! directions of the sweep to fill (IDDLOW, IDDTOP); all if absent
 
-   real, dimension(MDC,MSC,ICMAX), intent(out) :: cax ! wave transport velocity in x-direction
-   real, dimension(MDC,MSC,ICMAX), intent(out) :: cay ! wave transport velocity in y-direction
+   real, dimension(MDC,MSC,ICMAX), intent(inout) :: cax ! wave transport velocity in x-direction
+   real, dimension(MDC,MSC,ICMAX), intent(inout) :: cay ! wave transport velocity in y-direction
    real, dimension(MSC,ICMAX), intent(in)      :: cgo ! group velocity
    real, dimension(MDC), intent(in)            :: ecos ! help array containing cosine of spectral directions
    real, dimension(MDC), intent(in)            :: esin ! help array containing sine of spectral directions
@@ -76,6 +80,10 @@ subroutine SwanPropvelX ( cax, cay, ux2, uy2, cgo, ecos, esin, diffr, kcgrd, icm
 !   Local variables
 
    integer       :: ic ! loop counter over stencil
+   integer       :: ic1, ic2 ! first and last stencil point to fill
+   integer       :: is1, is2 ! first and last frequency bin to fill
+   integer       :: nseg, seg ! number of runs of direction bins to fill, and their counter
+   integer       :: slo(2), shi(2) ! first and last bin of each run
    integer       :: id ! loop counter over direction bins
    integer, save :: ient = 0 ! number of entries in this subroutine
    integer       :: is ! loop counter over frequency bins
@@ -89,24 +97,46 @@ subroutine SwanPropvelX ( cax, cay, ux2, uy2, cgo, ecos, esin, diffr, kcgrd, icm
 
    if (ltrace) call strace (ient,'SwanPropvelX')
 
-   do ic = 1, ICMAX
+   ic1 = 1
+   ic2 = ICMAX
+   if ( present(ic_first) ) ic1 = ic_first
+   if ( present(ic_last ) ) ic2 = ic_last
+
+   is1 = 1
+   is2 = MSC
+   if ( present(is_first) ) is1 = is_first
+   if ( present(is_last ) ) is2 = is_last
+
+   ! without a window all directions are filled
+
+   if ( present(id_lo) .and. present(id_hi) ) then
+      call direction_segments(id_lo, id_hi, nseg, slo, shi)
+   else
+      call direction_segments(1, MDC, nseg, slo, shi)
+   endif
+
+   do ic = ic1, ic2
 
       ivert  = KCGRD(ic) ! points in computational stencil
 
-      do is = 1, MSC
-         do id = 1, MDC
-            cax(id,is,ic) = cgo(is,ic) * ecos(id)
-            cay(id,is,ic) = cgo(is,ic) * esin(id)
+      do is = is1, is2
+         do seg = 1, nseg
+            do id = slo(seg), shi(seg)
+               cax(id,is,ic) = cgo(is,ic) * ecos(id)
+               cay(id,is,ic) = cgo(is,ic) * esin(id)
+            enddo
          enddo
       enddo
 
       ! adapt the celerities in case of diffraction
 
       if ( IDIFFR /= 0 .and. PDIFFR(3) /= 0. ) then
-         do is = 1, MSC
-            do id = 1 ,MDC
-               cax(id,is,ic) = cax(id,is,ic)*diffr%param(ivert)
-               cay(id,is,ic) = cay(id,is,ic)*diffr%param(ivert)
+         do is = is1, is2
+            do seg = 1, nseg
+               do id = slo(seg), shi(seg)
+                  cax(id,is,ic) = cax(id,is,ic)*diffr%param(ivert)
+                  cay(id,is,ic) = cay(id,is,ic)*diffr%param(ivert)
+               enddo
             enddo
          enddo
       endif
@@ -114,10 +144,12 @@ subroutine SwanPropvelX ( cax, cay, ux2, uy2, cgo, ecos, esin, diffr, kcgrd, icm
       ! ambient currents added
 
       if ( ICUR /= 0 )  then
-         do is = 1, MSC
-            do id = 1, MDC
-               cax(id,is,ic) = cax(id,is,ic) + ux2(ivert)
-               cay(id,is,ic) = cay(id,is,ic) + uy2(ivert)
+         do is = is1, is2
+            do seg = 1, nseg
+               do id = slo(seg), shi(seg)
+                  cax(id,is,ic) = cax(id,is,ic) + ux2(ivert)
+                  cay(id,is,ic) = cay(id,is,ic) + uy2(ivert)
+               enddo
             enddo
          enddo
       endif

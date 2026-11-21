@@ -3034,6 +3034,9 @@ SUBROUTINE SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, DT, XIS, SWTSDA, INOCNV, 
 !     SL_SAME_LEVELS : whether the S&L scheme can use the propagation
 !                      velocities of the new time level for the old one
    LOGICAL  SL_SAME_LEVELS
+!     FULL_SPROXY    : whether the propagation velocities are worked out
+!                      for all bins at all points of the stencil
+   LOGICAL  FULL_SPROXY
 
    INTEGER :: XYTST(2*NPTST)
    INTEGER :: KGRPNT(MXC,MYC)
@@ -3448,13 +3451,34 @@ SUBROUTINE SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, DT, XIS, SWTSDA, INOCNV, 
 !     *** compute the propagation velocities CAX and CAY        ***
 !     *** for all directions for the gridpoints IC = 1 to ICMAX ***
 !
+!     At the grid point itself (IC = 1) the velocities are worked out for
+!     all bins: SWPSEL chooses the directions of the sweep from them, and
+!     SPROSD, DSPHER, STRSSB and the obstacles read them outside the sweep
+!     as well. At the other points of the stencil only the propagation
+!     scheme (STRSXY, SORDUP, SANDL) reads them, and only for the bins of
+!     the sweep. So those are filled after SWPSEL, for the sweep alone:
+!     a quarter of the directions. Two readers want more, and for them all
+!     bins are filled at once as before: the first guess of a stationary
+!     run (SPREDT on a curvilinear grid reads all bins of a quadrant), and
+!     the test output of a test point.
+!
+   FULL_SPROXY = TESTFL .OR. (ICOND.NE.4 .AND. ITER.EQ.1 .AND. NSTATC.EQ.0)
    IF (timing_enabled) CALL SWTSTA(111)
-   CALL SPROXY (CAX            , &
-      CAY            ,CGO            ,SPCDIR(1,2)    , &
-      SPCDIR(1,3)    ,COMPDA(1,JVX2) ,COMPDA(1,JVY2) , &
-      SWPDIR         ,DIFFR &
-      ,st_kc,st_nm,SL_SAME_LEVELS &
-      , TESTFL)
+   IF (FULL_SPROXY) THEN
+      CALL SPROXY (CAX            , &
+         CAY            ,CGO            ,SPCDIR(1,2)    , &
+         SPCDIR(1,3)    ,COMPDA(1,JVX2) ,COMPDA(1,JVY2) , &
+         SWPDIR         ,DIFFR &
+         ,st_kc,st_nm,SL_SAME_LEVELS &
+         , TESTFL)
+   ELSE
+      CALL SPROXY (CAX            , &
+         CAY            ,CGO            ,SPCDIR(1,2)    , &
+         SPCDIR(1,3)    ,COMPDA(1,JVX2) ,COMPDA(1,JVY2) , &
+         SWPDIR         ,DIFFR &
+         ,st_kc,st_nm,SL_SAME_LEVELS &
+         , TESTFL, IC_LAST=1)
+   END IF
    IF (timing_enabled) CALL SWTSTO(111)
 !
 !     --- compute geometric quantities due to curvilinear grid            40.41
@@ -3478,6 +3502,20 @@ SUBROUTINE SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, DT, XIS, SWTSDA, INOCNV, 
       ,st_kc(1),st_ix(1),st_iy(1) &
       , TESTFL)
    IF (timing_enabled) CALL SWTSTO(112)
+!
+!     *** the propagation velocities at the other points of the ***
+!     *** stencil, for the bins of the sweep (see above)        ***
+!
+   IF (.NOT.FULL_SPROXY .AND. IDTOT.GT.0 .AND. st_nm.GE.2) THEN
+      IF (timing_enabled) CALL SWTSTA(111)
+      CALL SPROXY (CAX            , &
+         CAY            ,CGO            ,SPCDIR(1,2)    , &
+         SPCDIR(1,3)    ,COMPDA(1,JVX2) ,COMPDA(1,JVY2) , &
+         SWPDIR         ,DIFFR &
+         ,st_kc,st_nm,SL_SAME_LEVELS &
+         , TESTFL, IC_FIRST=2, WINDOW=WINDOW)
+      IF (timing_enabled) CALL SWTSTO(111)
+   END IF
 !
 !     *** compute the propagation velocities CAS and CAD   ***
 !
@@ -3724,10 +3762,8 @@ SUBROUTINE SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, DT, XIS, SWTSDA, INOCNV, 
                ENDDO
             ENDDO
 
-!          *** set matrix elements to zero ***
-
-            SWMATR(:,:,JMATR) = 0.
-            SWMATR(:,:,JMATD) = 0.
+!          IMATRA and IMATDA are cleared at the start of the next point by
+!          SOURCE or QCSOURCE.
             IF (timing_enabled) CALL SWTSTO(120)
 
          ELSEIF ( (DYNDEP .OR. ICUR .EQ. 1) .AND. &
@@ -3831,7 +3867,7 @@ SUBROUTINE SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, DT, XIS, SWTSDA, INOCNV, 
                   CGO, KWAVE, &
                   SPCSIG, LSWMAT(1,1,JABIN), &
                   ISLMIN, NFLIM, &
-                  POINT_INTEGRALS%qbloc, st_kc(1))
+                  POINT_INTEGRALS%qbloc, st_kc(1), WINDOW)
             ELSE
 !             Hersbach and Janssen (1999) limiter                         40.61
                CALL HJLIM (AC2, SWMATR(1,1,JAOLD), &
@@ -5279,11 +5315,19 @@ SUBROUTINE ACTION (WINDOW, SPCSIG, AC2, CAX, CAY, CAS, CAD, SYSTEM_MATRIX, ANYBL
 !     Each array is cleared as one block (see CLEAR_BUDGET). The four are
 !     pointer components, so in a loop over the bins the compiler must
 !     assume that they overlap and writes them element by element.
+!     IMATLA and IMATUA stay at the zero from SWCOMP when refraction is
+!     off; IMAT5L and IMAT6U stay at zero when implicit frequency shifting
+!     is not active, because nothing else writes non-zero values to them.
 
-   CALL CLEAR_BUDGET(SYSTEM_MATRIX%imatla, SIZE(SYSTEM_MATRIX%imatla))
-   CALL CLEAR_BUDGET(SYSTEM_MATRIX%imatua, SIZE(SYSTEM_MATRIX%imatua))
-   CALL CLEAR_BUDGET(SYSTEM_MATRIX%imat5l, SIZE(SYSTEM_MATRIX%imat5l))
-   CALL CLEAR_BUDGET(SYSTEM_MATRIX%imat6u, SIZE(SYSTEM_MATRIX%imat6u))
+   IF (IREFR.NE.0) THEN
+      CALL CLEAR_BUDGET(SYSTEM_MATRIX%imatla, SIZE(SYSTEM_MATRIX%imatla))
+      CALL CLEAR_BUDGET(SYSTEM_MATRIX%imatua, SIZE(SYSTEM_MATRIX%imatua))
+   END IF
+   IF ((DYNDEP .OR. ICUR.EQ.1) .AND. ITFRE.NE.0 .AND. &
+      INT(PNUMS(PNUMS_SCHEMEFR)).EQ.1) THEN
+      CALL CLEAR_BUDGET(SYSTEM_MATRIX%imat5l, SIZE(SYSTEM_MATRIX%imat5l))
+      CALL CLEAR_BUDGET(SYSTEM_MATRIX%imat6u, SIZE(SYSTEM_MATRIX%imat6u))
+   END IF
 
 !     set leak coefficient at 0
 !
@@ -6542,14 +6586,9 @@ SUBROUTINE SOLMAT_KERNEL (WINDOW, AC2, IGP, IMATLA, IMATDA, IMATUA, IMATRA, TEST
 
    END IF
 
-!     *** set all the coefficients in the arrays 0 ***
-
-   DO IS = 1, MSC
-      DO ID = 1, MDC
-         IMATRA(ID,IS) = 0.
-         IMATDA(ID,IS) = 0.
-      ENDDO
-   ENDDO
+!     IMATRA and IMATDA are cleared at the start of the next point by
+!     SOURCE, QCSOURCE or SwanTranspAc, so clearing them again here is
+!     redundant.
 
    IF ( TESTFL .AND. ITEST.GE. 40 ) THEN
       WRITE (PRINTF,"(' SOLMAT: grid point:',I8)") IGP
@@ -7360,6 +7399,7 @@ SUBROUTINE SOURCE (ITER, IX, IY, SWPDIR, KWAVE, SPCSIG, ECOS, ESIN, AC2, DEP2, I
 !     spectra at every point visit instead of 24. The budget is stored
 !     term after term, so the first NDISP terms are one block.
 
+   WANT_GENR = .FALSE.
    IF (LADDS) THEN
       CALL BUDGET_USE(NDISP, WANT_GENR, WANT_REDS, WANT_TRAN, WANT_RADS)
       CALL CLEAR_BUDGET(SOURCE_BUDGET%dissc0, MDC*MSC*NDISP)
@@ -7369,8 +7409,14 @@ SUBROUTINE SOURCE (ITER, IX, IY, SWPDIR, KWAVE, SPCSIG, ECOS, ESIN, AC2, DEP2, I
          CALL CLEAR_BUDGET(SOURCE_BUDGET%redc1, SIZE(SOURCE_BUDGET%redc1))
       END IF
    END IF
-   CALL CLEAR_BUDGET(SOURCE_BUDGET%genc0, SIZE(SOURCE_BUDGET%genc0))
-   CALL CLEAR_BUDGET(SOURCE_BUDGET%genc1, SIZE(SOURCE_BUDGET%genc1))
+!     Only ADDDIS (with WANT_GENR) reads GENC1; GENC0 is read there and
+!     by SURF_ROUGH_ECMWF (IDRAG=6) in WINDP1 at the next point.
+   IF (WANT_GENR .OR. (IWIND.GE.1 .AND. IDRAG.EQ.6)) THEN
+      CALL CLEAR_BUDGET(SOURCE_BUDGET%genc0, SIZE(SOURCE_BUDGET%genc0))
+   END IF
+   IF (WANT_GENR) THEN
+      CALL CLEAR_BUDGET(SOURCE_BUDGET%genc1, SIZE(SOURCE_BUDGET%genc1))
+   END IF
 
 !     *** set local ice concentration ***                                 41.75
 !     (see Remarks)                                                       41.75
@@ -7929,7 +7975,7 @@ END SUBROUTINE SOLPRE_OUTSIDE
 !************************************************************************
 
 SUBROUTINE PHILIM(AC2,AC2OLD,CGO,KWAVE,SPCSIG,ANYBIN,ISLMIN,NFLIM, &
-   QB_LOC,IGP)
+   QB_LOC,IGP,WINDOW)
 
 !************************************************************************
 
@@ -8033,6 +8079,8 @@ SUBROUTINE PHILIM(AC2,AC2OLD,CGO,KWAVE,SPCSIG,ANYBIN,ISLMIN,NFLIM, &
 !             which point this is; upstream reads it from KCGRD(1) in
 !             SWCOMM3.
    INTEGER, INTENT(IN) :: IGP
+!     WINDOW: the directions of the sweep for each frequency (SWPSEL)
+   TYPE(spectral_window_t), INTENT(IN) :: WINDOW
    REAL    QB_LOC
    REAL    AC2(MDC,MSC,MCGRD)
    REAL    AC2OLD(MDC,MSC)
@@ -8046,6 +8094,9 @@ SUBROUTINE PHILIM(AC2,AC2OLD,CGO,KWAVE,SPCSIG,ANYBIN,ISLMIN,NFLIM, &
 !     IS    : Counter for frequency (sigma) space
 
    INTEGER ID,IS,NLIMIT
+!     NSEG, ISEG, IDFIRST, IDLAST: the directions of the sweep as one or
+!             two runs of bins (direction_segments)
+   INTEGER NSEG,ISEG,IDFIRST(2),IDLAST(2)
 
 !     DAC2MX: Maximum deviation of action density AC2 between iterations
 
@@ -8058,7 +8109,26 @@ SUBROUTINE PHILIM(AC2,AC2OLD,CGO,KWAVE,SPCSIG,ANYBIN,ISLMIN,NFLIM, &
          DAC2MX=ABS((PNUMS(PNUMS_LIMGRW)*0.0081)/ &
             (2.*SPCSIG(IS)*(KWAVE(IS,1)**3)*CGO(IS,1)))
          NLIMIT=0
-         IF (QB_LOC.LT.PNUMS(PNUMS_QBCOEF)) THEN
+         IF (WINDOW%exact_sector) THEN
+!           The bins of the sweep are exactly the directions IDCMIN(IS)
+!           to IDCMAX(IS). They are taken as they lie in the spectrum,
+!           without a look at ANYBIN for every direction of the circle:
+!           the limiter is a tenth of the work at a grid point otherwise.
+            CALL direction_segments(WINDOW%IDCMIN(IS), WINDOW%IDCMAX(IS), &
+               NSEG, IDFIRST, IDLAST)
+            DO ISEG=1,NSEG
+               DO ID=IDFIRST(ISEG),IDLAST(ISEG)
+                  IF (AC2(ID,IS,IGP).GT.AC2OLD(ID,IS)+DAC2MX) THEN
+                     AC2(ID,IS,IGP)=AC2OLD(ID,IS)+DAC2MX
+                     NLIMIT=NLIMIT+1
+                  ELSE IF (QB_LOC.LT.PNUMS(PNUMS_QBCOEF) .AND. &
+                     AC2(ID,IS,IGP).LT.AC2OLD(ID,IS)-DAC2MX) THEN
+                     AC2(ID,IS,IGP)=AC2OLD(ID,IS)-DAC2MX
+                     NLIMIT=NLIMIT+1
+                  END IF
+               END DO
+            END DO
+         ELSE IF (QB_LOC.LT.PNUMS(PNUMS_QBCOEF)) THEN
             DO ID=1,MDC
                IF (ANYBIN(ID,IS)) THEN
                   IF (AC2(ID,IS,IGP).GT.AC2OLD(ID,IS)+DAC2MX) THEN

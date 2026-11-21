@@ -112,6 +112,7 @@ subroutine SwanSweepSel (WINDOW, anybin, idtot, isslow, istot, cax, cay, rdx, rd
    integer, save :: ient = 0 ! number of entries in this subroutine
    integer       :: is ! loop counter over frequency bins
    integer       :: isclow ! minimum counter in frequency space for given directional bin
+   integer       :: nlow ! number of lower boundaries of the sector found for given frequency bin
    integer       :: ischgh ! maximum counter in frequency space for given directional bin
 
    real          :: caxloc ! local wave transport velocity in x-direction at present vertex
@@ -144,10 +145,25 @@ subroutine SwanSweepSel (WINDOW, anybin, idtot, isslow, istot, cax, cay, rdx, rd
 
    WINDOW%ISCMIN = 1
    WINDOW%ISCMAX = 1
+   WINDOW%exact_sector = .true.
 
    ! loop over all frequency bins
 
    do is = 1, MSC
+
+      ! without a current the propagation velocity has the same direction at
+      ! every frequency, so the bins of the sweep, their number and their
+      ! limits are those of the first frequency; they are copied instead of
+      ! being worked out again (idsum still holds the number of bins of the
+      ! first frequency)
+
+      if ( is > 1 .and. ICUR == 0 ) then
+         anybin(1:MDC,is) = anybin(1:MDC,1)
+         if ( idsum > 0 ) WINDOW%ISSTOP = is
+         WINDOW%IDCMIN(is) = WINDOW%IDCMIN(1)
+         WINDOW%IDCMAX(is) = WINDOW%IDCMAX(1)
+         cycle
+      endif
 
       ! determine which bin belongs to considered sweep for propagation
 
@@ -193,6 +209,7 @@ subroutine SwanSweepSel (WINDOW, anybin, idtot, isslow, istot, cax, cay, rdx, rd
 
       idclow = 0
       idchgh = 0
+      nlow   = 0
 
       do id = 1, MDC
 
@@ -231,7 +248,10 @@ subroutine SwanSweepSel (WINDOW, anybin, idtot, isslow, istot, cax, cay, rdx, rd
 
          endif
 
-         if ( lowbin ) idclow = id
+         if ( lowbin ) then
+            idclow = id
+            nlow   = nlow + 1
+         endif
          if ( hghbin ) idchgh = id
 
       enddo
@@ -251,6 +271,10 @@ subroutine SwanSweepSel (WINDOW, anybin, idtot, isslow, istot, cax, cay, rdx, rd
          if ( idclow > idchgh ) idclow = idclow - MDC
          WINDOW%IDCMIN(is) = idclow
          WINDOW%IDCMAX(is) = idchgh
+
+         ! the bins of the sweep are exactly IDCMIN to IDCMAX only if they
+         ! form one sector without a gap
+         if ( nlow /= 1 .or. idchgh - idclow + 1 /= idsum ) WINDOW%exact_sector = .false.
 
       endif
 
@@ -341,15 +365,29 @@ subroutine SwanSweepSel (WINDOW, anybin, idtot, isslow, istot, cax, cay, rdx, rd
 
       lowbin = .false.
 
-      do is = 1, MSC
-         if ( anybin(id,is) ) then
-            if ( .not.lowbin ) then
-               isclow = is
-               lowbin = .true.
-            endif
-            ischgh = is
+      if ( ICUR == 0 ) then
+
+         ! each direction is in the sweep at every frequency or at none
+
+         if ( anybin(id,1) ) then
+            isclow = 1
+            ischgh = MSC
+            lowbin = .true.
          endif
-      enddo
+
+      else
+
+         do is = 1, MSC
+            if ( anybin(id,is) ) then
+               if ( .not.lowbin ) then
+                  isclow = is
+                  lowbin = .true.
+               endif
+               ischgh = is
+            endif
+         enddo
+
+      endif
 
       ! set minimum and maximum counters in frequency space for considered sweep
 

@@ -59,7 +59,7 @@ subroutine SwanTranspAc ( amat  , rhs   , leakcf, ac2   , ac1   , &
 !   Modules used
 
    use swan_diagnostics_level
-   use swan_propagation, only: STRSD, STRSSI, STRSSB
+   use swan_propagation, only: STRSD, STRSSI, STRSSB, BUDGET_USE
    use swan_run_mode
    use swan_physics_selection
    use swan_numerics
@@ -81,7 +81,7 @@ subroutine SwanTranspAc ( amat  , rhs   , leakcf, ac2   , ac1   , &
 
    real, dimension(MDC,MSC,nverts), intent(in) :: ac1 ! action density at previous time level
    real, dimension(MDC,MSC,nverts), intent(in) :: ac2 ! action density at current time level
-   real, dimension(MDC,MSC,5), intent(out)     :: amat ! coefficient matrix of system of equations in (sigma,theta) space
+   real, dimension(MDC,MSC,5), intent(inout)   :: amat ! coefficient matrix of system of equations in (sigma,theta) space
                                                          ! 1: correspond to point (l  ,m  )
                                                          ! 2: correspond to point (l-1,m  )
                                                          ! 3: correspond to point (l+1,m  )
@@ -93,11 +93,11 @@ subroutine SwanTranspAc ( amat  , rhs   , leakcf, ac2   , ac1   , &
    real, dimension(MDC,MSC,ICMAX), intent(in)  :: cay ! wave transport velocity in y-direction
    real, dimension(MSC,ICMAX), intent(in)      :: cgo ! group velocity
    real, dimension(icmax), intent(in)          :: coslat ! cosine of latitude at each stencil point
-   real, dimension(MDC,MSC), intent(out)       :: leakcf ! leak coefficient
+   real, dimension(MDC,MSC), intent(inout)     :: leakcf ! leak coefficient
    real, dimension(MDC,MSC,2), intent(in)      :: obredf ! action reduction coefficient based on transmission
    real, dimension(2), intent(in)              :: rdx ! first component of contravariant base vector rdx(b) = a^(b)_1
    real, dimension(2), intent(in)              :: rdy ! second component of contravariant base vector rdy(b) = a^(b)_2
-   real, dimension(MDC,MSC), intent(out)       :: rhs ! right-hand side of system of equations in (sigma,theta) space
+   real, dimension(MDC,MSC), intent(inout)     :: rhs ! right-hand side of system of equations in (sigma,theta) space
    real, dimension(MDC,6), intent(in)          :: spcdir ! (*,1): spectral direction bins (radians)
                                                          ! (*,2): cosine of spectral directions
                                                          ! (*,3): sine of spectral directions
@@ -105,8 +105,8 @@ subroutine SwanTranspAc ( amat  , rhs   , leakcf, ac2   , ac1   , &
                                                          ! (*,5): cosine*sine of spectral directions
                                                          ! (*,6): sine^2 of spectral directions
    real, dimension(MSC), intent(in)            :: spcsig ! relative frequency bins
-   real, dimension(MDC,MSC,MTRNP), intent(out) :: trac0 ! explicit part of propagation in present vertex for output purposes
-   real, dimension(MDC,MSC,MTRNP), intent(out) :: trac1 ! implicit part of propagation in present vertex for output purposes
+   real, dimension(MDC,MSC,MTRNP), intent(inout) :: trac0 ! explicit part of propagation in present vertex for output purposes
+   real, dimension(MDC,MSC,MTRNP), intent(inout) :: trac1 ! implicit part of propagation in present vertex for output purposes
 
    logical, dimension(MDC,MSC), intent(in)     :: anybin ! true if bin is active in considered sweep
    logical, dimension(MDC,MSC), intent(out)    :: anyblk ! true if bin is blocked by a counter current based on a CFL criterion
@@ -114,6 +114,9 @@ subroutine SwanTranspAc ( amat  , rhs   , leakcf, ac2   , ac1   , &
 !   Local variables
 
    integer, save :: ient = 0 ! number of entries in this subroutine
+   integer       :: ndisp, is, id, dlo, dhi, seg, nseg, slo(2), shi(2)
+   logical       :: want_genr, want_reds, want_tran, want_rads
+   logical       :: need_freq_impl, fast_window
 
 !   Structure
 !
@@ -123,16 +126,61 @@ subroutine SwanTranspAc ( amat  , rhs   , leakcf, ac2   , ac1   , &
 
    if (ltrace) call strace (ient,'SwanTranspAc')
 
-   ! set matrix and right-hand side to zero
+   want_tran = .false.
+   if ( LADDS ) call BUDGET_USE(ndisp, want_genr, want_reds, want_tran, want_rads)
+   need_freq_impl = (DYNDEP .OR. ICUR /= 0) .and. ITFRE /= 0 .and. int(PNUMS(PNUMS_SCHEMEFR)) == 1
+   fast_window = window%exact_sector .and. ICUR == 0 .and. FULCIR .and. .not.DYNDEP .and. &
+                 IQCM == 0 .and. IGEN /= 4
 
-   amat = 0.
-   rhs  = 0.
+   ! Clear only the matrix and budget slices read in this cell. On the common
+   ! zero-current full-circle path, SwanTranspX overwrites amat(:,:,1) and rhs
+   ! on every active bin, so only the active refraction bands and leak need
+   ! clearing.
 
-   ! set leak and transport coefficients to zero
-
-   leakcf = 0.
-   trac0  = 0.
-   trac1  = 0.
+   if ( fast_window ) then
+      if ( IREFR /= 0 ) then
+         dlo = window%IDDLOW
+         dhi = window%IDDTOP
+         call direction_segments(dlo, dhi, nseg, slo, shi)
+         do is = 1, window%ISSTOP
+            do seg = 1, nseg
+               do id = slo(seg), shi(seg)
+                  amat(id,is,4) = 0.
+                  amat(id,is,5) = 0.
+               enddo
+            enddo
+         enddo
+         if ( LADDS ) then
+            do is = 1, window%ISSTOP
+               do seg = 1, nseg
+                  do id = slo(seg), shi(seg)
+                     leakcf(id,is) = 0.
+                  enddo
+               enddo
+            enddo
+         endif
+      endif
+      if ( want_tran ) then
+         trac0 = 0.
+         trac1 = 0.
+      endif
+   else
+      amat(:,:,1) = 0.
+      rhs         = 0.
+      if ( IREFR /= 0 ) then
+         amat(:,:,4) = 0.
+         amat(:,:,5) = 0.
+      endif
+      if ( need_freq_impl ) then
+         amat(:,:,2) = 0.
+         amat(:,:,3) = 0.
+      endif
+      if ( LADDS .and. IREFR /= 0 ) leakcf = 0.
+      if ( want_tran ) then
+         trac0 = 0.
+         trac1 = 0.
+      endif
+   endif
 
    ! compute transport in x-y space
 

@@ -20,6 +20,7 @@ module swan_spectral_grid
    public :: MSC4MI, MSC4MA, MDC4MI, MDC4MA
    public :: spectral_window_t
    public :: sweep_window_covers_active_bins
+   public :: direction_segments
 
 !     Non-owning view of the active part of the spectrum for one sweep.
 !     The solvers retain ownership of the thread-local arrays and counters;
@@ -49,6 +50,11 @@ module swan_spectral_grid
       integer :: iddtop
       integer :: idwmin
       integer :: idwmax
+!     Whether the bins of the sweep are exactly IDCMIN(IS) to IDCMAX(IS) at
+!     every frequency: one sector without a gap, and no bin outside it
+!     (set by SWPSEL and SwanSweepSel). A routine that wants to step over
+!     the sector without a look at ANYBIN must ask this first.
+      logical :: exact_sector = .false.
    end type spectral_window_t
 
 !     MSC : number of frequencies
@@ -77,6 +83,48 @@ module swan_spectral_grid
    integer :: MSC4MI, MSC4MA, MDC4MI, MDC4MA
 
 contains
+
+!  The directions ID_LOW to ID_HIGH of a sweep as one or two runs of
+!  consecutive bins.
+!
+!  A sweep selector counts the directions of a sector on from its first one,
+!  so a sector that crosses direction 1 starts at zero or below (SWPSEL) and
+!  its bins are found by adding MDC. A loop that does so for every bin cannot
+!  work on several directions at once. Here the sector is cut at direction 1
+!  instead: FIRST(1) to LAST(1), and if the sector crosses direction 1 also
+!  FIRST(2) to LAST(2), are ordinary bin numbers between 1 and MDC. NSEG is
+!  the number of runs: none for an empty sector, one, or two. A sector of MDC
+!  directions or more is the whole circle, 1 to MDC.
+pure subroutine direction_segments(id_low, id_high, nseg, first, last)
+   integer, intent(in) :: id_low, id_high
+   integer, intent(out) :: nseg, first(2), last(2)
+
+   integer :: lo, hi
+
+   first = 1
+   last = 0
+   if ( id_high < id_low ) then
+      nseg = 0
+   else if ( id_high - id_low + 1 >= MDC ) then
+      nseg = 1
+      first(1) = 1
+      last(1) = MDC
+   else
+      lo = modulo(id_low - 1, MDC) + 1
+      hi = modulo(id_high - 1, MDC) + 1
+      if ( lo <= hi ) then
+         nseg = 1
+         first(1) = lo
+         last(1) = hi
+      else
+         nseg = 2
+         first(1) = lo
+         last(1) = MDC
+         first(2) = 1
+         last(2) = hi
+      end if
+   end if
+end subroutine direction_segments
 
 !  Whether every active bin of the sweep lies inside IDCMIN..IDCMAX.
 !

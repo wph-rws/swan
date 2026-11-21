@@ -224,6 +224,27 @@ are:
   a current added, one printed directional spread in the spectra file
   differs by 0.1 degree, at a density of 6E-8. The delta inventory lists the
   full-circle deck under `deliberate_differences`;
+- **three sums in the source terms of ST6.** `CALC_SDS` integrates the
+  cumulative part of the whitecapping from the first frequency up to each
+  frequency. Upstream starts again at the first frequency for every
+  frequency; the fork keeps a running sum. `CALC_TAU_TOTAL`, which is called
+  at every step of the search for the wind stress, summed the stress over
+  all directions and frequencies each time; its reduction factor depends on
+  the frequency only, so `CALC_LFACTOR` now sums over the directions once.
+  `SSWELL_ZIEGER` works out the directional narrowness for one frequency at
+  a time. The formulas are the same and the rounding is not. That is a
+  matter of speed, not a bug in the model: the example deck takes a quarter
+  less time (`benchmarks/speed-vs-upstream.md`). Measured on 21 November 2026 against
+  `51fa9a9`, both with gfortran 16.2 at `-O3`, on the example deck
+  `st6_testpoints`, the only one with ST6: after 1, 2, 5 and 10 iterations
+  every printed digit of the table and of the test-point spectra is the
+  same; after 20 iterations four numbers of the table differ in their last
+  digit; at the end of the deck, after 50 iterations of an iteration that
+  does not settle, Hsig differs by up to 2.0 mm and Tm01 by up to 0.0006 s.
+  For comparison: a Linux and a Windows build of the same source differ by
+  up to 0.4 mm in Hsig on this deck and by up to 2.3 mm on Voordelta
+  (`benchmarks/speed-vs-upstream.md`, "Windows against Linux"). The delta
+  inventory lists the deck under `deliberate_differences`;
 - the extension of CMake, CI, tests, examples and verification tools, as far
   as no upstream bug was fixed in the process;
 - removed dead code and compiler warnings without a demonstrated bug in

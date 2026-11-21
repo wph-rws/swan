@@ -601,6 +601,11 @@ SUBROUTINE SWPSEL(SWPDIR    ,WINDOW    ,CAX       , &
 !     frequency is worked out as before, so that it gives its own message.
 
    IRREGULAR = .FALSE.
+!     exact_sector says whether the bins of the sweep are, at every
+!     frequency, exactly the directions IDCMIN to IDCMAX. It is taken back
+!     below for a frequency whose bins do not form one sector, and when
+!     there are no bins at all.
+   WINDOW%exact_sector = .TRUE.
    do IS = 1, MSC
       IF (IS.GT.1 .AND. ICUR.EQ.0 .AND. .NOT.IRREGULAR) THEN
          DO ID = 1, MDC
@@ -705,6 +710,9 @@ SUBROUTINE SWPSEL(SWPDIR    ,WINDOW    ,CAX       , &
       IF ( SECTOR(IS) .GT. 2 ) THEN
          WINDOW%IDCMIN(IS) = 1
          WINDOW%IDCMAX(IS) = MDC
+         WINDOW%exact_sector = .FALSE.
+      ELSE IF ( IDSUM .GT. 0 .AND. IDSUM .LT. MDC .AND. SECTOR(IS) .NE. 2 ) THEN
+         WINDOW%exact_sector = .FALSE.
       END IF
 
    end do
@@ -801,6 +809,8 @@ SUBROUTINE SWPSEL(SWPDIR    ,WINDOW    ,CAX       , &
       IF (IDTOT.NE.0) WRITE (PRTEST, "(' error SWPSEL in:', 2I5,' min max freq dir ', 5I7)") ix1-1, &
          iy1-1, ISSLOW, WINDOW%ISSTOP, WINDOW%IDDLOW, WINDOW%IDDTOP
    ENDIF
+
+   IF (ISSLOW.EQ.9999) WINDOW%exact_sector = .FALSE.
 
 !     *** check if IDTOT is less then MDC ***
 
@@ -904,7 +914,7 @@ SUBROUTINE SPROXY (CAX        , &
    ESIN       ,UX2        ,UY2        , &
    SWPDIR     ,DIFFR &
    ,st_kc,st_n,OLD_LEVEL &
-   , TESTFL)
+   , TESTFL, IC_FIRST, IC_LAST, WINDOW)
 
 !****************************************************************
 
@@ -922,6 +932,14 @@ SUBROUTINE SPROXY (CAX        , &
    TYPE(diffraction_state_t), INTENT(IN) :: DIFFR
    INTEGER, INTENT(IN) :: st_kc(MICMAX), st_n
    LOGICAL, INTENT(IN) :: OLD_LEVEL
+   INTEGER, INTENT(IN), OPTIONAL :: IC_FIRST, IC_LAST
+   TYPE(spectral_window_t), INTENT(IN), OPTIONAL :: WINDOW
+
+!  IC_FIRST, IC_LAST: the points of the stencil to fill; without them all
+!             st_n points.
+!  WINDOW   : with it, only the bins of the sweep are filled: the
+!             frequencies 1 to ISSTOP and the directions IDDLOW to IDDTOP.
+!             Without it all bins. SWOMPU says which caller reads what.
 
 !  TESTFL says whether the grid point is a test point.
 
@@ -1112,6 +1130,7 @@ SUBROUTINE SPROXY (CAX        , &
 
    INTEGER, SAVE :: IENT = 0
    INTEGER  IP, IC    ,IS    ,ID    ,SWPDIR
+   INTEGER  IC1, IC2, IS2, NSEG, ISEG, IDFIRST(2), IDLAST(2)
 
    REAL     CAX(MDC,MSC,MICMAX)          , &
       CAY(MDC,MSC,MICMAX)          , &
@@ -1125,32 +1144,52 @@ SUBROUTINE SPROXY (CAX        , &
 
    IF (TESTFL .AND. ITEST .GE. 5 ) WRITE (PRTEST,"(' Start SPROXY ', 4I5)")SWPDIR,st_kc(1)
 
-   DO IC = 1, st_n
+!     which stencil points and which bins are filled
+
+   IC1 = 1
+   IC2 = st_n
+   IF (PRESENT(IC_FIRST)) IC1 = IC_FIRST
+   IF (PRESENT(IC_LAST)) IC2 = IC_LAST
+   IF (PRESENT(WINDOW)) THEN
+      IS2 = WINDOW%ISSTOP
+      CALL direction_segments(WINDOW%IDDLOW, WINDOW%IDDTOP, NSEG, IDFIRST, IDLAST)
+   ELSE
+      IS2 = MSC
+      CALL direction_segments(1, MDC, NSEG, IDFIRST, IDLAST)
+   END IF
+
+   DO IC = IC1, IC2
       IF (.NOT.OLD_LEVEL .AND. (IC.EQ.4 .OR. IC.EQ.5) .AND. &
          .NOT.(TESTFL .AND. ITEST .GE. 120)) CYCLE
       IF ( st_kc(IC) .LE. 1 ) THEN
-         do IS = 1, MSC
-            do ID = 1 , MDC
-               CAX(ID,IS,IC) = 0.
-               CAY(ID,IS,IC) = 0.
+         do IS = 1, IS2
+            do ISEG = 1, NSEG
+               do ID = IDFIRST(ISEG), IDLAST(ISEG)
+                  CAX(ID,IS,IC) = 0.
+                  CAY(ID,IS,IC) = 0.
+               end do
             end do
          end do
       ELSE
 
-         do IS = 1, MSC
-            do ID = 1, MDC
-               CAX(ID,IS,IC) = CGO(IS,IC) * ECOS(ID)
-               CAY(ID,IS,IC) = CGO(IS,IC) * ESIN(ID)
+         do IS = 1, IS2
+            do ISEG = 1, NSEG
+               do ID = IDFIRST(ISEG), IDLAST(ISEG)
+                  CAX(ID,IS,IC) = CGO(IS,IC) * ECOS(ID)
+                  CAY(ID,IS,IC) = CGO(IS,IC) * ESIN(ID)
+               end do
             end do
          end do
 
 !         --- adapt the velocities in case of diffraction
 
          IF (IDIFFR.EQ.1 .AND. PDIFFR(3).NE.0.) THEN
-            do IS = 1, MSC
-               do ID = 1 ,MDC
-                  CAX(ID,IS,IC) = CAX(ID,IS,IC)*diffr%param(st_kc(IC))
-                  CAY(ID,IS,IC) = CAY(ID,IS,IC)*diffr%param(st_kc(IC))
+            do IS = 1, IS2
+               do ISEG = 1, NSEG
+                  do ID = IDFIRST(ISEG), IDLAST(ISEG)
+                     CAX(ID,IS,IC) = CAX(ID,IS,IC)*diffr%param(st_kc(IC))
+                     CAY(ID,IS,IC) = CAY(ID,IS,IC)*diffr%param(st_kc(IC))
+                  end do
                end do
             end do
          END IF
@@ -1158,10 +1197,12 @@ SUBROUTINE SPROXY (CAX        , &
 !         --- ambient currents added
 
          IF (ICUR.EQ.1)  THEN
-            do IS = 1, MSC
-               do ID = 1, MDC
-                  CAX(ID,IS,IC) = CAX(ID,IS,IC) + UX2(st_kc(IC))
-                  CAY(ID,IS,IC) = CAY(ID,IS,IC) + UY2(st_kc(IC))
+            do IS = 1, IS2
+               do ISEG = 1, NSEG
+                  do ID = IDFIRST(ISEG), IDLAST(ISEG)
+                     CAX(ID,IS,IC) = CAX(ID,IS,IC) + UX2(st_kc(IC))
+                     CAY(ID,IS,IC) = CAY(ID,IS,IC) + UY2(st_kc(IC))
+                  end do
                end do
             end do
          END IF
@@ -5326,10 +5367,8 @@ SUBROUTINE ADDDIS (DISSXY     ,LEAKXY     , &
 
    RADSXY(IGP) = RADSXY(IGP) + ARADSTR
 
-   IMATLA = 0.
-   IMATUA = 0.
-   IMAT5L = 0.
-   IMAT6U = 0.
+!     IMATLA, IMATUA, IMAT5L and IMAT6U are not cleared here: ACTION and
+!     SwanTranspAc clear them at the next point, before they are filled.
 
    RETURN
 end subroutine ADDDIS

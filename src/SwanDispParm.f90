@@ -4,7 +4,7 @@ module swan_disp_parm
    public :: SwanDispParm
 contains
 
-subroutine SwanDispParm ( kwave, cgo, dmw, dep2, mudl2, spcsig, kcgrd, icmax )
+subroutine SwanDispParm ( kwave, cgo, dmw, dep2, mudl2, spcsig, kcgrd, icmax, ic_first, ic_last )
    USE swan_service_interfaces, ONLY: STRACE
    USE swan_wave_physics, ONLY: KSCIP1, KSCIP2
 
@@ -67,17 +67,20 @@ subroutine SwanDispParm ( kwave, cgo, dmw, dep2, mudl2, spcsig, kcgrd, icmax )
 
    integer, intent(in)                       :: icmax ! number of active stencil points
    integer, dimension(icmax), intent(in)     :: kcgrd ! grid addresses of the stencil points
+   integer, intent(in), optional             :: ic_first ! first stencil index to fill
+   integer, intent(in), optional             :: ic_last ! last stencil index to fill
 
-   real, dimension(MSC,ICMAX), intent(out) :: cgo ! group velocity
+   real, dimension(MSC,ICMAX), intent(inout) :: cgo ! group velocity
    real, dimension(nverts), intent(in)     :: dep2 ! water depth at current time level
-   real, dimension(MSC,ICMAX), intent(out) :: dmw ! mud dissipation rate
-   real, dimension(MSC,ICMAX), intent(out) :: kwave ! wave number
+   real, dimension(MSC,ICMAX), intent(inout) :: dmw ! mud dissipation rate
+   real, dimension(MSC,ICMAX), intent(inout) :: kwave ! wave number
    real, dimension(nverts), intent(in)     :: mudl2 ! mud thickness at current time level
    real, dimension(MSC), intent(in)        :: spcsig ! relative frequency bins
 
 !   Local variables
 
    integer              :: ic ! loop counter over stencil
+   integer              :: ic1, ic2 ! active stencil index range
    integer, save        :: ient = 0 ! number of entries in this subroutine
    integer              :: is ! loop counter over frequency bins
    integer              :: ivert ! vertex index
@@ -95,7 +98,12 @@ subroutine SwanDispParm ( kwave, cgo, dmw, dep2, mudl2, spcsig, kcgrd, icmax )
 
    if (ltrace) call strace (ient,'SwanDispParm')
 
-   do ic = 1, ICMAX
+   ic1 = 1
+   ic2 = ICMAX
+   if ( present(ic_first) ) ic1 = ic_first
+   if ( present(ic_last ) ) ic2 = ic_last
+
+   do ic = ic1, ic2
 
       ivert  = KCGRD(ic) ! points in computational stencil
       deploc = dep2(ivert)

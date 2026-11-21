@@ -50,6 +50,7 @@ subroutine SwanTranspX (amat, rhs, ac2, ac1, cax, cay, rdx, rdy, obredf, WINDOW,
 !   Modules used
 
    use swan_diagnostics_level
+   use swan_propagation, only: BUDGET_USE
    use swan_run_mode
    use swan_physics_selection
    use swan_numerics
@@ -83,24 +84,28 @@ subroutine SwanTranspX (amat, rhs, ac2, ac1, cax, cay, rdx, rdy, obredf, WINDOW,
    real, dimension(2), intent(in)              :: rdx ! first component of contravariant base vector rdx(b) = a^(b)_1
    real, dimension(2), intent(in)              :: rdy ! second component of contravariant base vector rdy(b) = a^(b)_2
    real, dimension(MDC,MSC), intent(inout)     :: rhs ! right-hand side of system of equations in (sigma,theta) space
-   real, dimension(MDC,MSC,MTRNP), intent(out) :: trac0 ! explicit part of propagation in present vertex for output purposes
-   real, dimension(MDC,MSC,MTRNP), intent(out) :: trac1 ! implicit part of propagation in present vertex for output purposes
+   real, dimension(MDC,MSC,MTRNP), intent(inout) :: trac0 ! explicit part of propagation in present vertex for output purposes
+   real, dimension(MDC,MSC,MTRNP), intent(inout) :: trac1 ! implicit part of propagation in present vertex for output purposes
 
 !   Local variables
 
    integer       :: id ! loop counter over direction bins
-   integer       :: iddum ! counter in directional space for considered sweep
+   integer       :: nseg, seg ! number of runs of direction bins of the sweep, and their counter
+   integer       :: slo(2), shi(2) ! first and last bin of each run
    integer, save :: ient = 0 ! number of entries in this subroutine
    integer       :: is ! loop counter over frequency bins
    integer       :: iv1 ! first index in computational stencil
    integer       :: iv2 ! second index in computational stencil
    integer       :: iv3 ! third index in computational stencil
+   integer       :: ndisp
 
    real          :: acold ! action density at previous time level
    real          :: asum ! contributions to the matrix
    real          :: fac1 ! auxiliary factor
    real          :: fac2 ! another auxiliary factor
    real          :: rsum ! contributions to the right-hand side
+
+   logical       :: want_genr, want_reds, want_tran, want_rads
 
 !   Structure
 !
@@ -109,6 +114,9 @@ subroutine SwanTranspX (amat, rhs, ac2, ac1, cax, cay, rdx, rdy, obredf, WINDOW,
 !   Source text
 
    if (ltrace) call strace (ient,'SwanTranspX')
+
+   want_tran = .false.
+   if ( LADDS ) call BUDGET_USE(ndisp, want_genr, want_reds, want_tran, want_rads)
 
    iv1 = KCGRD(1)
    iv2 = KCGRD(2)
@@ -128,42 +136,46 @@ subroutine SwanTranspX (amat, rhs, ac2, ac1, cax, cay, rdx, rdy, obredf, WINDOW,
 
    do is = isslow, WINDOW%ISSTOP
 
-      do iddum = WINDOW%IDCMIN(is), WINDOW%IDCMAX(is)
-         id = iddum
-         if ( id < 1 ) id = id + MDC
-         if ( id > MDC ) id = id - MDC
+      call direction_segments(WINDOW%IDCMIN(is), WINDOW%IDCMAX(is), nseg, slo, shi)
 
-         ! compute the contributions based on the lowest order upwind scheme
+      do seg = 1, nseg
+         do id = slo(seg), shi(seg)
 
-         asum = (rdx(1)+rdx(2))*cax(id,is,1) + (rdy(1)+rdy(2))*cay(id,is,1)
+            ! compute the contributions based on the lowest order upwind scheme
 
-         rsum = (rdx(1)*cax(id,is,2) + rdy(1)*cay(id,is,2)*fac1)*obredf(id,is,1)*ac2(id,is,iv2) + &
-                (rdx(2)*cax(id,is,3) + rdy(2)*cay(id,is,3)*fac2)*obredf(id,is,2)*ac2(id,is,iv3)
+            asum = (rdx(1)+rdx(2))*cax(id,is,1) + (rdy(1)+rdy(2))*cay(id,is,1)
 
-         ! build the system
+            rsum = (rdx(1)*cax(id,is,2) + rdy(1)*cay(id,is,2)*fac1)*obredf(id,is,1)*ac2(id,is,iv2) + &
+                   (rdx(2)*cax(id,is,3) + rdy(2)*cay(id,is,3)*fac2)*obredf(id,is,2)*ac2(id,is,iv3)
 
-         amat(id,is,1) = amat(id,is,1) + asum
-         rhs (id,is  ) = rhs (id,is  ) + rsum
+            if ( NSTATC == 1 ) then
 
-         trac0(id,is,1) = trac0(id,is,1) - rsum
-         trac1(id,is,1) = trac1(id,is,1) + asum
+               if ( ITERMX == 1 ) then
+                  acold = ac2(id,is,iv1)
+               else
+                  acold = ac1(id,is,iv1)
+               endif
 
-         if ( NSTATC == 1 ) then
+               asum = asum + RDTIM
+               rsum = rsum + acold*RDTIM
 
-            if ( ITERMX == 1 ) then
-               acold = ac2(id,is,iv1)
-            else
-               acold = ac1(id,is,iv1)
             endif
 
-            amat(id,is,1) = amat(id,is,1) + RDTIM
-            rhs (id,is  ) = rhs (id,is  ) + acold*RDTIM
+            ! build the system; the caller does not clear these bins first,
+            ! so they are set, not added to
 
-            trac0(id,is,1) = trac0(id,is,1) - acold*RDTIM
-            trac1(id,is,1) = trac1(id,is,1) + RDTIM
+            amat(id,is,1) = asum
+            rhs (id,is  ) = rsum
 
-         endif
+            ! only ADDDIS reads the transport coefficients, and only for an
+            ! output quantity that needs them (see BUDGET_USE)
 
+            if ( want_tran ) then
+               trac0(id,is,1) = -rsum
+               trac1(id,is,1) =  asum
+            endif
+
+         enddo
       enddo
 
    enddo

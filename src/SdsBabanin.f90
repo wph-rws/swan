@@ -139,12 +139,12 @@ SUBROUTINE CALC_SDS(NFREQ,EDENS,F,KDS,ANAR_IN,TESTFL,KWAVE,CG)
    REAL              ::  T2(NFREQ) ! induced dissipation/E(f)
    REAL              ::  ANAR(NFREQ)
    ! ANAR = directional narrowness as defined in Babanin publications
-   REAL              ::  XFF(NFREQ),ADF(NFREQ) ! temporary arrays
+   REAL              ::  ADF(NFREQ) ! temporary array
    REAL              :: ASUM ! temporary variable for integration
    REAL              :: BNT
    ! BNT is an empirical coefficient related to the spectral density in the
    ! saturation range (Babanin et al 2007)
-   INTEGER           :: II,IS ! counters
+   INTEGER           :: IS ! counter
    ! *_INT: integrated values (for test output only)
    ! IMAX,I3FP, fp,  FD(:) re: T1 and T2 at 3fp (for test output only)
    REAL ::  ELIM ! needed for UPWARDS=.FALSE.
@@ -221,21 +221,22 @@ SUBROUTINE CALC_SDS(NFREQ,EDENS,F,KDS,ANAR_IN,TESTFL,KWAVE,CG)
    !  part of the calculation anyway.
 
    IF(A2SDS.GT.0.)THEN
-      ! Deliberately upstream's form, recomputing ADF for every IS. A running
-      ! sum that computes ADF once adds in the same order but gives other
-      ! bits: at -O3 gfortran vectorises the ADF loop with libmvec's vector
-      ! powf, which rounds about 5% of results one ulp differently from the
-      ! scalar powf of the remainder loop, and which element takes which path
-      ! depends on the loop length, here IS. Only this form reproduces
-      ! upstream bit for bit.
-      XFF=0.0
+      ! Upstream computes ADF again for every IS and integrates it from 1
+      ! to IS with INTEGRATE: NFREQ**2/2 powers at every grid point visit.
+      ! Here ADF is computed once and the same trapezoidal rule is kept as
+      ! a running sum. The terms are added in the same order, but the last
+      ! bits differ from upstream: at -O3 gfortran vectorises the ADF loop
+      ! with libmvec's vector powf, which rounds about 5% of results one ulp
+      ! differently from the scalar powf of the remainder loop, and which
+      ! element takes which path depends on the loop length, which was IS
+      ! and is now NFREQ.
       DO IS=1,NFREQ
-         ASUM=0.0
-         DO II=1,IS
-            XFF(II)=F(II)
-            ADF(II)=ANAR(II)*NDEDENS(II)**P2SDS
-         ENDDO
-         CALL INTEGRATE(ASUM,XFF,ADF,IS)
+         ADF(IS)=ANAR(IS)*NDEDENS(IS)**P2SDS
+      ENDDO
+      ASUM=0.0
+      T2(1)=0.0
+      DO IS=2,NFREQ
+         ASUM=ASUM+.5*(ADF(IS-1)+ADF(IS))*(F(IS)-F(IS-1))
          T2(IS)=A2SDS*ASUM
       ENDDO
    ELSE
@@ -856,6 +857,13 @@ SUBROUTINE CALC_LFACTOR(TAUX_linear,TAUY_linear,LFACTOR_L,S_IN,UFRIC,PWIND,DDIR_
    REAL             , ALLOCATABLE  ::  CINV_L(:)
    REAL             , ALLOCATABLE  ::  SIGMA_L(:)
 
+!   The stress that each frequency carries without reduction, summed over
+!   the directions: its x- and y-component and its magnitude. The reduction
+!   factor depends on the frequency only, so CALC_TAU_TOTAL, which is called
+!   at every step of the iteration below, needs these three sums and not
+!   S_in(theta,freq) itself.
+   REAL             , ALLOCATABLE  ::  STRESS_X(:),STRESS_Y(:),STRESS_S(:)
+
    REAL :: DSIGMA
    REAL :: REDUC
    REAL :: SIGN_NEW,SIGN_OLD
@@ -916,6 +924,7 @@ SUBROUTINE CALC_LFACTOR(TAUX_linear,TAUY_linear,LFACTOR_L,S_IN,UFRIC,PWIND,DDIR_
    ALLOCATE(DF(NF_NEW))
    ALLOCATE(CINV_L(NF_NEW))
    ALLOCATE(SIGMA_L(NF_NEW))
+   ALLOCATE(STRESS_X(NF_NEW),STRESS_Y(NF_NEW),STRESS_S(NF_NEW))
 
 !... extend freqs to nf_new
    SIGMA_L(1:NF_OLD)=SIGMA_S(1:NF_OLD)
@@ -1007,11 +1016,26 @@ SUBROUTINE CALC_LFACTOR(TAUX_linear,TAUY_linear,LFACTOR_L,S_IN,UFRIC,PWIND,DDIR_
       DF(IS)=DSIGMA/(2.0*PI)
    END DO
 
+!   the stress per frequency without reduction, for calc_tau_total
+   DO IS=1,NF_NEW
+      STRESS_X(IS)=0.0
+      STRESS_Y(IS)=0.0
+      STRESS_S(IS)=0.0
+      DO IDIR=1,NDIR
+         STRESS_S(IS)=STRESS_S(IS)+RHOW*GRAV*S_IN_L(IDIR,IS)*CINV_L(IS) &
+                        *DF(IS)*DDIR_RAD
+         STRESS_X(IS)=STRESS_X(IS)+RHOW*GRAV*S_IN_L(IDIR,IS)*CINV_L(IS)*DF(IS) &
+                        *SPCDIR(IDIR,2)*DDIR_RAD
+         STRESS_Y(IS)=STRESS_Y(IS)+RHOW*GRAV*S_IN_L(IDIR,IS)*CINV_L(IS)*DF(IS) &
+                        *SPCDIR(IDIR,3)*DDIR_RAD
+      END DO
+   END DO
+
    ! calculate without reduction
    REDUC=0.0
-   CALL CALC_TAU_TOTAL(TAU_TOTAL,LFACTOR_L,REDUC,S_IN_L,DF,CINV_L,WIND10,GRAV, &
-      RHOW,SPCDIR,DDIR_RAD,VECTOR_TAU,TRUE_U10,UFRIC,TAU_VISC_X,TAU_VISC_Y, &
-      TAU_SIN_X,TAU_SIN_Y,TAUX_linear,TAUY_linear,SIGMA_L,TESTFL)
+   CALL CALC_TAU_TOTAL(TAU_TOTAL,LFACTOR_L,REDUC,STRESS_X,STRESS_Y,STRESS_S, &
+      CINV_L,WIND10,VECTOR_TAU,TRUE_U10,UFRIC,TAU_VISC_X,TAU_VISC_Y, &
+      TAU_SIN_X,TAU_SIN_Y,TAUX_linear,TAUY_linear)
 
 !NRL    IF(TESTFL)THEN
 !NRL       WRITE(*,"('tau_total_max = ',F9.6,' ; tau_total = ',F10.6,' ; tau_visc = ', F9.6)")TAU_TOTAL_MAX,TAU_TOTAL,TAU_VISC
@@ -1045,6 +1069,7 @@ SUBROUTINE CALC_LFACTOR(TAUX_linear,TAUY_linear,LFACTOR_L,S_IN,UFRIC,PWIND,DDIR_
       DEALLOCATE(DF)
       DEALLOCATE(CINV_L)
       DEALLOCATE(SIGMA_L)
+      DEALLOCATE(STRESS_X,STRESS_Y,STRESS_S)
       RETURN
    ELSE
 !NRL       IF(TESTFL)THEN
@@ -1065,9 +1090,9 @@ SUBROUTINE CALC_LFACTOR(TAUX_linear,TAUY_linear,LFACTOR_L,S_IN,UFRIC,PWIND,DDIR_
 
    ! calculate *with* reduction, start value arbitrary
    REDUC=0.05
-   CALL CALC_TAU_TOTAL(TAU_TOTAL,LFACTOR_L,REDUC,S_IN_L,DF,CINV_L,WIND10,GRAV, &
-      RHOW,SPCDIR,DDIR_RAD,VECTOR_TAU,TRUE_U10,UFRIC,TAU_VISC_X,TAU_VISC_Y, &
-      TAU_SIN_X,TAU_SIN_Y,TAUX_linear,TAUY_linear,SIGMA_L,TESTFL)
+   CALL CALC_TAU_TOTAL(TAU_TOTAL,LFACTOR_L,REDUC,STRESS_X,STRESS_Y,STRESS_S, &
+      CINV_L,WIND10,VECTOR_TAU,TRUE_U10,UFRIC,TAU_VISC_X,TAU_VISC_Y, &
+      TAU_SIN_X,TAU_SIN_Y,TAUX_linear,TAUY_linear)
    ERR=TAU_TOTAL-TAU_TOTAL_MAX
    SIGN_NEW=SIGN(1.0,ERR)
 !NRL    IF(TESTFL)THEN
@@ -1089,9 +1114,9 @@ SUBROUTINE CALC_LFACTOR(TAUX_linear,TAUY_linear,LFACTOR_L,S_IN,UFRIC,PWIND,DDIR_
       ELSE ! then reduce REDUC
          REDUC=REDUC/RCHANGE
       ENDIF
-      CALL CALC_TAU_TOTAL(TAU_TOTAL,LFACTOR_L,REDUC,S_IN_L,DF,CINV_L,WIND10, &
-           GRAV,RHOW,SPCDIR,DDIR_RAD,VECTOR_TAU,TRUE_U10,UFRIC,TAU_VISC_X, &
-           TAU_VISC_Y,TAU_SIN_X,TAU_SIN_Y,TAUX_linear,TAUY_linear,SIGMA_L,TESTFL)
+      CALL CALC_TAU_TOTAL(TAU_TOTAL,LFACTOR_L,REDUC,STRESS_X,STRESS_Y,STRESS_S, &
+           CINV_L,WIND10,VECTOR_TAU,TRUE_U10,UFRIC,TAU_VISC_X, &
+           TAU_VISC_Y,TAU_SIN_X,TAU_SIN_Y,TAUX_linear,TAUY_linear)
       ERR=TAU_TOTAL-TAU_TOTAL_MAX
       SIGN_OLD=SIGN_NEW
       SIGN_NEW=SIGN(1.0,ERR)
@@ -1182,12 +1207,13 @@ SUBROUTINE CALC_LFACTOR(TAUX_linear,TAUY_linear,LFACTOR_L,S_IN,UFRIC,PWIND,DDIR_
    DEALLOCATE(DF)
    DEALLOCATE(CINV_L)
    DEALLOCATE(SIGMA_L)
+   DEALLOCATE(STRESS_X,STRESS_Y,STRESS_S)
 
 END SUBROUTINE CALC_LFACTOR
 
-SUBROUTINE CALC_TAU_TOTAL(TAU_TOTAL,LFACTOR,REDUC,S_IN,DF,CINV,WIND10,GRAV, &
-                          RHOW,SPCDIR,DDIR_RAD,VECTOR_TAU,TRUE_U10,UFRIC,TAU_VISC_X,TAU_VISC_Y, &
-                          TAU_SIN_X,TAU_SIN_Y,TAUX_l,TAUY_l,SIGMA,TESTFL)
+SUBROUTINE CALC_TAU_TOTAL(TAU_TOTAL,LFACTOR,REDUC,STRESS_X,STRESS_Y,STRESS_S, &
+                          CINV,WIND10,VECTOR_TAU,TRUE_U10,UFRIC,TAU_VISC_X,TAU_VISC_Y, &
+                          TAU_SIN_X,TAU_SIN_Y,TAUX_l,TAUY_l)
 
 !   Objective : apply exponential reduction...more reduction at higher U/C
 !        with factor smoothly intersecting value=1 at U/C=1. It is not applied
@@ -1238,6 +1264,13 @@ SUBROUTINE CALC_TAU_TOTAL(TAU_TOTAL,LFACTOR,REDUC,S_IN,DF,CINV,WIND10,GRAV, &
 !            domain size 7x7: factor 1.74
 !            domain size 101x101: factor 1.27 (with substantial i/o, this drops
 !            to 1.21)
+!
+!     In this fork the routine no longer receives Sin(f,theta). The reduction
+!        factor depends on the frequency only, so CALC_LFACTOR integrates the
+!        stress over the directions once, and this routine, which it calls
+!        at every step of its iteration, only sums over the frequencies.
+!        STRESS_X, STRESS_Y and STRESS_S are the x- and y-component and the
+!        magnitude of the stress per frequency without reduction.
 
    USE swan_physics_selection, ONLY: WNDSCL
 
@@ -1262,40 +1295,26 @@ SUBROUTINE CALC_TAU_TOTAL(TAU_TOTAL,LFACTOR,REDUC,S_IN,DF,CINV,WIND10,GRAV, &
    REAL             , INTENT(OUT) ::  TAU_TOTAL
    REAL             , INTENT(OUT) ::  LFACTOR(:)
    REAL             , INTENT(IN)  ::  REDUC
-   REAL             , INTENT(IN)  ::  S_IN(:,:)
-   REAL             , INTENT(IN)  ::  SIGMA(:)
-   REAL             , INTENT(IN)  ::  DF(:)
+   REAL             , INTENT(IN)  ::  STRESS_X(:),STRESS_Y(:),STRESS_S(:)
    REAL             , INTENT(IN)  ::  CINV(:)
    REAL             , INTENT(IN)  ::  WIND10,UFRIC
-   REAL             , INTENT(IN)  ::  GRAV
-   REAL             , INTENT(IN)  ::  RHOW
-   REAL             , INTENT(IN)  ::  DDIR_RAD
    REAL             , INTENT(IN)  ::  TAU_VISC_X,TAU_VISC_Y,TAUX_l,TAUY_l
-   REAL             , INTENT(IN)  ::  SPCDIR(:,:)
    REAL             , INTENT(OUT) ::  TAU_SIN_X,TAU_SIN_Y
 
-!   SPCDIR explained:
-!      SPCDIR: (*,1); spectral directions (radians)
-!      ECOS  : =SPCDIR(*,2); cosine of spectral directions
-!      ESIN  : =SPCDIR(*,3); sine of spectral directions
+   LOGICAL          , INTENT(IN)  ::  VECTOR_TAU, TRUE_U10
 
-   LOGICAL          , INTENT(IN)  ::  VECTOR_TAU, TRUE_U10, TESTFL
-
-!   Work arrays of the size of the spectrum. They are automatic arrays:
+!   Work arrays of the number of frequencies. They are automatic arrays:
 !   this routine is called about ten times for every grid point visit
-!   (the iteration for the stress in SWIND_DBYB), and three allocations
+!   (the iteration for the stress in SWIND_DBYB), and allocations
 !   per call were a visible part of its time.
-   REAL :: AEXP(SIZE(DF))
-   REAL :: UOVERC(SIZE(DF))
-   REAL :: S_IN_RED(SIZE(S_IN,1),SIZE(DF))
+   REAL :: AEXP(SIZE(CINV))
+   REAL :: UOVERC(SIZE(CINV))
 
-   INTEGER :: NF,NDIR,IS,IDIR
+   INTEGER :: NF,IS
    LOGICAL :: IS_THIS_A_NAN
-   REAL    :: PI,CTHETA,STHETA,TAU_TOTAL_X,TAU_TOTAL_Y,TAU_SIN_SCALAR,TEMP2
+   REAL    :: TAU_TOTAL_X,TAU_TOTAL_Y,TAU_SIN_SCALAR,TEMP2
 
-   NF=SIZE(DF)
-   NDIR=SIZE(S_IN,1)
-   PI=2.0*ACOS(0.0)
+   NF=SIZE(CINV)
 
    IF(TRUE_U10)THEN
       TEMP2 = WIND10
@@ -1308,9 +1327,6 @@ SUBROUTINE CALC_TAU_TOTAL(TAU_TOTAL,LFACTOR,REDUC,S_IN,DF,CINV,WIND10,GRAV, &
 
    DO IS=1,NF
       LFACTOR(IS)=MIN(1.0,AEXP(IS))
-      DO IDIR=1,NDIR
-         S_IN_RED(IDIR,IS)=S_IN(IDIR,IS) * LFACTOR(IS)
-      ENDDO
    ENDDO
 
 !   see notes above about this calculation
@@ -1318,18 +1334,11 @@ SUBROUTINE CALC_TAU_TOTAL(TAU_TOTAL,LFACTOR,REDUC,S_IN,DF,CINV,WIND10,GRAV, &
    TAU_SIN_Y=0.0
    TAU_SIN_SCALAR=0.0
    DO IS=1,NF
-      DO IDIR=1,NDIR
-         CTHETA=SPCDIR(IDIR,2)
-         STHETA=SPCDIR(IDIR,3)
-!        (the scalar sum is only used by the old method below)
-         IF (.NOT.VECTOR_TAU) &
-            TAU_SIN_SCALAR=TAU_SIN_SCALAR+RHOW*GRAV*S_IN_RED(IDIR,IS)*CINV(IS) &
-                        *DF(IS)*DDIR_RAD
-         TAU_SIN_X=TAU_SIN_X+RHOW*GRAV*S_IN_RED(IDIR,IS)*CINV(IS)*DF(IS) &
-                        *CTHETA*DDIR_RAD
-         TAU_SIN_Y=TAU_SIN_Y+RHOW*GRAV*S_IN_RED(IDIR,IS)*CINV(IS)*DF(IS) &
-                        *STHETA*DDIR_RAD
-      END DO
+!     (the scalar sum is only used by the old method below)
+      IF (.NOT.VECTOR_TAU) &
+         TAU_SIN_SCALAR=TAU_SIN_SCALAR+STRESS_S(IS)*LFACTOR(IS)
+      TAU_SIN_X=TAU_SIN_X+STRESS_X(IS)*LFACTOR(IS)
+      TAU_SIN_Y=TAU_SIN_Y+STRESS_Y(IS)*LFACTOR(IS)
 !NRL!      IF(TESTFL)THEN
 !NRL!         output stress in cumulative-with-freq format
 !NRL!         this generates a large file, so use only when needed
@@ -2137,81 +2146,56 @@ SUBROUTINE SSWELL_ZIEGER (SPCSIG, KWAVE, AC2, CG, WINDOW, MDC, DISSC1, IMATDA, T
 
    ! Local variables:
    INTEGER              :: IDDUM ,ID    ,IS
-   REAL                 :: DMAX,AINV,BN
-   ! Ktheta is like D(theta), except max value at each freq is unity
-   REAL                 :: KTHETA(MSC,MDC)
-   REAL                 :: ANAR(MSC),SIGDENS(MSC),SQRTBN(MSC)
-   REAL                 :: SWDIS(WINDOW%ISSTOP) ! this is S_SWELL / E(f,theta)
+   REAL                 :: DMAX,AINV,BN,SIGSUM,SWDIS
 
-!   Calculate 1d spectrum E(sigma)
-   DO  IS = 1, MSC
-      SIGDENS(IS) = 0.
-      DO  ID = 1, MDC
-         SIGDENS(IS) = SIGDENS(IS) + SPCSIG(IS) * AC2(ID,IS,IGP)
-         KTHETA(IS,ID)=AC2(ID,IS,IGP)
-      END DO
-      SIGDENS(IS)=SIGDENS(IS)*DDIR ! units m^2/(radHz)
-   END DO
+!   Upstream fills arrays for all frequencies first: the 1d spectrum
+!   E(sigma), K(sigma,theta) (like D(theta), except max value at each freq is
+!   unity) and SQRT(Bn). Here the same quantities are worked out for one
+!   frequency at a time, and only for the frequencies of the current sweep.
+!   The sum of K over the directions is the sum of the action densities
+!   divided by their maximum, so K itself is not stored.
 
-!   Calculate K(sigma,theta)
-   DO  IS = 1, MSC
+   DO IS=1, WINDOW%ISSTOP
+      IF (WINDOW%IDCMAX(IS).LT.WINDOW%IDCMIN(IS)) CYCLE
+
+!   Calculate 1d spectrum E(sigma) (SIGSUM*SPCSIG*DDIR, units m^2/(radHz))
+      SIGSUM=0.
       DMAX=-1.0
       DO  ID = 1, MDC
-         IF(KTHETA(IS,ID).GT.DMAX)DMAX=KTHETA(IS,ID)
+         SIGSUM=SIGSUM+AC2(ID,IS,IGP)
+         IF(AC2(ID,IS,IGP).GT.DMAX)DMAX=AC2(ID,IS,IGP)
       END DO
-      IF(DMAX.EQ.0.0)THEN
-         ! a fix for freq bins (usually first two or so) that are empty
-         DMAX=1.0
-         DO  ID = 1, MDC
-            KTHETA(IS,ID)=1.0
-         END DO
-      ENDIF
-
-!      Optional: Calculate circular RMS directional spread (for comparison with
-!      AINV) :
-!      rmsdir(is)=kuik(ktheta(is,:),ddir,spcdir(:,2),spcdir(:,3),.true./.false)
-
-      DO  ID = 1, MDC
-         KTHETA(IS,ID)=KTHETA(IS,ID)/DMAX
-      END DO
-   END DO
 
 !   Calculate SQRT(Bn(IS))
-   DO IS=1,MSC
-      AINV=0.0
-      DO  ID = 1, MDC
-         AINV=AINV+KTHETA(IS,ID)*DDIR
-      END DO
+      IF(DMAX.EQ.0.0)THEN
+         ! a fix for freq bins (usually first two or so) that are empty
+         AINV=REAL(MDC)*DDIR
+      ELSE
+         AINV=(SIGSUM/DMAX)*DDIR
+      ENDIF
 
 !   Optional: use RMSDIR in place of AINV: to see how to do this, read notes in
 !      rev 622 and prior
 
-      ANAR(IS)=1.0/AINV
-      BN=ANAR(IS)*SIGDENS(IS)*(KWAVE(IS,1)**3)*CG(IS,1)
-      SQRTBN(IS)=SQRT(BN)
-!       SQRTBN(IS)=ANAR(IS)*(SIGDENS(IS)*(KWAVE(IS,1)**3)*CG(IS,1))
-   END DO
+      BN=(1.0/AINV)*(SIGSUM*SPCSIG(IS)*DDIR)*(KWAVE(IS,1)**3)*CG(IS,1)
 
 !   Calculate Swell dissipation Sswl divided by E(sigma,theta) (F(sigma,theta)
 !   This is from WW3v4 and Zieger et al. (2015) eq. 23.
 !   This does *not* include the steepness-dependent B1 that is introduced in
 !   WW3v5 and Zieger et al. (2015) eq. 28.
-   DO IS=1, WINDOW%ISSTOP
-      SWDIS(IS) = 2.0*B1Z*SPCSIG(IS)*SQRTBN(IS)/3.0
-   END DO
+      SWDIS = 2.0*B1Z*SPCSIG(IS)*SQRT(BN)/3.0
 
 !   Re: usage of DISCC1(_,_,4): In case of Zieger Sswell,
 !   this should go to tau_wave_to_ocean, not tau_wave_to_atm
 
-   DO IS=1, WINDOW%ISSTOP
       !         Only fill the values for the current sweep
       DO IDDUM = WINDOW%IDCMIN(IS), WINDOW%IDCMAX(IS)
          ID = IDDUM
          IF (ID.LT.1) ID = ID + MDC
          IF (ID.GT.MDC) ID = ID - MDC
-         IMATDA(ID,IS)   = IMATDA(ID,IS)   + SWDIS(IS)
-         DISSC1(ID,IS,4) = DISSC1(ID,IS,4) + SWDIS(IS)
-         IF (TESTFL) PLSWEL(ID,IS,IPTST) = -1.*(SWDIS(IS))
+         IMATDA(ID,IS)   = IMATDA(ID,IS)   + SWDIS
+         DISSC1(ID,IS,4) = DISSC1(ID,IS,4) + SWDIS
+         IF (TESTFL) PLSWEL(ID,IS,IPTST) = -1.*SWDIS
       END DO
    END DO
 
