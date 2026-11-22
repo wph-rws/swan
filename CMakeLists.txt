@@ -57,7 +57,11 @@ option( NETCDF "" OFF )
 option( TIMG "Enable internal timing instrumentation" OFF )
 option( MATL4 "Enable MATLAB version 4 output" OFF )
 option( SWAN_NATIVE "Optimize for the CPU that performs the build" OFF )
-option( SWAN_LTO "Enable interprocedural/link-time optimization" OFF )
+set( SWAN_ARCH "" CACHE STRING "gfortran -march target for the vector instructions, for example x86-64-v3 (AVX2); empty for the portable default" )
+option( SWAN_LTO "Enable interprocedural/link-time optimization" ON )
+set( SWAN_PGO "OFF" CACHE STRING "Profile-guided optimization with gfortran: OFF, GENERATE or USE (see scripts/build_pgo.py)" )
+set_property( CACHE SWAN_PGO PROPERTY STRINGS OFF GENERATE USE )
+set( SWAN_PGO_DIR "${CMAKE_BINARY_DIR}/pgo-data" CACHE PATH "Directory of the profile data of SWAN_PGO" )
 option( SWAN_DEBUG_INVARIANTS "Enable diagnostic runtime invariant checks" OFF )
 option( SWAN_RUNTIME_CHECKS "Enable compiler runtime checks (bounds, allocation, arguments)" OFF )
 option( SWAN_LEGACY_CRAY_IO "Exercise the preserved Cray sequential-I/O branch" OFF )
@@ -95,6 +99,15 @@ if( CMAKE_Fortran_COMPILER_ID MATCHES "GNU" )
   target_compile_options( swan_build_options INTERFACE
     -std=f2018 -fimplicit-none -fno-second-underscore
     -ffree-line-length-none
+  )
+  # SWAN reads no floating-point exception flags and no errno, so these two
+  # change no result. -fno-trapping-math lets gfortran vectorise a choice
+  # between two reals (MERGE, or IF on a comparison), which it otherwise
+  # leaves scalar. Byte-identical output on the 96 decks of
+  # doc/measurements/compare_builds.py (22 November 2026).
+  target_compile_options( swan_build_options INTERFACE
+    "$<$<CONFIG:Release>:-fno-trapping-math>"
+    "$<$<CONFIG:Release>:-fno-math-errno>"
   )
 elseif( CMAKE_Fortran_COMPILER_ID STREQUAL "IntelLLVM" )
   # Current Intel route (ifx). Visible strict set; no -W0.
@@ -176,6 +189,16 @@ if( SWAN_RUNTIME_CHECKS )
   endif()
 endif()
 
+# A fixed instruction set, for programs that will run on known processors
+# (x86-64-v3: AVX2, from 2013 on). As with SWAN_NATIVE, -ffp-contract=off
+# keeps multiply-add pairs rounded as in the portable build.
+if( NOT SWAN_ARCH STREQUAL "" )
+  if( NOT CMAKE_Fortran_COMPILER_ID MATCHES "GNU" )
+    message( FATAL_ERROR "-- SWAN_ARCH is only set up for gfortran" )
+  endif()
+  target_compile_options( swan_build_options INTERFACE -march=${SWAN_ARCH} -ffp-contract=off )
+endif()
+
 if( SWAN_NATIVE )
   if( CMAKE_Fortran_COMPILER_ID MATCHES "GNU" )
     # Native vector instructions may otherwise contract multiply-add pairs
@@ -198,13 +221,36 @@ if( SWAN_NATIVE )
   endif()
 endif()
 
+# Profile-guided optimization: a build with GENERATE writes how often each
+# branch and loop runs to SWAN_PGO_DIR; a build with USE in the same build
+# directory optimizes with that. scripts/build_pgo.py does both and the runs
+# in between. Code that the training runs did not reach is still optimized
+# for speed (-fprofile-partial-training).
+if( NOT SWAN_PGO STREQUAL "OFF" )
+  if( NOT CMAKE_Fortran_COMPILER_ID MATCHES "GNU" )
+    message( FATAL_ERROR "-- SWAN_PGO is only set up for gfortran" )
+  endif()
+  if( SWAN_PGO STREQUAL "GENERATE" )
+    target_compile_options( swan_build_options INTERFACE
+      -fprofile-generate -fprofile-dir=${SWAN_PGO_DIR} -fprofile-update=prefer-atomic )
+    target_link_options( swan_build_options INTERFACE -fprofile-generate )
+  elseif( SWAN_PGO STREQUAL "USE" )
+    target_compile_options( swan_build_options INTERFACE
+      -fprofile-use -fprofile-dir=${SWAN_PGO_DIR} -fprofile-correction
+      -fprofile-partial-training -Wno-missing-profile )
+  else()
+    message( FATAL_ERROR "-- SWAN_PGO must be OFF, GENERATE or USE, not ${SWAN_PGO}" )
+  endif()
+endif()
+
 if( SWAN_LTO )
   include( CheckIPOSupported )
   check_ipo_supported( RESULT SWAN_IPO_SUPPORTED OUTPUT SWAN_IPO_ERROR LANGUAGES Fortran )
-  if( NOT SWAN_IPO_SUPPORTED )
-    message( FATAL_ERROR "-- SWAN_LTO is not supported: ${SWAN_IPO_ERROR}" )
+  if( SWAN_IPO_SUPPORTED )
+    set( CMAKE_INTERPROCEDURAL_OPTIMIZATION ON )
+  else()
+    message( WARNING "-- SWAN_LTO is not supported here and is left off: ${SWAN_IPO_ERROR}" )
   endif()
-  set( CMAKE_INTERPROCEDURAL_OPTIMIZATION ON )
 endif()
 
 # define bin/lib//mod/src directories

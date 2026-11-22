@@ -58,10 +58,13 @@ STRICT_FLAGS = (
 )
 BUILD_TYPE = "Release"
 GENERATOR = "Unix Makefiles"
-#  Build options besides flags and build type. Empty means the default serial build;
-#  so the strict gate says nothing about code behind MPI, OpenMP or other
-#  switch variants.
-BUILD_OPTIONS: tuple[str, ...] = ()
+#  Build options besides flags and build type: the default serial build, so the
+#  strict gate says nothing about code behind MPI, OpenMP or other switch
+#  variants. Without link-time optimization (on by default since 22 November
+#  2026): with it, gfortran does part of its analysis when linking and gives
+#  warnings such as maybe-uninitialized for other places, while this gate
+#  judges the warnings of each source file.
+BUILD_OPTIONS: tuple[str, ...] = ("-DSWAN_LTO=OFF",)
 ROOT = Path(__file__).resolve().parent.parent
 TRIAGE_FILE = Path(__file__).resolve().parent / "strict_diagnostics_triage.json"
 #  gfortran gives a few warnings without naming a flag; they get this category.

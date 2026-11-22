@@ -205,7 +205,9 @@ where `<value>` is a string or a boolean, depending on the specified option. The
 | `TIMG`                   | boolean    | enable internal timing instrumentation    | `OFF`                   |
 | `MATL4`                  | boolean    | enable MATLAB version 4 output            | `OFF`                   |
 | `SWAN_NATIVE`            | boolean    | optimize for the CPU performing the build | `OFF`                   |
-| `SWAN_LTO`               | boolean    | enable link-time optimization             | `OFF`                   |
+| `SWAN_LTO`               | boolean    | enable link-time optimization             | `ON`                    |
+| `SWAN_PGO`               | string     | profile-guided optimization: `OFF`, `GENERATE`, `USE` | `OFF`       |
+| `SWAN_ARCH`              | string     | gfortran `-march` target, e.g. `x86-64-v3` (AVX2) | empty (portable) |
 | `SWAN_DEBUG_INVARIANTS`  | boolean    | enable diagnostic runtime invariant checks | `OFF`                   |
 | `SWAN_RUNTIME_CHECKS`    | boolean    | compiler runtime checks (bounds, allocation) | `OFF`                 |
 | `JAC`                    | boolean    | Jacobi instead of wavefront sweep exchange (MPI) | `OFF`             |
@@ -223,8 +225,8 @@ cmake .. -GNinja -DOPENMP=ON
 cmake --build . --parallel
 ```
 
-`SWAN_NATIVE` and `SWAN_LTO` are optional, toolchain-dependent optimizations
-that should be benchmarked on representative cases before use. `SWAN_NATIVE`
+`SWAN_NATIVE` is an optional, toolchain-dependent optimization that should
+be benchmarked on representative cases before use. `SWAN_NATIVE`
 may produce an executable that does not run on older or different CPU models.
 Leave it disabled when distributing binaries. Neither option enables unsafe
 floating-point transformations such as `-ffast-math`.
@@ -234,10 +236,28 @@ instructions (`SWAN_NATIVE`, and `-march=x86-64-v3 -ffp-contract=off` as a
 fixed AVX2 target) changed the run time of the Voordelta example and of a
 small deck with the physics of the operational so-rp deck by less than 3%,
 in either direction, on one core and on four (15 November 2026, commit
-`2466aa4`, under Windows on the performance cores). `SWAN_LTO` (13 November
-2026, commit `73fa363`, under WSL2) changed the run time by less than 1% on
-one core and on four threads. The output was byte-identical in every one of
-these builds.
+`2466aa4`, under Windows on the performance cores). The output was
+byte-identical in every one of these builds.
+
+`SWAN_LTO` is on by default, and a Release build with gfortran also passes
+`-fno-trapping-math -fno-math-errno`. SWAN reads no floating-point exception
+flags and no `errno`, so neither changes a result; the first lets gfortran
+vectorise a choice between two reals, which it otherwise leaves scalar.
+Together they made the operational so-rp deck 5% faster on four threads
+(22 November 2026, under WSL2, three runs of each build in turn), with
+byte-identical output on the 96 decks of
+`doc/measurements/compare_builds.py`. On 13 November 2026 LTO alone had
+given less than 1%. Where the compiler cannot do LTO, CMake says so and
+builds without it; `-DSWAN_LTO=OFF` switches it off.
+
+`SWAN_PGO` builds with profile-guided optimization (gfortran only).
+`scripts/build_pgo.py --build DIR [--openmp]` does the three steps in one
+build directory: a build with `GENERATE`, training runs of four example
+decks, and a build with `USE`. On Voordelta that program was 4.6% faster on
+one thread and 3.6% on four; on the operational so-rp deck it made no
+difference (22 November 2026, under WSL2, runs of each build in turn). The
+compiler then vectorises some loops differently, which can change the last
+digit of the output, as between compilers.
 
 `SWAN_DEBUG_INVARIANTS` enables additional internal consistency checks for
 development and validation builds. Leave it disabled for production runs,
