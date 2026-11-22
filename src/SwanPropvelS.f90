@@ -123,6 +123,7 @@ subroutine SwanPropvelS (cad, cas, ux2, uy2, dep1, dep2, cax, cay, kwave, cgo, s
    integer                               :: iddum ! counter in directional space
    integer, save                         :: ient = 0 ! number of entries in this subroutine
    integer                               :: is ! loop counter over frequency bins
+   integer                               :: nseg, seg, first(2), last(2)
    integer                               :: iv1 ! first index in computational stencil
    integer                               :: iv2 ! second index in computational stencil
    integer                               :: iv3 ! third index in computational stencil
@@ -179,6 +180,9 @@ subroutine SwanPropvelS (cad, cas, ux2, uy2, dep1, dep2, cax, cay, kwave, cgo, s
 
    if ( dloc(1) <= DEPMIN .or. dloc(2) <= DEPMIN .or. dloc(3) <= DEPMIN ) return
 
+   ! Include the bins next to the sweep. Each part is contiguous in memory.
+   call direction_segments(WINDOW%IDDLOW-1, WINDOW%IDDTOP+1, nseg, first, last)
+
    ! compute wave transport velocity in sigma-direction
 
    if ( ITFRE /= 0 .and. (DYNDEP .or. ICUR /= 0) ) then
@@ -212,12 +216,11 @@ subroutine SwanPropvelS (cad, cas, ux2, uy2, dep1, dep2, cax, cay, kwave, cgo, s
          cs( 9) = cs(5) * (duxdy+duydx)
          cs(10) = cs(5) * duydy
 
-         do iddum = WINDOW%IDDLOW-1, WINDOW%IDDTOP+1
-            id = mod ( iddum - 1 + MDC , MDC ) + 1
-
-            cas(id,is) = cs(6)
-            if ( ICUR /= 0 ) cas(id,is) = cas(id,is) + cs(7) + coscos(id)*cs(8) + sincos(id)*cs(9) + sinsin(id)*cs(10)
-
+         do seg = 1, nseg
+            do id = first(seg), last(seg)
+               cas(id,is) = cs(6)
+               if ( ICUR /= 0 ) cas(id,is) = cas(id,is) + cs(7) + coscos(id)*cs(8) + sincos(id)*cs(9) + sinsin(id)*cs(10)
+            enddo
          enddo
       enddo
 
@@ -272,14 +275,13 @@ subroutine SwanPropvelS (cad, cas, ux2, uy2, dep1, dep2, cax, cay, kwave, cgo, s
 
          endif
 
-         do iddum = WINDOW%IDDLOW-1, WINDOW%IDDTOP+1
-            id = mod ( iddum - 1 + MDC , MDC ) + 1
-
-            cad(id,is) = esin(id)*cd(2) - ecos(id)*cd(3)
-            if ( IDIFFR /= 0 ) cad(id,is) = cad(id,is)*diffr%param(iv1) - diffr%dpardx(iv1)*cgo(is, &
-                  1)*esin(id) + diffr%dpardy(iv1)*cgo(is,1)*ecos(id)
-            if ( ICUR   /= 0 ) cad(id,is) = cad(id,is) + sincos(id)*(duxdx-duydy) + sinsin(id)*duydx - coscos(id)*duxdy
-
+         do seg = 1, nseg
+            do id = first(seg), last(seg)
+               cad(id,is) = esin(id)*cd(2) - ecos(id)*cd(3)
+               if ( IDIFFR /= 0 ) cad(id,is) = cad(id,is)*diffr%param(iv1) - diffr%dpardx(iv1)*cgo(is, &
+                     1)*esin(id) + diffr%dpardy(iv1)*cgo(is,1)*ecos(id)
+               if ( ICUR   /= 0 ) cad(id,is) = cad(id,is) + sincos(id)*(duxdx-duydy) + sinsin(id)*duydx - coscos(id)*duxdy
+            enddo
          enddo
 
       enddo
@@ -290,10 +292,9 @@ subroutine SwanPropvelS (cad, cas, ux2, uy2, dep1, dep2, cax, cay, kwave, cgo, s
 
          cd(1) = tan(DEGRAD*(vert(iv1)%attr(VERTY) + YOFFS)) / REARTH
 
-         do id = 1, MDC
-            cd(2) = cd(1) * ecos(id)
-            do is = 1, MSC
-               cad(id,is) = cad(id,is) - cd(2)*(cax(id,is,1)*ecos(id) + cay(id,is,1)*esin(id))
+         do is = 1, MSC
+            do id = 1, MDC
+               cad(id,is) = cad(id,is) - (cd(1)*ecos(id))*(cax(id,is,1)*ecos(id) + cay(id,is,1)*esin(id))
             enddo
          enddo
 
