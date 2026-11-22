@@ -417,6 +417,10 @@ if( BUILD_TESTING )
   target_link_libraries( test_extrapolation_history PRIVATE swan${VERSION} )
   add_test( NAME extrapolation_history COMMAND test_extrapolation_history )
 
+  add_executable( test_anderson tests/test_anderson.f90 )
+  target_link_libraries( test_anderson PRIVATE swan${VERSION} )
+  add_test( NAME anderson COMMAND test_anderson )
+
   add_executable( test_surfbeat_sector tests/test_surfbeat_sector.f90 )
   target_link_libraries( test_surfbeat_sector PRIVATE swan${VERSION} )
   add_test( NAME surfbeat_sector COMMAND test_surfbeat_sector )

@@ -123,6 +123,7 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
    USE swan_service_interfaces, ONLY: MSGERR, STRACE, TXPBLA, STPNOW
    USE swan_frequency_range, ONLY: check_frequency_range
    USE swan_stop_extrapolation, ONLY: hs_extrapolation_t
+   USE swan_anderson, ONLY: anderson_t
    USE swan_balance_residual, ONLY: balance_residual_t, &
       balance_residual_summary_t, summarize_balance_residual, &
       balance_defect_system, DEFECT_NONE, write_balance_residual, &
@@ -1014,6 +1015,8 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
    LOGICAL :: RESIDUAL_SUPPORTED, RESIDUAL_REACHED
 !     extrapolated change of Hs (NUMERIC EXTRAP); see swan_stop_extrapolation
    TYPE(hs_extrapolation_t) :: HS_EXTRAPOLATION
+!     Anderson acceleration (NUMERIC ANDERSON); see swan_anderson
+   TYPE(anderson_t) :: ANDERSON
    INTEGER :: RX1, RX2, RY1, RY2
 !
 !     Add variables for OMP thread parameters.                            40.31
@@ -1273,6 +1276,13 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
          CALL HS_EXTRAPOLATION%start(NINT(PNUMS(PNUMS_EXTRAP)), MCGRD)
       ELSE
          CALL MSGERR (1, 'NUMERIC EXTRAP applies to stationary computations only; ignored')
+      END IF
+   END IF
+   IF (PNUMS(PNUMS_AAM).GT.0.) THEN
+      IF (NSTATC.EQ.0) THEN
+         CALL ANDERSON%start(NINT(PNUMS(PNUMS_AAM)), PNUMS(PNUMS_AABETA), COMPDA(:,JDP2), KGRPNT)
+      ELSE
+         CALL MSGERR (1, 'NUMERIC ANDERSON applies to stationary computations only; ignored')
       END IF
    END IF
 
@@ -2550,6 +2560,18 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
          ACCUR.GE.PNUMS(PNUMS_NPNTS) .AND. RESIDUAL_REACHED .AND. &
          (.NOT.HS_EXTRAPOLATION%enabled .OR. HS_EXTRAPOLATION%reached) ) EXIT iteration_loop
 
+!       *** Anderson acceleration of stationary sweeps (NUMERIC ANDERSON) ***
+
+      IF (ANDERSON%enabled .AND. ITER.LT.ITERMX) THEN
+         CALL ANDERSON%step(AC2)
+         IF (ANDERSON%applied .AND. mpi_backend_enabled .AND. PARLL) THEN
+            !$OMP SINGLE
+            CALL complete_sweep_iteration(AC2, KGRPNT, STOP_REQUESTED)
+            IF (STOP_REQUESTED) SWCOMP_STOP_REQUESTED = .TRUE.
+            !$OMP END SINGLE
+         END IF
+      END IF
+
    end do iteration_loop
    IF (timing_enabled) CALL SWTSTO(103)
 !
@@ -2609,6 +2631,11 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
 !     Warn when the frequency grid cuts off the spectral peak (a check of
 !     this fork, see swan_frequency_range); stationary runs only.
    IF (NSTATC.EQ.0) CALL check_frequency_range(AC2, SPCSIG, COMPDA(:,JDP2), KGRPNT)
+   IF (ANDERSON%enabled) THEN
+      CALL ANDERSON%write_summary(PRINTF)
+      IF (SCREEN.NE.PRINTF .AND. IAMMASTER) CALL ANDERSON%write_summary(SCREEN)
+      CALL ANDERSON%release()
+   END IF
    CALL prop_cache_reset()
 
 !     Print message when the solver did not converge in setup calculation

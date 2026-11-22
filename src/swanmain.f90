@@ -1406,6 +1406,11 @@ SUBROUTINE SWINIT (INERR, SNL4)
 
    PNUMS(PNUMS_EXTRAP) = 0.
 
+!     --- Anderson acceleration; off unless NUMERIC ANDERSON asks for it
+
+   PNUMS(PNUMS_AAM) = 0.
+   PNUMS(PNUMS_AABETA) = 1.
+
 !     *** (1) and (2): Komen et al. (1984) formulation ***
 
    PWCAP(1)  = 2.36E-5

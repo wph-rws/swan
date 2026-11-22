@@ -2175,6 +2175,20 @@ SUBROUTINE SWREAD (COMPUT, TRIADS, SNL4, SPECTRAL_POWERS)
                   '[nstep] of NUMERIC EXTRAP must be a whole number of at least 2')
             ENDIF
 
+!       *** Anderson acceleration of stationary fixed-point sweeps   ***
+!       *** (see swan_anderson)                                      ***
+
+            CALL INKEYW ('STA','  ')
+            IF (KEYWIS ('ANDERS')) THEN
+               CALL INREAL ('M', PNUMS(PNUMS_AAM), 'STA', 3.)
+               IF (PNUMS(PNUMS_AAM).LT.1. .OR. PNUMS(PNUMS_AAM).GT.10. .OR. &
+                  .NOT.EQREAL(PNUMS(PNUMS_AAM), REAL(NINT(PNUMS(PNUMS_AAM))))) CALL MSGERR (4, &
+                  '[m] of NUMERIC ANDERSON must be a whole number from 1 to 10')
+               CALL INREAL ('BETA', PNUMS(PNUMS_AABETA), 'STA', 1.)
+               IF (PNUMS(PNUMS_AABETA).LE.0. .OR. PNUMS(PNUMS_AABETA).GT.1.) CALL MSGERR (4, &
+                  '[beta] of NUMERIC ANDERSON must lie in (0, 1]')
+            ENDIF
+
 !       *** numerical scheme in directional space (standard  ***
 !       *** option implicit scheme)                          ***
 

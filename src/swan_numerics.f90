@@ -17,7 +17,7 @@ module swan_numerics
 !     Dimensions of the two arrays below. They were parameters in SWCOMM3 and
 !     are used nowhere else, so they travel with the arrays they size rather
 !     than being written out as literals here.
-   integer, parameter :: MNUMS = 40, MSPPAR = 5
+   integer, parameter :: MNUMS = 42, MSPPAR = 5
 
 !     PNUMS : the numerical parameters, set by the NUMERIC command
    real :: PNUMS(MNUMS)
@@ -62,7 +62,9 @@ module swan_numerics
        PNUMS_LCTAL    = 36, & ! Ctheta Courant limit: alpha
        PNUMS_BKDACC   = 37, & ! BKD: accuracy bound above which MODGAM is switched off
        PNUMS_RESTOL   = 38, & ! balance residual: <0 off, 0 measure only, >0 stopping threshold
-       PNUMS_EXTRAP   = 39 ! block length of the extrapolated stopping test; 0 = off
+       PNUMS_EXTRAP   = 39, & ! block length of the extrapolated stopping test; 0 = off
+       PNUMS_AAM      = 40, & ! Anderson acceleration history depth m; 0 = off
+       PNUMS_AABETA   = 41 ! Anderson acceleration mixing factor beta (default 1.0)
 
    public :: PNUMS, NSTATC, NSTATM
    public :: ITERMX, MXITST, MXITNS
@@ -81,7 +83,7 @@ module swan_numerics
    public :: PNUMS_LCTPP, PNUMS_QBCOEF, PNUMS_LCTON, PNUMS_ALFA
    public :: PNUMS_GRADK
    public :: PNUMS_LCSON, PNUMS_LCSAL, PNUMS_LCTCON, PNUMS_LCTAL
-   public :: PNUMS_BKDACC, PNUMS_RESTOL, PNUMS_EXTRAP
+   public :: PNUMS_BKDACC, PNUMS_RESTOL, PNUMS_EXTRAP, PNUMS_AAM, PNUMS_AABETA
 
 !     NSTATC : whether the computation itself is nonstationary
 !     NSTATM : whether the run has a time frame at all
