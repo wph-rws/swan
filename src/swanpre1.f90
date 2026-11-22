@@ -2189,6 +2189,18 @@ SUBROUTINE SWREAD (COMPUT, TRIADS, SNL4, SPECTRAL_POWERS)
                   '[beta] of NUMERIC ANDERSON must lie in (0, 1]')
             ENDIF
 
+!       *** a stationary computation on a structured grid first  ***
+!       *** solves on every [factor]-th grid line and takes that ***
+!       *** as its first guess (see swan_coarse_init)            ***
+
+            CALL INKEYW ('STA','  ')
+            IF (KEYWIS ('COARSE')) THEN
+               CALL INREAL ('FACTOR', PNUMS(PNUMS_COARSE), 'STA', 2.)
+               IF (PNUMS(PNUMS_COARSE).LT.2. .OR. &
+                  .NOT.EQREAL(PNUMS(PNUMS_COARSE), REAL(NINT(PNUMS(PNUMS_COARSE))))) CALL MSGERR (4, &
+                  '[factor] of NUMERIC COARSE must be a whole number of at least 2')
+            ENDIF
+
 !       *** numerical scheme in directional space (standard  ***
 !       *** option implicit scheme)                          ***
 

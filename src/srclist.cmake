@@ -55,6 +55,8 @@ ${SRC}/swmod2.f90
 ${SRC}/swan_balance_residual.f90
 ${SRC}/swan_stop_extrapolation.f90
 ${SRC}/swan_anderson.f90
+${SRC}/swan_coarse_solution.f90
+${SRC}/swan_coarse_init.f90
 ${SRC}/swan_frequency_range.f90
 ${SRC}/swan_output_formats.f90
 ${SRC}/swan_vtk_output.f90

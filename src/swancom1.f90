@@ -124,6 +124,7 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
    USE swan_frequency_range, ONLY: check_frequency_range
    USE swan_stop_extrapolation, ONLY: hs_extrapolation_t
    USE swan_anderson, ONLY: anderson_t
+   USE swan_coarse_solution, ONLY: COARSE_SOLUTION
    USE swan_balance_residual, ONLY: balance_residual_t, &
       balance_residual_summary_t, summarize_balance_residual, &
       balance_defect_system, DEFECT_NONE, write_balance_residual, &
@@ -1847,6 +1848,10 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
 !       *** did not converged                                      ***    40.31
 
       INOCNV = 0
+
+!       --- NUMERIC COARSE: the solution on the coarse grid, if there is
+!           one, takes the place of the first guess of iteration 1
+      IF (ITER.EQ.2) CALL COARSE_SOLUTION%second_iteration(AC2, SPCSIG, KGRPNT, COMPDA(:,JDP2))
 
       IF ( ITEST.GE.30 .OR. IDEBUG.EQ.1 ) THEN
          ISLMIN(:) = 9999

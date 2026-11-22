@@ -67,6 +67,7 @@ SUBROUTINE SWMAIN
 
    USE swan_time, ONLY: DTTIME, DTINTI, DTRETI, DTTIWR
    USE swan_computation, ONLY: SWCOMP, SWDEPCHK
+   USE swan_coarse_init, ONLY: compute_coarse_solution
    USE swan_parallel, ONLY: SWINITMPI, SWEXITMPI, SWSYNC, SWCOLLECT, SWCOLOUT
    USE swan_services, ONLY: HSOBND
    USE swan_input_processing, ONLY: RESET_BOUNDARY_COMMAND_STATE
@@ -612,6 +613,16 @@ SUBROUTINE SWMAIN
 !             --- compute action density for current time step
 !
                IF (timing_enabled) CALL SWTSTA(8)
+
+!             --- NUMERIC COARSE: solve on every [factor]-th grid line
+!                 first; SWCOMP takes that solution as its first guess
+
+               IF (PNUMS(PNUMS_COARSE).GT.0.) THEN
+                  CALL compute_coarse_solution( COMPDA, CROSS, TRIADS, SNL4, &
+                     SPECTRAL_POWERS, THREAD_WORKSPACES )
+                  IF (STPNOW()) RETURN
+               ENDIF
+
                IF (OPTG.NE.5) THEN
 !                structured grid                                          40.80
                   CALL SWCOMP( AC1   , AC2   , COMPDA, SPCDIR, SPCSIG, &
@@ -1410,6 +1421,10 @@ SUBROUTINE SWINIT (INERR, SNL4)
 
    PNUMS(PNUMS_AAM) = 0.
    PNUMS(PNUMS_AABETA) = 1.
+
+!     --- first guess from a coarser grid; off unless NUMERIC COARSE sets it
+
+   PNUMS(PNUMS_COARSE) = 0.
 
 !     *** (1) and (2): Komen et al. (1984) formulation ***
 

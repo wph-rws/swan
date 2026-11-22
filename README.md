@@ -415,6 +415,41 @@ a fast one, can still stop it too early. It makes a false stop much less
 likely, it does not prove convergence, `MXITST` still ends the run, and the option exists for regular
 and curvilinear grids only. Background: `src/swan_stop_extrapolation.f90`.
 
+A third fork option gives the iteration a better start. With
+`COARSE [factor]` a stationary computation on a regular or curvilinear grid
+first solves the same problem on every [factor]-th grid line. That solution,
+interpolated to the full grid, then takes the place of the second-generation
+first guess that SWAN starts from. For example:
+
+```
+NUMERIC STOPC STAT MXITST=600 ALFA=0.01 EXTRAP 10 COARSE 2
+```
+
+The start is meant to change how many iterations a run needs, not where
+it ends. It helps where the whole iteration is slow, as under `ALFA`: the
+test model `sphys`, with the numerics of the so-rp deck and `EXTRAP 10`,
+needs 70 instead of 100 iterations, and the operational so-rp deck with
+`COARSE 4` stops after 25 instead of 38, on average no further from a run of
+160 iterations than without the option. With the default numerics it gains
+nothing: on the Voordelta case the run is as far from its answer after any
+number of iterations as without the option, and the coarse computation
+comes on top. Where the coarse grid does not resolve the domain, a pond, a
+channel, the points along the coast, the first guess of SWAN stays; PRINT
+says at how many grid points the coarse solution was used. Behind a dam or a
+shoal that the coarse grid does not see, the start can still be off, and
+the stopping criterion can stop the run before that is gone. On so-rp a
+group of some hundred grid points behind such a shoal, where the plain run
+itself still moves by 0.3 m between 80 and 160 iterations, lies up to 1.1 m
+elsewhere after 160 iterations with `COARSE 2`, and three output points near
+it up to 19 cm. With `COARSE 4` the output points are within 3 mm, but for
+one of the six at which the plain run has not settled either (16 mm). So
+check a new deck and factor against a run that is forced to go on
+(`NPNTS=101`).
+The option is ignored, with a warning, in a nonstationary or
+one-dimensional run, on an unstructured grid, under MPI, and with set-up,
+QCM, exact quadruplets, Bragg scattering or surf beat. Background:
+`src/swan_coarse_solution.f90` and `src/swan_coarse_init.f90`.
+
 The [convergence check](so-rp_swan/matrix/convergence_check.py) uses only
 upstream input for its references: `NPNTS=101` forces two runs to iterate N
 and 2N times. Their difference counts per point as uncertainty; the script

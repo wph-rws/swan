@@ -221,3 +221,30 @@ python3 doc/measurements/compare_builds.py \
     --serial AFTER/bin/swan.exe --openmp AFTER_OMP/bin/swan.exe \
     --work /tmp/compare --cpus 0,2,4,6 [--skip-slow] [--large-mesh]
 ```
+
+### NUMERIC COARSE: a first guess from a coarser grid
+
+Used in the commit that adds the option, and in the README under the
+stopping criteria.
+
+- `coarse_start.py`: runs one deck with several NUMERIC lines and compares
+  Hs on the grid with a run that is forced to go on; with a second, shorter
+  forced run it counts what the reference still moves as its uncertainty.
+  `deck` takes any deck that writes Hs to a BLOCK file, `sorp` the corrected
+  so-rp deck at u20_d310_lp300_open, where it compares the output points as
+  well. The so-rp runs take one and a half to seven minutes each on four
+  cores.
+
+```sh
+N="NUMERIC STOPC DABS=0.00 DREL=0.01 CURVAT=0.001"
+python3 doc/measurements/coarse_start.py sorp --exe BUILD_OMP/bin/swan.exe \
+    --work /tmp/coarse-sorp --threads 4 --cpus 0,2,4,6 \
+    --reference "ref160=$N NPNTS=101 STAT MXITST=160 ALFA=0.01" \
+    --settled "ref80=$N NPNTS=101 STAT MXITST=80 ALFA=0.01" \
+    "plain=" "coarse4=$N NPNTS=98.0 STAT MXITST=40 ALFA=0.01 COARSE 4" \
+    "coarse2=$N NPNTS=98.0 STAT MXITST=40 ALFA=0.01 COARSE 2"
+python3 doc/measurements/coarse_start.py deck examples/voordelta/voordelta.swn voordelta_hs.blk \
+    --exe BUILD_OMP/bin/swan.exe --work /tmp/coarse-voordelta --threads 4 --cpus 0,2,4,6 \
+    --reference "ref400=NUMERIC STOPC NPNTS=101 STAT MXITST=400" \
+    "plain=" "coarse4=NUMERIC COARSE 4" "coarse2=NUMERIC COARSE 2"
+```
