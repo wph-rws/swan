@@ -582,6 +582,9 @@ subroutine SwanCompUnstruc ( ac2, ac1, compda, spcsig, spcdir, xytst, cross, it,
    IF (timing_enabled) CALL SWTSTA(101)
    allocate(   cad(MDC,MSC      ))
    allocate(   cas(MDC,MSC      ))
+!  SwanPropvelS clears each of them only when it writes it (see there)
+   cad = 0.
+   cas = 0.
    allocate(   cax(MDC,MSC,st_nm))
    allocate(   cay(MDC,MSC,st_nm))
    allocate (  cgo(    MSC,st_nm))

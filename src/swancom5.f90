@@ -540,7 +540,7 @@ SUBROUTINE SWPSEL(SWPDIR    ,WINDOW    ,CAX       , &
    REAL      CAXMID,CAYMID, &
       GROUP, UABS, THDIR
 
-   INTEGER   SECTOR_IS, SECTOR_1
+   INTEGER   SECTOR_IS, SECTOR_1, IS2
 
 !     Changed ICMAX to MICMAX, since MICMAX doesn't vary over gridpoint   40.22
    REAL  ::  CAX(MDC,MSC,MICMAX)
@@ -557,14 +557,27 @@ SUBROUTINE SWPSEL(SWPDIR    ,WINDOW    ,CAX       , &
    CALL STRACE (IENT,'SWPSEL')
 
 !     *** initialize array's in theta direction ***
+!
+!     Only the frequencies whose bins are worked out below need ANYBIN
+!     to start at false: the first one, and all of them with a current.
+!     Without a current every other frequency gets the bins of the first,
+!     all MDC of them, so clearing those first only writes them twice.
 
    do IS = 1, MSC
       WINDOW%IDCMIN(IS) = 0
       WINDOW%IDCMAX(IS) = 0
-      do ID = 1, MDC
-         ANYBIN(ID,IS) = .FALSE.
-      end do
    end do
+   IF (ICUR.EQ.0) THEN
+      do ID = 1, MDC
+         ANYBIN(ID,1) = .FALSE.
+      end do
+   ELSE
+      do IS = 1, MSC
+         do ID = 1, MDC
+            ANYBIN(ID,IS) = .FALSE.
+         end do
+      end do
+   END IF
 
 !     *** initialize arrays in frequency direction ***
 
@@ -610,18 +623,20 @@ SUBROUTINE SWPSEL(SWPDIR    ,WINDOW    ,CAX       , &
    WINDOW%exact_sector = .TRUE.
    do IS = 1, MSC
       IF (IS.GT.1 .AND. ICUR.EQ.0 .AND. .NOT.IRREGULAR) THEN
-         DO ID = 1, MDC
-            ANYBIN(ID,IS) = ANYBIN(ID,1)
+!        All remaining frequencies at once: the same result as copying
+!        them one by one, without the address arithmetic of the pointer
+!        components of WINDOW at every frequency.
+         DO IS2 = IS, MSC
+            ANYBIN(:,IS2) = ANYBIN(:,1)
          ENDDO
-         IF (IDSUM.GT.0) WINDOW%ISSTOP = MAX(IS,WINDOW%ISSTOP)
-         SECTOR_IS = SECTOR_1
-         WINDOW%IDCMIN(IS) = WINDOW%IDCMIN(1)
-         WINDOW%IDCMAX(IS) = WINDOW%IDCMAX(1)
-         IF ( SECTOR_IS .GT. 0 ) THEN
-            WINDOW%IDDLOW = MIN ( WINDOW%IDDLOW , WINDOW%IDCMIN(IS) )
-            WINDOW%IDDTOP = MAX ( WINDOW%IDDTOP , WINDOW%IDCMAX(IS) )
+         IF (IDSUM.GT.0) WINDOW%ISSTOP = MAX(MSC,WINDOW%ISSTOP)
+         WINDOW%IDCMIN(IS:MSC) = WINDOW%IDCMIN(1)
+         WINDOW%IDCMAX(IS:MSC) = WINDOW%IDCMAX(1)
+         IF ( SECTOR_1 .GT. 0 ) THEN
+            WINDOW%IDDLOW = MIN ( WINDOW%IDDLOW , WINDOW%IDCMIN(1) )
+            WINDOW%IDDTOP = MAX ( WINDOW%IDDTOP , WINDOW%IDCMAX(1) )
          END IF
-         CYCLE
+         EXIT
       ENDIF
       SECTOR_IS = 0
       IDCLOW  = 0
@@ -5125,6 +5140,8 @@ SUBROUTINE SWAPRE ( DEP, MUDL, SPCSIG )
 !     Precompute dispersion quantities for a computation with fixed depth.
 !     The resulting module arrays are read-only inside the OpenMP sweeps
 
+   USE swan_numerics, ONLY: LBOTMO, PNUMS, PNUMS_GRADK, NSTATC
+   USE swan_test_output, ONLY: NPTST
    USE swan_input_grids
    USE swan_physics_selection
    USE swan_physical_settings
@@ -5139,6 +5156,8 @@ SUBROUTINE SWAPRE ( DEP, MUDL, SPCSIG )
    REAL DEP(MCGRD), MUDL(MCGRD), SPCSIG(MSC)
    INTEGER IP, ISTAT
    REAL DEPLOC, DM
+   LOGICAL :: NEED_BOTTOM, NEED_TANH2, NEED_SINH2KD
+   REAL :: TANH2_UNUSED(MSC)
    REAL SWAPRE_REFRACTIVE_INDEX(MSC)
    REAL SWAPRE_REFRACTIVE_DERIVATIVE(MSC)
 
@@ -5155,12 +5174,24 @@ SUBROUTINE SWAPRE ( DEP, MUDL, SPCSIG )
 
 !     SINTGRL also uses two functions of wavenumber and depth. Cache these
 !     if there is room. It can still compute them as needed otherwise.
-   ALLOCATE(prop_sinh2(MSC,MCGRD), prop_tanh2(MSC,MCGRD), prop_sinh2kd(MSC,MCGRD), STAT=ISTAT)
+!     Each table is made only where something reads it: sinh(kd)**2 for
+!     the bottom friction (SBOT) and the orbital motion near the bottom
+!     (SINTGRL: friction, the output of UBOT, URMS or TMBOT, a test point);
+!     tanh(kd)**2 only for the swell dissipation of ST6; sinh(2kd) for the
+!     depth gradient in SPROSD, under the same condition as there.
+   NEED_BOTTOM = IBOT.GE.1 .OR. LBOTMO .OR. IWCAP.EQ.8 .OR. NPTST.GT.0
+   NEED_TANH2 = IWCAP.EQ.8
+   NEED_SINH2KD = INT(PNUMS(PNUMS_GRADK)).EQ.0 .OR. ICUR.EQ.1 .OR. NSTATC.NE.0
+   ISTAT = 0
+   IF (NEED_BOTTOM) ALLOCATE(prop_sinh2(MSC,MCGRD), STAT=ISTAT)
+   IF (ISTAT.EQ.0 .AND. NEED_BOTTOM .AND. NEED_TANH2) ALLOCATE(prop_tanh2(MSC,MCGRD), STAT=ISTAT)
    IF (ISTAT.NE.0) THEN
       IF (ALLOCATED(prop_sinh2)) DEALLOCATE(prop_sinh2)
       IF (ALLOCATED(prop_tanh2)) DEALLOCATE(prop_tanh2)
-      IF (ALLOCATED(prop_sinh2kd)) DEALLOCATE(prop_sinh2kd)
    END IF
+   ISTAT = 0
+   IF (NEED_SINH2KD) ALLOCATE(prop_sinh2kd(MSC,MCGRD), STAT=ISTAT)
+   IF (ISTAT.NE.0 .AND. ALLOCATED(prop_sinh2kd)) DEALLOCATE(prop_sinh2kd)
 
    DO IP = 1, MCGRD
       DEPLOC = DEP(IP)
@@ -5184,8 +5215,12 @@ SUBROUTINE SWAPRE ( DEP, MUDL, SPCSIG )
          ELSE
             prop_dmw(:,IP) = 0.
          ENDIF
-         IF (ALLOCATED(prop_sinh2)) THEN
+         IF (ALLOCATED(prop_tanh2)) THEN
             CALL bottom_motion_factors(MSC, prop_kwave(:,IP), DEPLOC, prop_sinh2(:,IP), prop_tanh2(:,IP))
+         ELSE IF (ALLOCATED(prop_sinh2)) THEN
+            CALL bottom_motion_factors(MSC, prop_kwave(:,IP), DEPLOC, prop_sinh2(:,IP), TANH2_UNUSED)
+         END IF
+         IF (ALLOCATED(prop_sinh2kd)) THEN
             BLOCK
                INTEGER :: IS_P
                REAL :: KD_P

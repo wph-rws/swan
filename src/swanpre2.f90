@@ -1594,6 +1594,7 @@ SUBROUTINE SWREOQ ( FOUND )
                      IVTYPE.EQ.54 .OR. IVTYPE.EQ.55 .OR. &
                      IVTYPE.EQ.56 .OR. IVTYPE.EQ.57 .OR. &
                      IVTYPE.GE.60 ) LADDS = .TRUE.
+                  IF (IVTYPE.EQ.6 .OR. IVTYPE.EQ.34 .OR. IVTYPE.EQ.50) LBOTMO = .TRUE.
                ELSE IF (IVTYPE.LT.170) THEN
                   NOSWLL = INT(OUTPAR(51))
 !               add NOSWLL partitions of requested partition parameter    41.72
@@ -1977,6 +1978,7 @@ SUBROUTINE SWREOQ ( FOUND )
                   IVTYPE.EQ.54 .OR. IVTYPE.EQ.55 .OR. &
                   IVTYPE.EQ.56 .OR. IVTYPE.EQ.57 .OR. &
                   IVTYPE.GE.60 ) LADDS = .TRUE.
+               IF (IVTYPE.EQ.6 .OR. IVTYPE.EQ.34 .OR. IVTYPE.EQ.50) LBOTMO = .TRUE.
                CALL INKEYW ('STA', ' ')
                IF (KEYWIS('UNIT')) THEN
                   CALL MSGERR (1, 'UNIT is ignored in this version')

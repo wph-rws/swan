@@ -4015,7 +4015,7 @@ end subroutine FAC3WW
 !****************************************************************
 
 SUBROUTINE SWLTA (AC2, DEP2, CGO, SPCSIG, IMATRA, IMATDA, REDC0, REDC1, WINDOW, SMEBRK, PLTRI, &
-      URSELL, BIPHAS, QTL2, TRIADS, IGP, TESTFL, IPTST)
+      URSELL, BIPHAS, TRIADS, IGP, TESTFL, IPTST)
 
 !****************************************************************
 
@@ -4152,7 +4152,6 @@ SUBROUTINE SWLTA (AC2, DEP2, CGO, SPCSIG, IMATRA, IMATDA, REDC0, REDC1, WINDOW, 
 !     IMATDA      main diagonal of the linear system
 !     IMATRA      right-hand side of system of equations
 !     PLTRI       triad contribution in TEST points
-!     QTL2        frequency-dependent scaling factor
 !     REDC0       explicit part of energy redistribution for output purposes
 !     REDC1       implicit part of energy redistribution for output purposes
 !     SMEBRK      average (angular) frequency
@@ -4185,7 +4184,6 @@ SUBROUTINE SWLTA (AC2, DEP2, CGO, SPCSIG, IMATRA, IMATDA, REDC0, REDC1, WINDOW, 
    REAL :: PLTRI(MDC,MSC,NPTST)
    REAL :: URSELL(MCGRD)
    REAL :: BIPHAS(MCGRD)
-   REAL :: QTL2(MSC,2)
    REAL :: REDC0 (MDC,MSC,MREDS)
    REAL :: REDC1 (MDC,MSC,MREDS)
 
@@ -4358,7 +4356,7 @@ SUBROUTINE SWLTA (AC2, DEP2, CGO, SPCSIG, IMATRA, IMATDA, REDC0, REDC1, WINDOW, 
 !              --- compute contribution
 !                  (improved collinear approximation)
 
-                  FT = QTL2(IS,1) * SINBPH
+                  FT = TRIADS%scaling(IS,IGP,1) * SINBPH
 
                   SA(ID,IS) = MAX(0., FT * ( EDM * (EM - E0) - ED0 * EM ))
 
@@ -4393,7 +4391,7 @@ SUBROUTINE SWLTA (AC2, DEP2, CGO, SPCSIG, IMATRA, IMATDA, REDC0, REDC1, WINDOW, 
 
 !              --- compute contribution
 
-                  FT = QTL2(IS,2) * SINBPH
+                  FT = TRIADS%scaling(IS,IGP,2) * SINBPH
                   IF (ITRIAD.EQ.11) FT = 0.
 
                   SA3(ID,IS) = MAX(0., FT * ( EE1 - EE2 - EE3 ))

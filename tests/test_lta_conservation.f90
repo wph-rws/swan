@@ -164,7 +164,7 @@ subroutine net_source(conserve, net, gain, loss)
    real, intent(out) :: net, gain, loss
    real :: imatra(ndir, nfreq), imatda(ndir, nfreq)
    real :: redc0(ndir, nfreq, MREDS), redc1(ndir, nfreq, MREDS)
-   real :: pltri(ndir, nfreq, 1), qtl2(nfreq, 2), rate
+   real :: pltri(ndir, nfreq, 1), rate
    integer :: is, id
 
    LTA_CONSERVE = conserve
@@ -173,11 +173,10 @@ subroutine net_source(conserve, net, gain, loss)
    redc0 = 0.0
    redc1 = 0.0
    pltri = 0.0
-   qtl2 = triads%scaling(:, point, :)
 
 !  the last two arguments say that the point is not a test point
    call SWLTA(ac2, dep2, cgo, spcsig, imatra, imatda, redc0, redc1, &
-              window, smebrk, pltri, ursell, biphas, qtl2, triads, point, &
+              window, smebrk, pltri, ursell, biphas, triads, point, &
               .false., 1)
 
    net = 0.0

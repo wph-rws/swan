@@ -54,6 +54,7 @@ ${SRC}/swan_source_workspaces.f90
 ${SRC}/swmod2.f90
 ${SRC}/swan_balance_residual.f90
 ${SRC}/swan_stop_extrapolation.f90
+${SRC}/swan_budget_points.f90
 ${SRC}/swan_anderson.f90
 ${SRC}/swan_coarse_solution.f90
 ${SRC}/swan_coarse_init.f90

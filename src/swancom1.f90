@@ -67,6 +67,7 @@ module swan_computation
       source_budget_t, iteration_cache_t, system_matrix_t
    use swan_time, only: CHTIME
    use swan_output_settings, only: ERRPTS
+   use swan_budget_points, only: BUDGET_AT, budget_everywhere
    implicit none(type, external)
 !  Matrix indices and workspace dimensions, previously in SWCOMM3. They are
 !  used across several procedures of this module and nowhere else.
@@ -1439,6 +1440,7 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
    ITERATION_CACHE%MEMQCB => MEMQCB
    ITERATION_CACHE%MEMSINA => MEMSINA
    ITERATION_CACHE%MEMSINB => MEMSINB
+   ITERATION_CACHE%wind_valid = .FALSE.
 !
 !----------------------------------------------------------------------   40.22
 !     Begin allocate private arrays.                                      40.22
@@ -1727,29 +1729,34 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
 !       leak and radiation stress for each iteration
 !       this is done in parallel within OpenMP environment                40.31
 
+!       The budget is written only by ADDDIS, and only where the output
+!       reads it (BUDGET_AT); so it is cleared only there. Without budget
+!       output it is never written and stays at the zero of COMPDA.
       DO IP = I1GRD,I2GRD
-         COMPDA(IP,JDISS) = 0.
-         COMPDA(IP,JLEAK) = 0.
-         COMPDA(IP,JDSXB) = 0.
-         COMPDA(IP,JDSXS) = 0.
-         COMPDA(IP,JDSXW) = 0.
-         COMPDA(IP,JDSXM) = 0.
-         COMPDA(IP,JDSXV) = 0.
-         COMPDA(IP,JDSXI) = 0.
-         COMPDA(IP,JDSXT) = 0.
-         COMPDA(IP,JDSXL) = 0.
-         COMPDA(IP,JGENR) = 0.
-         COMPDA(IP,JGSXW) = 0.
-         COMPDA(IP,JREDS) = 0.
-         COMPDA(IP,JRSXQ) = 0.
-         COMPDA(IP,JRSXT) = 0.
-         COMPDA(IP,JRSXB) = 0.
-         COMPDA(IP,JRSXC) = 0.
-         COMPDA(IP,JTRAN) = 0.
-         COMPDA(IP,JTSXG) = 0.
-         COMPDA(IP,JTSXT) = 0.
-         COMPDA(IP,JTSXS) = 0.
-         COMPDA(IP,JRADS) = 0.
+         IF ((LADDS .AND. budget_everywhere) .OR. BUDGET_AT(IP)) THEN
+            COMPDA(IP,JDISS) = 0.
+            COMPDA(IP,JLEAK) = 0.
+            COMPDA(IP,JDSXB) = 0.
+            COMPDA(IP,JDSXS) = 0.
+            COMPDA(IP,JDSXW) = 0.
+            COMPDA(IP,JDSXM) = 0.
+            COMPDA(IP,JDSXV) = 0.
+            COMPDA(IP,JDSXI) = 0.
+            COMPDA(IP,JDSXT) = 0.
+            COMPDA(IP,JDSXL) = 0.
+            COMPDA(IP,JGENR) = 0.
+            COMPDA(IP,JGSXW) = 0.
+            COMPDA(IP,JREDS) = 0.
+            COMPDA(IP,JRSXQ) = 0.
+            COMPDA(IP,JRSXT) = 0.
+            COMPDA(IP,JRSXB) = 0.
+            COMPDA(IP,JRSXC) = 0.
+            COMPDA(IP,JTRAN) = 0.
+            COMPDA(IP,JTSXG) = 0.
+            COMPDA(IP,JTSXT) = 0.
+            COMPDA(IP,JTSXS) = 0.
+            COMPDA(IP,JRADS) = 0.
+         END IF
          COMPDA(IP,JQB  ) = 0.
          CALL reset_exponential_wind_input(IP)
          IF (NPTST.EQ.0 .AND. IP.GT.1 .AND. (ITER.EQ.1 .OR. LSETUP.NE.0) .AND. &
@@ -2732,6 +2739,7 @@ SUBROUTINE SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, DT, XIS, SWTSDA, INOCNV, 
    USE swan_physics_selection
    USE swan_numerics
    USE swan_physical_settings
+   USE swan_input_grids, ONLY: VARWI
    USE swan_computational_grid
    USE swan_spectral_grid
    USE swan_compda_layout
@@ -3771,9 +3779,41 @@ SUBROUTINE SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, DT, XIS, SWTSDA, INOCNV, 
 !         *** minimum and maximum counters for active wind input  ***
 !
          IF (timing_enabled) CALL SWTSTA(115)
-         CALL WINDP1 (POINT_INTEGRALS%wind10, THETAW, WINDOW, POINT_INTEGRALS%fpm, UFRIC, COMPDA(1, &
-               JWX2), COMPDA(1,JWY2), ANYWND, SPCDIR, COMPDA(1,JVX2), COMPDA(1,JVY2), SPCSIG, AC2, &
-               SWMATR(1,1,JGEN0), KWAVE, st_kc(1), st_nm, TESTFL, RDFSIN)
+!        With a wind that is the same everywhere, no current and a drag
+!        that does not depend on the spectrum (not DRAG 3 or 6), WINDP1
+!        gives the same answer at every grid point. It is then worked out
+!        at the first point that this thread visits and kept, for as long
+!        as the wind physics is the same (the first iteration uses
+!        second-generation wind).
+         IF (ITERATION_CACHE%wind_valid .AND. ITERATION_CACHE%iwind.EQ.IWIND .AND. &
+            ITERATION_CACHE%idrag.EQ.IDRAG) THEN
+            POINT_INTEGRALS%wind10 = ITERATION_CACHE%wind10
+            THETAW = ITERATION_CACHE%thetaw
+            POINT_INTEGRALS%fpm = ITERATION_CACHE%fpm
+            UFRIC = ITERATION_CACHE%ufric
+            WINDOW%IDWMIN = ITERATION_CACHE%idwmin
+            WINDOW%IDWMAX = ITERATION_CACHE%idwmax
+            ANYWND(:) = .FALSE.
+            DO IDDUM = WINDOW%IDWMIN, WINDOW%IDWMAX
+               ANYWND(MOD(IDDUM - 1 + MDC, MDC) + 1) = .TRUE.
+            END DO
+         ELSE
+            CALL WINDP1 (POINT_INTEGRALS%wind10, THETAW, WINDOW, POINT_INTEGRALS%fpm, UFRIC, COMPDA(1, &
+                  JWX2), COMPDA(1,JWY2), ANYWND, SPCDIR, COMPDA(1,JVX2), COMPDA(1,JVY2), SPCSIG, AC2, &
+                  SWMATR(1,1,JGEN0), KWAVE, st_kc(1), st_nm, TESTFL, RDFSIN)
+            IF (.NOT.VARWI .AND. ICUR.EQ.0 .AND. IDRAG.NE.3 .AND. IDRAG.NE.6 .AND. &
+               .NOT.TESTFL .AND. NPTST.EQ.0) THEN
+               ITERATION_CACHE%wind10 = POINT_INTEGRALS%wind10
+               ITERATION_CACHE%thetaw = THETAW
+               ITERATION_CACHE%fpm = POINT_INTEGRALS%fpm
+               ITERATION_CACHE%ufric = UFRIC
+               ITERATION_CACHE%idwmin = WINDOW%IDWMIN
+               ITERATION_CACHE%idwmax = WINDOW%IDWMAX
+               ITERATION_CACHE%iwind = IWIND
+               ITERATION_CACHE%idrag = IDRAG
+               ITERATION_CACHE%wind_valid = .TRUE.
+            END IF
+         END IF
          IF (timing_enabled) CALL SWTSTO(115)
          IF (IWIND.NE.4) COMPDA(st_kc(1),JUSTAR) = UFRIC
       END IF
@@ -3781,10 +3821,10 @@ SUBROUTINE SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, DT, XIS, SWTSDA, INOCNV, 
 !       *** fill in the triad interpolation and scaling factors           42.01
 !           for current grid point                                        42.01
 
-      IF (ITRIAD.EQ.1 .OR. ITRIAD.EQ.11) THEN
-         QTL2(:,1) = TRIADS%scaling(:,st_kc(1),1)
-         QTL2(:,2) = TRIADS%scaling(:,st_kc(1),2)
-      ELSE IF (ITRIAD.EQ.2 .OR. ITRIAD.EQ.3) THEN
+!     The LTA (ITRIAD 1 and 11) reads its factors in SWLTA from TRIADS
+!     itself, only where the Ursell number lets it compute; copying them
+!     to QTL2 at every visit took 1.4% of the so-rp run.
+      IF (ITRIAD.EQ.2 .OR. ITRIAD.EQ.3) THEN
          QTL1(:,1) = TRIADS%interpolation(:,1)
          QTL1(:,2) = TRIADS%interpolation(:,2)
          QTL2(:,1) = TRIADS%scaling(:,st_kc(1),1)
@@ -4050,7 +4090,7 @@ SUBROUTINE SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, DT, XIS, SWTSDA, INOCNV, 
 !       leak and radiation stress in present grid point
 !
          IF (timing_enabled) CALL SWTSTA(124)
-         IF ( LADDS ) &
+         IF ( BUDGET_AT(st_kc(1)) ) &
             CALL ADDDIS (COMPDA(1,JDISS)    ,COMPDA(1,JLEAK)    , &
             AC2                ,LSWMAT(1,1,JABIN)  , &
             SWMATR(1,1,JDIS0)  ,SWMATR(1,1,JDIS1)  , &
@@ -5567,7 +5607,7 @@ SUBROUTINE ACTION (WINDOW, SPCSIG, AC2, CAX, CAY, CAS, CAD, SYSTEM_MATRIX, ANYBL
 !     reads, as the dissipation budget does (see SOURCE).
 
    WANT_TRAN = .FALSE.
-   IF (LADDS) THEN
+   IF (BUDGET_AT(IGP)) THEN
       IF (.NOT.FULCIR .AND. IREFR.NE.0) CALL CLEAR_BUDGET(LEAKC1, SIZE(LEAKC1))
 
 !     *** set all transport coeff at 0 ***
@@ -5879,6 +5919,8 @@ SUBROUTINE SINTGRL(SPCDIR, KWAVE, AC2, DEP2, POINT_INTEGRALS, RDX, RDY, AC2TOT, 
 
 !     TESTFL : whether the grid point is a test point
    LOGICAL, INTENT(IN) :: TESTFL
+!     NEED_UB : whether something reads the orbital motion near the bottom
+   LOGICAL :: NEED_UB
    TYPE(point_integrals_t) :: POINT_INTEGRALS
    TYPE(spectral_window_t) :: WINDOW
    INTEGER, INTENT(IN) :: IGP, KGRD2, KGRD3, IXCG, IYCG
@@ -6067,7 +6109,13 @@ SUBROUTINE SINTGRL(SPCDIR, KWAVE, AC2, DEP2, POINT_INTEGRALS, RDX, RDY, AC2TOT, 
 
 !       --- calculate all other integrals in a single frequency pass
 
-         IF (.NOT.(ALLOCATED(prop_sinh2) .AND. DEP2(IGP).GT.DEPMIN)) THEN
+!       The orbital motion near the bottom (AB2, UB2) is read only by the
+!       bottom friction of Collins, Madsen and the ripples (IBOT 2 and up),
+!       by the output of UBOT, URMS and TMBOT (LBOTMO), and in a test
+!       point; otherwise its two sums are left out (see NEED_UB below).
+         NEED_UB = IBOT.GE.2 .OR. LBOTMO .OR. TESTFL
+         IF (.NOT.(ALLOCATED(prop_sinh2) .AND. DEP2(IGP).GT.DEPMIN) .AND. &
+            (NEED_UB .OR. IWCAP.EQ.8 .OR. MSC.GT.256)) THEN
             CALL bottom_motion_factors(MSC, KWAVE(:,1), DEP2(IGP), SINH_K_X_DEP_2, TANH_K_X_DEP_2)
          END IF
          BLOCK
@@ -6089,39 +6137,18 @@ SUBROUTINE SINTGRL(SPCDIR, KWAVE, AC2, DEP2, POINT_INTEGRALS, RDX, RDY, AC2TOT, 
             UT2    = 0.
             S_AB2  = 0.
             IF (.NOT.NEED_ST6_SWELL .AND. MSC.LE.256) THEN
-               IF (USE_PROP_CACHE) THEN
-                  !$OMP SIMD PRIVATE(ACT_IS, ETOT_IS, SIG2_IS, SH2_IS)
-                  DO IS_INT = 1, MSC
-                     ACT_IS         = ACTOT_DSIG(IS_INT) * SIGPOW(IS_INT,1) * FRINTF_X_DDIR
-                     ETOT_IS        = ETOT_DSIG(IS_INT)
-                     SIG2_IS        = ACT_IS * SIGPOW(IS_INT,3)
-                     SH2_IS         = prop_sinh2(IS_INT, IGP)
-                     T_ACT(IS_INT)  = ACT_IS
-                     T_E1(IS_INT)   = ACT_IS * SIGPOW(IS_INT,2)
-                     T_E2(IS_INT)   = SIG2_IS
-                     T_E4(IS_INT)   = ACT_IS * SIGPOW(IS_INT,5)
-                     T_EDRK(IS_INT) = ETOT_IS / SQRT(KWAVE(IS_INT,1))
-                     T_EK(IS_INT)   = ETOT_IS * KWAVE(IS_INT,1)
-                     T_AB2(IS_INT)  = ETOT_IS / SH2_IS
-                     T_UB2(IS_INT)  = SIG2_IS / SH2_IS
-                  END DO
-               ELSE
-                  !$OMP SIMD PRIVATE(ACT_IS, ETOT_IS, SIG2_IS, SH2_IS)
-                  DO IS_INT = 1, MSC
-                     ACT_IS         = ACTOT_DSIG(IS_INT) * SIGPOW(IS_INT,1) * FRINTF_X_DDIR
-                     ETOT_IS        = ETOT_DSIG(IS_INT)
-                     SIG2_IS        = ACT_IS * SIGPOW(IS_INT,3)
-                     SH2_IS         = SINH_K_X_DEP_2(IS_INT)
-                     T_ACT(IS_INT)  = ACT_IS
-                     T_E1(IS_INT)   = ACT_IS * SIGPOW(IS_INT,2)
-                     T_E2(IS_INT)   = SIG2_IS
-                     T_E4(IS_INT)   = ACT_IS * SIGPOW(IS_INT,5)
-                     T_EDRK(IS_INT) = ETOT_IS / SQRT(KWAVE(IS_INT,1))
-                     T_EK(IS_INT)   = ETOT_IS * KWAVE(IS_INT,1)
-                     T_AB2(IS_INT)  = ETOT_IS / SH2_IS
-                     T_UB2(IS_INT)  = SIG2_IS / SH2_IS
-                  END DO
-               END IF
+               !$OMP SIMD PRIVATE(ACT_IS, ETOT_IS, SIG2_IS)
+               DO IS_INT = 1, MSC
+                  ACT_IS         = ACTOT_DSIG(IS_INT) * SIGPOW(IS_INT,1) * FRINTF_X_DDIR
+                  ETOT_IS        = ETOT_DSIG(IS_INT)
+                  SIG2_IS        = ACT_IS * SIGPOW(IS_INT,3)
+                  T_ACT(IS_INT)  = ACT_IS
+                  T_E1(IS_INT)   = ACT_IS * SIGPOW(IS_INT,2)
+                  T_E2(IS_INT)   = SIG2_IS
+                  T_E4(IS_INT)   = ACT_IS * SIGPOW(IS_INT,5)
+                  T_EDRK(IS_INT) = ETOT_IS / SQRT(KWAVE(IS_INT,1))
+                  T_EK(IS_INT)   = ETOT_IS * KWAVE(IS_INT,1)
+               END DO
                DO IS_INT = 1, MSC
                   S_ACT  = S_ACT  + T_ACT(IS_INT)
                   S_E1   = S_E1   + T_E1(IS_INT)
@@ -6129,9 +6156,26 @@ SUBROUTINE SINTGRL(SPCDIR, KWAVE, AC2, DEP2, POINT_INTEGRALS, RDX, RDY, AC2TOT, 
                   S_E4   = S_E4   + T_E4(IS_INT)
                   S_EDRK = S_EDRK + T_EDRK(IS_INT)
                   S_EK   = S_EK   + T_EK(IS_INT)
-                  S_AB2  = S_AB2  + T_AB2(IS_INT)
-                  S_UB2  = S_UB2  + T_UB2(IS_INT)
                END DO
+               IF (NEED_UB) THEN
+                  IF (USE_PROP_CACHE) THEN
+                     !$OMP SIMD
+                     DO IS_INT = 1, MSC
+                        T_AB2(IS_INT) = ETOT_DSIG(IS_INT) / prop_sinh2(IS_INT, IGP)
+                        T_UB2(IS_INT) = T_E2(IS_INT) / prop_sinh2(IS_INT, IGP)
+                     END DO
+                  ELSE
+                     !$OMP SIMD
+                     DO IS_INT = 1, MSC
+                        T_AB2(IS_INT) = ETOT_DSIG(IS_INT) / SINH_K_X_DEP_2(IS_INT)
+                        T_UB2(IS_INT) = T_E2(IS_INT) / SINH_K_X_DEP_2(IS_INT)
+                     END DO
+                  END IF
+                  DO IS_INT = 1, MSC
+                     S_AB2 = S_AB2 + T_AB2(IS_INT)
+                     S_UB2 = S_UB2 + T_UB2(IS_INT)
+                  END DO
+               END IF
             ELSE
                DO IS_INT = 1, MSC
                   ACT_IS  = ACTOT_DSIG(IS_INT) * SIGPOW(IS_INT,1) * FRINTF_X_DDIR
@@ -7731,7 +7775,7 @@ SUBROUTINE SOURCE (ITER, IX, IY, SWPDIR, KWAVE, SPCSIG, ECOS, ESIN, AC2, DEP2, I
 
    WANT_GENR = .FALSE.
    WANT_REDS = .FALSE.
-   IF (LADDS) THEN
+   IF (BUDGET_AT(IGP)) THEN
       CALL BUDGET_USE(NDISP, WANT_GENR, WANT_REDS, WANT_TRAN, WANT_RADS)
       IF (IWCAP.EQ.4 .OR. IWCAP.EQ.5) CALL CLEAR_BUDGET(SOURCE_BUDGET%dissc0(:,:,1), MDC*MSC)
       IF (ISURF.GE.1) CALL CLEAR_BUDGET(SOURCE_BUDGET%dissc0(:,:,2), MDC*MSC)
@@ -7961,7 +8005,7 @@ SUBROUTINE SOURCE (ITER, IX, IY, SWPDIR, KWAVE, SPCSIG, ECOS, ESIN, AC2, DEP2, I
 !             LTA
             CALL SWLTA (AC2, DEP2, CGO, SPCSIG, IMATRA, IMATDA, SOURCE_BUDGET%redc0, &
                   SOURCE_BUDGET%redc1, WINDOW, POINT_INTEGRALS%smebrk, TEST_OUTPUT%pltri, &
-                  POINT_INTEGRALS%ursell, POINT_INTEGRALS%biphas, QTL2, TRIADS, IGP, TESTFL, IPTST)
+                  POINT_INTEGRALS%ursell, POINT_INTEGRALS%biphas, TRIADS, IGP, TESTFL, IPTST)
          ELSEIF (ITRIAD.EQ.2 .OR. ITRIAD.EQ.3) THEN
 !             SPB or FTIM
             CALL SWFTIM (AC2, SPCSIG, IMATRA, IMATDA, SOURCE_BUDGET%redc0, SOURCE_BUDGET%redc1, &
@@ -8312,6 +8356,7 @@ SUBROUTINE PHILIM(AC2,AC2OLD,CGO,KWAVE,SPCSIG,ANYBIN,ISLMIN,NFLIM, &
 
 !************************************************************************
 
+   USE swan_diagnostics_level, ONLY: ITEST
    USE swan_stencil, ONLY: MICMAX
    USE swan_numerics
    USE swan_computational_grid
@@ -8408,6 +8453,9 @@ SUBROUTINE PHILIM(AC2,AC2OLD,CGO,KWAVE,SPCSIG,ANYBIN,ISLMIN,NFLIM, &
 !     QB_LOC: Local value of Qb (fraction of breaking waves)
 
    INTEGER ISLMIN(MCGRD), NFLIM(MCGRD)
+!     COUNT_LIMITS: whether the limited bins are counted (the condition of
+!     the report in SWCOMP, where IDEBUG is 0)
+   LOGICAL :: COUNT_LIMITS
 !     IGP   : grid address of the point being computed. The caller says
 !             which point this is; upstream reads it from KCGRD(1) in
 !             SWCOMM3.
@@ -8437,6 +8485,7 @@ SUBROUTINE PHILIM(AC2,AC2OLD,CGO,KWAVE,SPCSIG,ANYBIN,ISLMIN,NFLIM, &
 
 ! 13. Source text
 
+   COUNT_LIMITS = ITEST.GE.30
    IF (MSC.GT.3) THEN
       DO IS=1,MSC
          DAC2MX=ABS((PNUMS(PNUMS_LIMGRW)*0.0081)/ &
@@ -8464,7 +8513,27 @@ SUBROUTINE PHILIM(AC2,AC2OLD,CGO,KWAVE,SPCSIG,ANYBIN,ISLMIN,NFLIM, &
                ELSE
                   CALL direction_segments(DLO, DHI, NSEG, IDFIRST, IDLAST)
                END IF
-               IF (QB_LOC.LT.PNUMS(PNUMS_QBCOEF)) THEN
+!              The number of limited bins (NFLIM, ISLMIN) is read only
+!              for the report of ITEST >= 30 or IDEBUG = 1 in SWCOMP;
+!              otherwise the bins are limited without counting them.
+               IF (.NOT.COUNT_LIMITS) THEN
+                  IF (QB_LOC.LT.PNUMS(PNUMS_QBCOEF)) THEN
+                     DO ISEG=1,NSEG
+                        !$OMP SIMD
+                        DO ID=IDFIRST(ISEG),IDLAST(ISEG)
+                           AC2(ID,IS,IGP) = MIN(MAX(AC2(ID,IS,IGP), AC2OLD(ID,IS) - DAC2MX), &
+                              AC2OLD(ID,IS) + DAC2MX)
+                        END DO
+                     END DO
+                  ELSE
+                     DO ISEG=1,NSEG
+                        !$OMP SIMD
+                        DO ID=IDFIRST(ISEG),IDLAST(ISEG)
+                           AC2(ID,IS,IGP) = MIN(AC2(ID,IS,IGP), AC2OLD(ID,IS) + DAC2MX)
+                        END DO
+                     END DO
+                  END IF
+               ELSE IF (QB_LOC.LT.PNUMS(PNUMS_QBCOEF)) THEN
                   DO ISEG=1,NSEG
                      !$OMP SIMD PRIVATE(OLD_V, HI_V, LO_V, NEW_V) REDUCTION(+:NLIMIT)
                      DO ID=IDFIRST(ISEG),IDLAST(ISEG)
@@ -9732,6 +9801,11 @@ SUBROUTINE SWSTPC ( HSACC0, HSACC1, HSACC2, SACC0 , SACC1, &
    INTEGER IACCURt, WETGRDt, IARR(2)
    REAL    ACS2, ACS3, HSREL ,HSABS, HSCURV, HSDIFO, TMABS, &
       TMREL, TMCURV, TMDIFO, XMOM0, XMOM1
+!     WETLIST : the wet points of one grid line; PK the group of four
+!     summed at once, XM0 and XM1 their moments
+   INTEGER, ALLOCATABLE :: WETLIST(:)
+   INTEGER :: NWET, IW, NK, K, PK(4)
+   REAL    :: SIG1, SIG2, XM0(4), XM1(4)
    LOGICAL LCONV, LHEAD, TSTFL
 
 !  7. Common blocks used
@@ -9816,24 +9890,48 @@ SUBROUTINE SWSTPC ( HSACC0, HSACC1, HSACC2, SACC0 , SACC1, &
 
 !     --- compute new values of Hs and Tm
 
+!     Each moment is one long sum over the spectrum, in which every
+!     addition waits for the one before it. Four wet points are summed at
+!     once, each in its own sum and in the same order as one point alone,
+!     so that the processor can do the four additions side by side and
+!     every point gets the same value, bit for bit. On so-rp this loop took
+!     2% of the run.
+
+   ALLOCATE(WETLIST(MAX(1,IY2-IY1+1)))
    DO IX = IX1, IX2
+      NWET = 0
       DO IY = IY1, IY2
          INDX = KGRPNT(IX,IY)
-
          IF ( DEP2(INDX).GT.DEPMIN ) THEN
+            NWET = NWET + 1
+            WETLIST(NWET) = INDX
+         END IF
+      END DO
 
-            XMOM0 = 0.
-            XMOM1 = 0.
-            DO IS = 1, MSC
-               DO ID = 1, MDC
-                  ACS2  = SPCSIG(IS)**2 * AC2(ID,IS,INDX)
-                  ACS3  = SPCSIG(IS) * ACS2
-                  XMOM0 = XMOM0 + ACS2
-                  XMOM1 = XMOM1 + ACS3
+      DO IW = 1, NWET, 4
+         NK = MIN(4, NWET-IW+1)
+!        a group of fewer than four repeats its first point
+         PK(:) = WETLIST(IW)
+         PK(1:NK) = WETLIST(IW:IW+NK-1)
+         XM0(:) = 0.
+         XM1(:) = 0.
+         DO IS = 1, MSC
+            SIG1 = SPCSIG(IS)
+            SIG2 = SPCSIG(IS)**2
+            DO ID = 1, MDC
+               DO K = 1, 4
+                  ACS2   = SIG2 * AC2(ID,IS,PK(K))
+                  ACS3   = SIG1 * ACS2
+                  XM0(K) = XM0(K) + ACS2
+                  XM1(K) = XM1(K) + ACS3
                END DO
             END DO
-            XMOM0 = XMOM0 * FRINTF * DDIR
-            XMOM1 = XMOM1 * FRINTF * DDIR
+         END DO
+
+         DO K = 1, NK
+            INDX  = PK(K)
+            XMOM0 = XM0(K) * FRINTF * DDIR
+            XMOM1 = XM1(K) * FRINTF * DDIR
 
             IF ( XMOM0.GT.0. ) THEN
                HSACC2(INDX) = MAX ( 1.E-20 , 4.*SQRT(XMOM0) )
@@ -9845,11 +9943,10 @@ SUBROUTINE SWSTPC ( HSACC0, HSACC1, HSACC2, SACC0 , SACC1, &
                HSACC2(INDX) = 1.E-20
                SACC2 (INDX) = 1.E-20
             END IF
-
-         END IF
-
+         END DO
       END DO
    END DO
+   DEALLOCATE(WETLIST)
 
    IACCURt = 0
 

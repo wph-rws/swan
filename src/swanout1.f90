@@ -30,7 +30,7 @@ module swan_output_orchestration
    REAL :: XQP
    REAL :: YQP
    private
-   public :: SWOUTP, SWOEXC
+   public :: SWOUTP, SWOEXC, MARK_BUDGET_POINTS
 contains
 
 !                                                                      *
@@ -5334,5 +5334,121 @@ SUBROUTINE SWOEXF (MIP      ,XC       ,YC       ,VOQR     , &
    RETURN
 !     end of subroutine SWOEXF
 end subroutine SWOEXF
+
+!     Marks the grid points at which an output request reads the
+!     source-term budget, so that SWCOMP computes the budget only there
+!     (see swan_budget_points). It goes through the output requests as
+!     SWOUTP does, and for every request that asks for a quantity of the
+!     budget (the quantities for which SWREAD sets LADDS) it puts the
+!     output locations in the computational grid with SWODDC and SWOEXC,
+!     as SWOUTP does. SWIPOL interpolates from the four corners of the
+!     mesh around a location; the mark covers those and one mesh more on
+!     every side. A frame that covers the computational grid marks every
+!     point. Where this does not apply, BUDGET_EVERYWHERE stays true.
+SUBROUTINE MARK_BUDGET_POINTS (KGRPNT, XCGRID, YCGRID)
+
+   USE swan_budget_points, ONLY: budget_everywhere, budget_point
+   USE swan_numerics, ONLY: LADDS
+   USE swan_computational_grid_kind
+   USE swan_computational_grid
+   USE swan_spherical_geometry, ONLY: KREPTX
+   USE swan_test_output, ONLY: NPTST
+   USE OUTP_DATA
+   USE M_PARALL
+   USE swan_io_units, ONLY: PRINTF
+
+   IMPLICIT NONE(TYPE, EXTERNAL)
+
+   INTEGER, INTENT(IN) :: KGRPNT(MXC,MYC)
+   REAL, INTENT(IN)    :: XCGRID(MXC,MYC), YCGRID(MXC,MYC)
+
+   TYPE(ORQDAT), POINTER :: CORQ
+   TYPE(OPSDAT), POINTER :: CUOPS
+   CHARACTER(LEN=1) :: STYPE
+   INTEGER :: IRQ, IV, IP, MIP, MXK, MYK, MXN, MYN, JX1, JY1, JX, JY, IGP
+   INTEGER :: JYLO, JYHI
+   REAL    :: XNLEN, YNLEN, XPCN, YPCN, ALPCN, XC, YC
+   REAL, ALLOCATABLE    :: VOQ(:)
+   LOGICAL, ALLOCATABLE :: CROSS(:,:)
+   LOGICAL :: WANTED
+   INTEGER :: NMARK
+   INTEGER, SAVE :: NMARK_REPORTED = -1
+
+   budget_everywhere = .TRUE.
+   IF (.NOT.LADDS) RETURN
+   IF (OPTG.EQ.5 .OR. PARLL .OR. KREPTX.GT.0 .OR. NPTST.GT.0) RETURN
+
+   IF (ALLOCATED(budget_point)) THEN
+      IF (SIZE(budget_point).NE.MCGRD) DEALLOCATE(budget_point)
+   END IF
+   IF (.NOT.ALLOCATED(budget_point)) ALLOCATE(budget_point(MCGRD))
+   budget_point = .FALSE.
+
+   CORQ => FORQ
+   DO IRQ = 1, NREOQ
+      WANTED = .FALSE.
+      IF (ASSOCIATED(CORQ%IVTYP)) THEN
+         DO IV = 1, SIZE(CORQ%IVTYP)
+            SELECT CASE (CORQ%IVTYP(IV))
+            CASE (7, 9, 54:57, 60:)
+               WANTED = .TRUE.
+            END SELECT
+         END DO
+      END IF
+      IF (WANTED) THEN
+         CUOPS => FOPS
+         DO
+            IF (CUOPS%PSNAME.EQ.CORQ%PSNAME) EXIT
+            IF (.NOT.ASSOCIATED(CUOPS%NEXTOPS)) RETURN
+            CUOPS => CUOPS%NEXTOPS
+         END DO
+         STYPE = CUOPS%PSTYPE
+         IF (INDEX('FHCPN', STYPE).EQ.0 .OR. STYPE.EQ.' ') RETURN
+         MIP = CUOPS%MIP
+         CALL SWODDC (CUOPS%OPI, CUOPS%OPR, CUOPS%PSNAME, STYPE, MIP, MXK, &
+            MYK, XNLEN, YNLEN, MXN, MYN, XPCN, YPCN, ALPCN, &
+            XCGRID, YCGRID, CORQ%RQTYPE)
+         IF (MIP.LE.0) RETURN
+         ALLOCATE(VOQ(4*MIP), CROSS(4,MIP))
+         VOQ = 0.
+         CROSS = .FALSE.
+         CALL SWOEXC (STYPE, CUOPS%OPI, CUOPS%OPR, CUOPS%XP, CUOPS%YP, &
+            MIP, VOQ(1), VOQ(1+MIP), VOQ(1+2*MIP), VOQ(1+3*MIP), KGRPNT, &
+            XCGRID, YCGRID, CROSS)
+         DO IP = 1, MIP
+            XC = VOQ(2*MIP+IP)
+            YC = VOQ(3*MIP+IP)
+!           SWIPOL gives the exception value here and reads no grid point
+            IF (XC.LE.-0.5 .OR. YC.LE.-0.5) CYCLE
+            JX1 = INT(XC+3.001) - 2
+            IF (ONED) THEN
+               JYLO = 1
+               JYHI = 1
+            ELSE
+               JY1  = INT(YC+3.001) - 2
+               JYLO = MAX(1, JY1-1)
+               JYHI = MIN(MYC, JY1+2)
+            END IF
+            DO JY = JYLO, JYHI
+               DO JX = MAX(1, JX1-1), MIN(MXC, JX1+2)
+                  IGP = KGRPNT(JX,JY)
+                  IF (IGP.GT.1) budget_point(IGP) = .TRUE.
+               END DO
+            END DO
+         END DO
+         DEALLOCATE(VOQ, CROSS)
+      END IF
+      CORQ => CORQ%NEXTORQ
+   END DO
+   NMARK = COUNT(budget_point)
+   IF (NMARK.GE.MCGRD-1) RETURN
+   budget_everywhere = .FALSE.
+   IF (NMARK.NE.NMARK_REPORTED) THEN
+      WRITE (PRINTF, "(' The source-term budget is computed at ', I0, ' of ', I0, &
+         &' grid points, where the output reads it')") NMARK, MCGRD-1
+      NMARK_REPORTED = NMARK
+   END IF
+
+end subroutine MARK_BUDGET_POINTS
 
 end module swan_output_orchestration

@@ -71,7 +71,7 @@ module swan_numerics
    public :: ITERMX, MXITST, MXITNS
    public :: ACUPDA, BRESCL, BNDCHK
    public :: NCOMPT, RCOMPT, RUNMADE
-   public :: LADDS, LSETUP, LSRFB, LSPNAR
+   public :: LADDS, LSETUP, LSRFB, LSPNAR, LBOTMO
    public :: DSHAPE, FSHAPE, SPPARM, RDCOEF
    public :: NUMOBS
    public :: MNUMS, MSPPAR
@@ -114,6 +114,9 @@ module swan_numerics
 !     LSRFB  : whether surf breaking is limited by the bottom slope
 !     LSPNAR : whether the directional space is narrow
    logical :: LADDS
+!     LBOTMO : whether an output quantity needs the orbital motion near
+!              the bottom (UBOT, URMS or TMBOT)
+   logical :: LBOTMO = .FALSE.
    integer :: LSETUP
    logical :: LSRFB, LSPNAR
 

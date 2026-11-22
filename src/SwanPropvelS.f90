@@ -89,8 +89,8 @@ subroutine SwanPropvelS (cad, cas, ux2, uy2, dep1, dep2, cax, cay, kwave, cgo, s
    integer, intent(in)                        :: icmax ! number of active stencil points
    integer, dimension(icmax), intent(in)      :: kcgrd ! grid addresses of the stencil points
 
-   real, dimension(MDC,MSC), intent(out)      :: cad ! wave transport velocity in theta-direction
-   real, dimension(MDC,MSC), intent(out)      :: cas ! wave transport velocity in sigma-direction
+   real, dimension(MDC,MSC), intent(inout)    :: cad ! wave transport velocity in theta-direction
+   real, dimension(MDC,MSC), intent(inout)    :: cas ! wave transport velocity in sigma-direction
    real, dimension(MDC,MSC,ICMAX), intent(in) :: cax ! wave transport velocity in x-direction
    real, dimension(MDC,MSC,ICMAX), intent(in) :: cay ! wave transport velocity in y-direction
    real, dimension(MSC,ICMAX), intent(in)     :: cgo ! group velocity
@@ -155,9 +155,15 @@ subroutine SwanPropvelS (cad, cas, ux2, uy2, dep1, dep2, cax, cay, kwave, cgo, s
    cell => gridobject%cell_grid
 
    ! set velocities to zero
+   !
+   ! Each array is cleared only when this routine writes it: cas with a
+   ! frequency shift (a current or a changing depth), cad with refraction.
+   ! Both hold for the whole run, and SwanCompUnstruc clears both once
+   ! after allocating them, so an array that is never written stays zero.
+   ! Clearing both at every cell took 2 to 3% of an unstructured run.
 
-   cad = 0.
-   cas = 0.
+   if ( ITFRE /= 0 .and. (DYNDEP .or. ICUR /= 0) ) cas = 0.
+   if ( IREFR /= 0 ) cad = 0.
 
    ! if no frequency shift and no refraction, return
 

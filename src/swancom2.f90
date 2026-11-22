@@ -40,6 +40,8 @@ SUBROUTINE SBOT (ABRBOT, DEP2, ECOS, ESIN, AC2, IMATDA, KWAVE, SPCSIG, UBOT, UX2
 
    USE swan_service_interfaces, ONLY: STRACE
    USE m_propcache, ONLY: prop_sinh2
+   USE swan_spectral_grid, ONLY: direction_segments
+   USE swan_budget_points, ONLY: BUDGET_AT
    USE swan_stencil, ONLY: MICMAX
    USE swan_physics_selection
    USE swan_numerics
@@ -325,6 +327,8 @@ SUBROUTINE SBOT (ABRBOT, DEP2, ECOS, ESIN, AC2, IMATDA, KWAVE, SPCSIG, UBOT, UX2
       DAST   ,THETAC ,RIPH   ,RIPW
 
    LOGICAL  VARFR
+   INTEGER :: NSEG, ISEG, IDFIRST(2), IDLAST(2)
+   LOGICAL :: KEEP_BUDGET
 
    REAL     AC2(MDC,MSC,MCGRD)        , &
       DEP2(MCGRD)               , &
@@ -526,6 +530,7 @@ SUBROUTINE SBOT (ABRBOT, DEP2, ECOS, ESIN, AC2, IMATDA, KWAVE, SPCSIG, UBOT, UX2
          WRITE (PRTEST, "(' SBOT :IBOT INDX DEP CFBOT:', 2I5, 2E12.4)") IBOT, IGP, DEP2(IGP), CFBOT_S
       ENDIF
 
+      KEEP_BUDGET = BUDGET_AT(IGP)
       do IS = 1, WINDOW%ISSTOP
          KD = KWAVE(IS,1) * DEP2(IGP)
          IF ( KD .LT. 10. ) THEN
@@ -561,6 +566,26 @@ SUBROUTINE SBOT (ABRBOT, DEP2, ECOS, ESIN, AC2, IMATDA, KWAVE, SPCSIG, UBOT, UX2
                FACB = CFBOT_S * (SPCSIG(IS)**2 / prop_sinh2(IS,IGP))
             ELSE
                FACB = CFBOT_S * (SPCSIG(IS) / SINH(KD)) **2
+            END IF
+
+!           Without the current term of Collins and outside a test point
+!           every bin gets the same FACB: one loop over the contiguous
+!           directions, and the budget only where the output reads it.
+            IF (.NOT.TESTFL .AND. .NOT.(IBOT.EQ.2 .AND. ICUR.EQ.1 .AND. PBOT(1).GT.0.)) THEN
+               CALL direction_segments(WINDOW%IDCMIN(IS), WINDOW%IDCMAX(IS), NSEG, IDFIRST, IDLAST)
+               DO ISEG = 1, NSEG
+                  !$OMP SIMD
+                  DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                     IMATDA(ID,IS) = IMATDA(ID,IS) + FACB
+                  END DO
+                  IF (KEEP_BUDGET) THEN
+                     !$OMP SIMD
+                     DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                        DISSC1(ID,IS,3) = DISSC1(ID,IS,3) + FACB
+                     END DO
+                  END IF
+               END DO
+               CYCLE
             END IF
 
             do IDDUM = WINDOW%IDCMIN(IS) , WINDOW%IDCMAX(IS)
@@ -1877,7 +1902,7 @@ SUBROUTINE SSURF (ETOT, HM, QB, SMEBRK, KTETA, KMESPC, SPCSIG, AC2, IMATRA, IMAT
    USE swan_service_interfaces, ONLY: STRACE
    USE swan_spectral_integration, ONLY: SwanIntgratSpc
    USE swan_physics_selection
-   USE swan_numerics, ONLY: LADDS
+   USE swan_budget_points, ONLY: BUDGET_AT
    USE swan_computational_grid
    USE swan_spectral_grid
    USE swan_math_constants
@@ -2310,7 +2335,7 @@ SUBROUTINE SSURF (ETOT, HM, QB, SMEBRK, KTETA, KMESPC, SPCSIG, AC2, IMATRA, IMAT
       SURFA1 = TEMP2
       SURFA1_R = REAL(SURFA1)
       IF (.NOT.TESTFL) THEN
-         IF (LADDS) THEN
+         IF (BUDGET_AT(IGP)) THEN
             DO IS = 1, WINDOW%ISSTOP
                CALL direction_segments(WINDOW%IDCMIN(IS), WINDOW%IDCMAX(IS), NSEG, IDFIRST, IDLAST)
                DO ISEG = 1, NSEG
@@ -2374,7 +2399,7 @@ SUBROUTINE SWCAP  (SPCDIR, SPCSIG, KWAVE, AC2, WINDOW, ETOT, IMATDA, IMATRA, PLW
    USE swan_service_interfaces, ONLY: MSGERR, STRACE
    USE swan_stencil, ONLY: MICMAX
    USE swan_physics_selection
-   USE swan_numerics, ONLY: LADDS
+   USE swan_budget_points, ONLY: BUDGET_AT
    USE swan_physical_settings
    USE swan_computational_grid
    USE swan_spectral_grid
@@ -2842,7 +2867,7 @@ SUBROUTINE SWCAP  (SPCDIR, SPCSIG, KWAVE, AC2, WINDOW, ETOT, IMATDA, IMATRA, PLW
                ELSE
                   CALL direction_segments(DLO, DHI, NSEG, IDFIRST, IDLAST)
                END IF
-               IF (LADDS) THEN
+               IF (BUDGET_AT(IGP)) THEN
                   DO ISEG = 1, NSEG
                      !$OMP SIMD
                      DO ID = IDFIRST(ISEG), IDLAST(ISEG)

@@ -129,6 +129,14 @@ module swan_source_workspaces
       real, pointer, contiguous :: memqcb(:,:,:) => null()
       real, pointer, contiguous :: memsina(:,:,:) => null()
       real, pointer, contiguous :: memsinb(:,:,:) => null()
+!     The wind of WINDP1 where it is the same at every grid point (see
+!     SWOMPU): speed, direction, PM frequency, friction velocity and the
+!     first and last direction with wind input, and the wind physics
+!     (IWIND, IDRAG) it was worked out with: the first iteration of a
+!     stationary run uses second-generation wind (see SWCOMP).
+      logical :: wind_valid = .false.
+      real :: wind10 = 0., thetaw = 0., fpm = 0., ufric = 0.
+      integer :: idwmin = 0, idwmax = 0, iwind = -1, idrag = -1
    end type iteration_cache_t
 
 !  The directional/frequency system assembled for one point.  SOURCE keeps

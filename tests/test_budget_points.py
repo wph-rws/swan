@@ -1,10 +1,17 @@
-"""Asking for the source-term budget must not change the waves.
+"""The source-term budget is computed only where the output reads it
+(src/swan_budget_points.f90, MARK_BUDGET_POINTS in src/swanout1.f90).
 
-The budget (DISS, GENE, REDI, PROPA, RADS, ...) is only bookkeeping of the
-source terms. Each test runs one deck twice, once without and once with
-budget quantities in the output (a set of points, a curve, a frame and a
-BLOCK of DISS on the computational grid), and the wave field must be equal,
-byte for byte.
+An output request for a quantity of the budget (DISS, GENE, REDI, PROPA,
+RADS, ...) used to make SWAN work out the budget at every visit of every grid
+point. Now it is worked out only at the grid points around the output
+locations. The saving must not change any output: where the budget is
+computed, it is computed as before.
+
+Each test runs one deck twice: once as it is, with the budget asked for at a
+set of points, along a curve and on a frame that covers part of the grid;
+and once with an extra BLOCK of DISS on the computational grid, which makes
+SWAN compute the budget everywhere, as before. Every output file of the first
+run must be equal, byte for byte, to the same file of the second.
 """
 from pathlib import Path
 import math
@@ -19,6 +26,7 @@ from swan_executable import swan_executable
 NX, NY = 24, 16
 LX, LY = 7200.0, 6400.0
 BUDGETS = "DISS LEA QB GENE GENW REDI REDQ REDT PROPA PROPX PROPT PROPS RADS DISB DISSU DISW"
+REPORT = re.compile(r"The source-term budget is computed at (\d+) of (\d+) grid points")
 
 
 def _depth(x, y):
@@ -108,6 +116,36 @@ CASES = {
     "nonstationary": {"nonstationary": True},
 }
 
+
+@pytest.mark.parametrize("case", sorted(CASES))
+def test_budget_at_points_is_as_everywhere(tmp_path, case):
+    options = CASES[case]
+    _deck(tmp_path / "points", everywhere=False, **options)
+    _deck(tmp_path / "all", everywhere=True, **options)
+    points, everywhere = _run(tmp_path / "points"), _run(tmp_path / "all")
+
+    found = REPORT.search(points)
+    assert found, "the run with point output does not say where it computes the budget"
+    marked, total = map(int, found.groups())
+    assert 0 < marked < total
+    assert not REPORT.search(everywhere), "a BLOCK on the computational grid needs every point"
+
+    for name in ("hs.blk", "p.tab", "c.tab", "f.blk"):
+        left, right = tmp_path / "points" / name, tmp_path / "all" / name
+        assert left.exists() and left.stat().st_size > 0, name
+        assert left.read_bytes() == right.read_bytes(), f"{name} differs in case {case}"
+
+
+def test_no_budget_without_such_output(tmp_path):
+    """Without a budget quantity in the output nothing is marked or said."""
+    work = tmp_path / "plain"
+    _deck(work, everywhere=False)
+    deck = (work / "INPUT").read_text()
+    deck = re.sub(r"(?m)^TABLE 'P'.*$", "TABLE 'P' HEADER 'p.tab' XP YP HSIGN", deck)
+    deck = re.sub(r"(?m)^TABLE 'C'.*$", "TABLE 'C' NOHEADER 'c.tab' HSIGN", deck)
+    deck = re.sub(r"(?m)^BLOCK 'F'.*$", "BLOCK 'F' NOHEADER 'f.blk' LAYOUT 3 HSIGN", deck)
+    (work / "INPUT").write_text(deck)
+    assert not REPORT.search(_run(work))
 
 
 @pytest.mark.parametrize("case", sorted(CASES))

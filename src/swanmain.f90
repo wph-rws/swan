@@ -73,7 +73,7 @@ SUBROUTINE SWMAIN
    USE swan_input_processing, ONLY: RESET_BOUNDARY_COMMAND_STATE
    USE swan_command_reading, ONLY: SWREAD, RESET_COMMAND_STATE
    USE swan_propagation, ONLY: RESET_PROPAGATION_STATE
-   USE swan_output_orchestration, ONLY: SWOUTP
+   USE swan_output_orchestration, ONLY: SWOUTP, MARK_BUDGET_POINTS
    USE swan_time, ONLY: THREAD_TIMERS, prepare_thread_timers, timer_thread
    USE swan_number_formatting, ONLY: INTSTR, NUMSTR
    USE swan_file_opening, ONLY: FOR
@@ -622,6 +622,11 @@ SUBROUTINE SWMAIN
                      SPECTRAL_POWERS, THREAD_WORKSPACES )
                   IF (STPNOW()) RETURN
                ENDIF
+
+!             --- where the output reads the source-term budget
+!                 (see swan_budget_points)
+
+               CALL MARK_BUDGET_POINTS ( KGRPNT, XCGRID, YCGRID )
 
                IF (OPTG.NE.5) THEN
 !                structured grid                                          40.80
@@ -1243,6 +1248,7 @@ SUBROUTINE SWINIT (INERR, SNL4)
    ACUPDA = .TRUE.
    OFFSRC = .FALSE.
    LADDS  = .FALSE.
+   LBOTMO = .FALSE.
    LSPNAR = .FALSE.
    HSRERR = 0.1
 

@@ -1897,7 +1897,7 @@ SUBROUTINE SWIND3 (SPCSIG, THETAW, KWAVE, IMATRA, GENC0, WINDOW, AC2, UFRIC, FPM
    USE swan_service_interfaces, ONLY: STRACE
    USE swan_stencil, ONLY: MICMAX
    USE swan_physics_selection
-   USE swan_numerics, ONLY: LADDS
+   USE swan_budget_points, ONLY: BUDGET_AT
    USE swan_physical_settings
    USE swan_computational_grid
    USE swan_spectral_grid
@@ -2110,7 +2110,7 @@ SUBROUTINE SWIND3 (SPCSIG, THETAW, KWAVE, IMATRA, GENC0, WINDOW, AC2, UFRIC, FPM
          REAL :: WND_COS(256), SRC_VAL
          INTEGER :: NSEG, ISEG, IDFIRST(2), IDLAST(2), DLO, DHI
          LOGICAL :: STORE_GEN
-         STORE_GEN = LADDS .OR. IDRAG.EQ.6
+         STORE_GEN = BUDGET_AT(IGP) .OR. IDRAG.EQ.6
          !$OMP SIMD
          DO ID = 1, MDC
             WND_COS(ID) = MERGE(SPCDIR(ID,2)*CTW + SPCDIR(ID,3)*STW, -1.0E10, ANYWND(ID))
