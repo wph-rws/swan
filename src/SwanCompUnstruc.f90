@@ -239,6 +239,7 @@ subroutine SwanCompUnstruc ( ac2, ac1, compda, spcsig, spcdir, xytst, cross, it,
    integer, dimension(:), allocatable    :: islmin ! lowest sigma-index occured in applying limiter
    integer, dimension(:), allocatable    :: nflim ! number of frequency use of limiter in each vertex
    integer, dimension(:), allocatable    :: nrscal ! number of frequency use of rescaling in each vertex
+   logical                               :: obst_dirty
 
    real                                  :: accur ! percentage of active vertices in which required accuracy has been reached
    real                                  :: acnrmo ! norm of difference of previous iteration
@@ -527,7 +528,7 @@ subroutine SwanCompUnstruc ( ac2, ac1, compda, spcsig, spcdir, xytst, cross, it,
       !$omp private(cad, cas, cax, cay, cgo, kwave, dmw) &
       !$omp private(idcmin, idcmax, iscmin, iscmax, anybin) &
       !$omp private(amat, rhs, ac2old) &
-      !$omp private(anywnd, obredf, reflso, alimw, groww, anyblk, fbd) &
+      !$omp private(anywnd, obredf, reflso, obst_dirty, alimw, groww, anyblk, fbd) &
       !$omp private(disc0, disc1, genc0, genc1, redc0, redc1, trac0, trac1, leakcf) &
       !$omp private(qtl1, qtl2) &
       !$omp private(tid, iter, kvert, ifront, first_front_vertex, last_front_vertex) &
@@ -648,6 +649,7 @@ subroutine SwanCompUnstruc ( ac2, ac1, compda, spcsig, spcdir, xytst, cross, it,
    allocate(reflso(MDC,MSC))
    obredf = 1.
    reflso = 0.
+   obst_dirty = .false.
    allocate( alimw(MDC,MSC))
    allocate( groww(MDC,MSC))
    allocate(anyblk(MDC,MSC))
@@ -804,6 +806,10 @@ subroutine SwanCompUnstruc ( ac2, ac1, compda, spcsig, spcdir, xytst, cross, it,
       allocate( thread_workspaces%unstructured(tid)%source%dia%sa1(MSC4MI:MSC4MA,MDC4MI:MDC4MA))
       allocate( thread_workspaces%unstructured(tid)%source%dia%sa2(MSC4MI:MSC4MA,MDC4MI:MDC4MA))
       allocate(thread_workspaces%unstructured(tid)%source%dia%sfnl(MSC4MI:MSC4MA,MDC4MI:MDC4MA))
+      thread_workspaces%unstructured(tid)%source%dia%ue   = 0.
+      thread_workspaces%unstructured(tid)%source%dia%sa1  = 0.
+      thread_workspaces%unstructured(tid)%source%dia%sa2  = 0.
+      thread_workspaces%unstructured(tid)%source%dia%sfnl = 0.
       if ( IQUAD == 1 ) then
          allocate(thread_workspaces%unstructured(tid)%source%dia%da1c(MSC4MI:MSC4MA,MDC4MI:MDC4MA))
          allocate(thread_workspaces%unstructured(tid)%source%dia%da1p(MSC4MI:MSC4MA,MDC4MI:MDC4MA))
@@ -1253,8 +1259,11 @@ subroutine SwanCompUnstruc ( ac2, ac1, compda, spcsig, spcdir, xytst, cross, it,
 
                            IF (timing_enabled) CALL SWTSTA(136)
                            if ( NUMOBS > 0 ) then
-                              obredf = 1.
-                              reflso = 0.
+                              if ( obst_dirty ) then
+                                 obredf = 1.
+                                 reflso = 0.
+                                 obst_dirty = .false.
+                              endif
 
                               ! determine obstacle for the link(s) in the computational stencil
 
@@ -1284,6 +1293,7 @@ subroutine SwanCompUnstruc ( ac2, ac1, compda, spcsig, spcdir, xytst, cross, it,
                               enddo
 
                               if ( link(1)/=0 .or. link(2)/=0 ) then
+                                 obst_dirty = .true.
 
                                  ! KGRPNT/XCGRID/YCGRID omitted: only used on the OPTG/=5 branch, never for unstructured.
                                  call SWTRCF ( compda(1,JDP2), compda(1,JWLV2), compda(1,JHS)  , link, obredf    , ac2, reflso, &
@@ -1488,7 +1498,7 @@ subroutine SwanCompUnstruc ( ac2, ac1, compda, spcsig, spcdir, xytst, cross, it,
                                             compda(1,JRSXC), compda(1,JREDS), &
                                             compda(1,JTSXG), compda(1,JTSXT), &
                                             compda(1,JTSXS), compda(1,JTRAN), &
-                                            leakcf         , compda(1,JRADS), spcsig           , st_kc(1))
+                                            leakcf         , compda(1,JRADS), spcsig           , st_kc(1), SPECTRAL_WINDOW)
                            IF (timing_enabled) CALL SWTSTO(124)
 
                            ! limit the change of the spectrum

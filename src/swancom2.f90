@@ -39,6 +39,7 @@ SUBROUTINE SBOT (ABRBOT, DEP2, ECOS, ESIN, AC2, IMATDA, KWAVE, SPCSIG, UBOT, UX2
 !****************************************************************
 
    USE swan_service_interfaces, ONLY: STRACE
+   USE m_propcache, ONLY: prop_sinh2
    USE swan_stencil, ONLY: MICMAX
    USE swan_physics_selection
    USE swan_numerics
@@ -318,8 +319,7 @@ SUBROUTINE SBOT (ABRBOT, DEP2, ECOS, ESIN, AC2, IMATDA, KWAVE, SPCSIG, UBOT, UX2
 
    REAL     AKN    ,XDUM   ,KD     ,SBOTEO,FACB  , &
       CFW    ,FW     ,CURR   ,UC    ,ABRBOT, &
-      ADUM   ,CDUM   ,DDUM
-   REAL     CFBOT(MSC)
+      ADUM   ,CDUM   ,DDUM   ,CFBOT_S
    REAL     DSP    ,ETOT   ,EEX    ,EEY   ,EAD
    REAL     S      ,D      ,PHI    ,THETA , &
       DAST   ,THETAC ,RIPH   ,RIPW
@@ -342,13 +342,14 @@ SUBROUTINE SBOT (ABRBOT, DEP2, ECOS, ESIN, AC2, IMATDA, KWAVE, SPCSIG, UBOT, UX2
    IF (LTRACE) CALL STRACE (IENT,'SBOT')
 
    IF ( IBOT .GE. 1 .AND. DEP2(IGP) .GT. 0.) THEN
+      CFBOT_S = 0.
       IF (IBOT.EQ.1) THEN
 
 !         *** Jonswap model ***
 !
 !         PBOT(3) = GAMMA (a) in the Jonswap formulation
 
-         CFBOT = PBOT(3) / GRAV**2
+         CFBOT_S = PBOT(3) / GRAV**2
       ELSEIF (IBOT.EQ.2) THEN
 
 !         *** Collins model ***
@@ -360,7 +361,7 @@ SUBROUTINE SBOT (ABRBOT, DEP2, ECOS, ESIN, AC2, IMATDA, KWAVE, SPCSIG, UBOT, UX2
          ELSE
             CFW = PBOT(2)
          ENDIF
-         CFBOT = CFW * UBOT(IGP) / GRAV
+         CFBOT_S = CFW * UBOT(IGP) / GRAV
       ELSEIF (IBOT.EQ.3) THEN
 
 !             *** Madsen model ***
@@ -400,39 +401,7 @@ SUBROUTINE SBOT (ABRBOT, DEP2, ECOS, ESIN, AC2, IMATDA, KWAVE, SPCSIG, UBOT, UX2
          ELSE
             FW = 0.3
          ENDIF
-         CFBOT =  UBOT(IGP) * FW / (SQRT(2.) * GRAV)
-      ELSEIF ( IBOT.EQ.4 ) THEN
-
-!            *** Jonswap model with variable friction coefficient  ***
-!            *** as function of frequency-dependent directional    ***
-!                spreading (varies linearly between 0.038 - 0.067) ***
-
-         DO IS = 1, MSC
-            ETOT = 0.
-            EEX  = 0.
-            EEY  = 0.
-            DO ID = 1, MDC
-               EAD  = SPCSIG(IS)*AC2(ID,IS,IGP)
-               ETOT = ETOT + EAD
-               EEX  = EEX  + EAD * ECOS(ID)
-               EEY  = EEY  + EAD * ESIN(ID)
-            ENDDO
-            IF ( ETOT.GT.0. ) THEN
-               XDUM = 1.-MIN(1.,SQRT(EEX*EEX+EEY*EEY)/ETOT)
-               DSP  = SQRT(2.*XDUM) *180./PI
-            ELSE
-               DSP  = 0.
-            ENDIF
-            IF ( DSP.LT.PBOT(8) ) THEN
-               CFBOT(IS) = PBOT(6)
-            ELSEIF ( DSP.GT.PBOT(9) ) THEN
-               CFBOT(IS) = PBOT(7)
-            ELSE
-               CFBOT(IS) = PBOT(6) + (PBOT(7)-PBOT(6))*(DSP-PBOT(8))/ &
-                  (PBOT(9)-PBOT(8))
-            ENDIF
-            CFBOT(IS) = CFBOT(IS) / GRAV**2
-         ENDDO
+         CFBOT_S =  UBOT(IGP) * FW / (SQRT(2.) * GRAV)
       ELSEIF ( IBOT.EQ.5 ) THEN
 
 !       *** ripples model ***
@@ -512,7 +481,7 @@ SUBROUTINE SBOT (ABRBOT, DEP2, ECOS, ESIN, AC2, IMATDA, KWAVE, SPCSIG, UBOT, UX2
          ENDIF
 
 !          bottom friction coefficient based on friction factor
-         CFBOT = UBOT(IGP) * FW / (SQRT(2.) * GRAV)
+         CFBOT_S = UBOT(IGP) * FW / (SQRT(2.) * GRAV)
 
 !          save friction factor to FRCOEF for next time step or iteration
          IF (( SWPDIR .EQ. 1) .OR. &
@@ -528,13 +497,71 @@ SUBROUTINE SBOT (ABRBOT, DEP2, ECOS, ESIN, AC2, IMATDA, KWAVE, SPCSIG, UBOT, UX2
 !       *** test output ***
 
       IF (TESTFL .AND. ITEST.GE.60) THEN
-         WRITE (PRTEST, "(' SBOT :IBOT INDX DEP CFBOT:', 2I5, 2E12.4)") IBOT, IGP, DEP2(IGP), CFBOT(1)
+         IF (IBOT.EQ.4) THEN
+            ETOT = 0.
+            EEX  = 0.
+            EEY  = 0.
+            DO ID = 1, MDC
+               EAD  = SPCSIG(1)*AC2(ID,1,IGP)
+               ETOT = ETOT + EAD
+               EEX  = EEX  + EAD * ECOS(ID)
+               EEY  = EEY  + EAD * ESIN(ID)
+            ENDDO
+            IF ( ETOT.GT.0. ) THEN
+               XDUM = 1.-MIN(1.,SQRT(EEX*EEX+EEY*EEY)/ETOT)
+               DSP  = SQRT(2.*XDUM) *180./PI
+            ELSE
+               DSP  = 0.
+            ENDIF
+            IF ( DSP.LT.PBOT(8) ) THEN
+               CFBOT_S = PBOT(6)
+            ELSEIF ( DSP.GT.PBOT(9) ) THEN
+               CFBOT_S = PBOT(7)
+            ELSE
+               CFBOT_S = PBOT(6) + (PBOT(7)-PBOT(6))*(DSP-PBOT(8))/ &
+                  (PBOT(9)-PBOT(8))
+            ENDIF
+            CFBOT_S = CFBOT_S / GRAV**2
+         ENDIF
+         WRITE (PRTEST, "(' SBOT :IBOT INDX DEP CFBOT:', 2I5, 2E12.4)") IBOT, IGP, DEP2(IGP), CFBOT_S
       ENDIF
 
       do IS = 1, WINDOW%ISSTOP
          KD = KWAVE(IS,1) * DEP2(IGP)
          IF ( KD .LT. 10. ) THEN
-            FACB = CFBOT(IS) * (SPCSIG(IS) / SINH(KD)) **2
+            IF (IBOT.EQ.4) THEN
+!              Jonswap model with variable friction coefficient as function of
+!              frequency-dependent directional spreading (0.038 - 0.067)
+               ETOT = 0.
+               EEX  = 0.
+               EEY  = 0.
+               DO ID = 1, MDC
+                  EAD  = SPCSIG(IS)*AC2(ID,IS,IGP)
+                  ETOT = ETOT + EAD
+                  EEX  = EEX  + EAD * ECOS(ID)
+                  EEY  = EEY  + EAD * ESIN(ID)
+               ENDDO
+               IF ( ETOT.GT.0. ) THEN
+                  XDUM = 1.-MIN(1.,SQRT(EEX*EEX+EEY*EEY)/ETOT)
+                  DSP  = SQRT(2.*XDUM) *180./PI
+               ELSE
+                  DSP  = 0.
+               ENDIF
+               IF ( DSP.LT.PBOT(8) ) THEN
+                  CFBOT_S = PBOT(6)
+               ELSEIF ( DSP.GT.PBOT(9) ) THEN
+                  CFBOT_S = PBOT(7)
+               ELSE
+                  CFBOT_S = PBOT(6) + (PBOT(7)-PBOT(6))*(DSP-PBOT(8))/ &
+                     (PBOT(9)-PBOT(8))
+               ENDIF
+               CFBOT_S = CFBOT_S / GRAV**2
+            ENDIF
+            IF (ALLOCATED(prop_sinh2) .AND. DEP2(IGP).GT.DEPMIN) THEN
+               FACB = CFBOT_S * (SPCSIG(IS)**2 / prop_sinh2(IS,IGP))
+            ELSE
+               FACB = CFBOT_S * (SPCSIG(IS) / SINH(KD)) **2
+            END IF
 
             do IDDUM = WINDOW%IDCMIN(IS) , WINDOW%IDCMAX(IS)
                ID = IDDUM
@@ -547,8 +574,12 @@ SUBROUTINE SBOT (ABRBOT, DEP2, ECOS, ESIN, AC2, IMATDA, KWAVE, SPCSIG, UBOT, UX2
                   CURR = UX2(IGP)*ECOS(ID) + UY2(IGP)*ESIN(ID)
                   UC   = ABS(CURR)
 !               PBOT(1) = [cfc]
-                  SBOTEO = FACB + PBOT(1) * UC * &
-                     (SPCSIG(IS) / SINH(KD)) **2
+                  IF (ALLOCATED(prop_sinh2) .AND. DEP2(IGP).GT.DEPMIN) THEN
+                     SBOTEO = FACB + PBOT(1) * UC * (SPCSIG(IS)**2 / prop_sinh2(IS,IGP))
+                  ELSE
+                     SBOTEO = FACB + PBOT(1) * UC * &
+                        (SPCSIG(IS) / SINH(KD)) **2
+                  END IF
                ENDIF
 
 !             *** store the results in the array IMATDA             ***
@@ -1846,6 +1877,7 @@ SUBROUTINE SSURF (ETOT, HM, QB, SMEBRK, KTETA, KMESPC, SPCSIG, AC2, IMATRA, IMAT
    USE swan_service_interfaces, ONLY: STRACE
    USE swan_spectral_integration, ONLY: SwanIntgratSpc
    USE swan_physics_selection
+   USE swan_numerics, ONLY: LADDS
    USE swan_computational_grid
    USE swan_spectral_grid
    USE swan_math_constants
@@ -2112,8 +2144,9 @@ SUBROUTINE SSURF (ETOT, HM, QB, SMEBRK, KTETA, KMESPC, SPCSIG, AC2, IMATRA, IMAT
 
    INTEGER, SAVE :: IENT = 0
    INTEGER          ID,       IDDUM,   IS
+   INTEGER :: NSEG, ISEG, IDFIRST(2), IDLAST(2)
    REAL             PP,       FAC,     EPTOT,  ETOT0, FMEAN, &
-      ECS(MDC), FMIN,    FMAX,   FRFAC(MSC)
+      FMIN,    FMAX,   SURFA1_R, DIS0_R
    REAL(KIND=KIND(0.0D0)) BB,       DIS0,    SbrD, &
       SURFA0,   SURFA1,  WS  , &
       TEMP1 ,   TEMP2
@@ -2229,44 +2262,96 @@ SUBROUTINE SSURF (ETOT, HM, QB, SMEBRK, KTETA, KMESPC, SPCSIG, AC2, IMATRA, IMAT
 !     *** store the results for surf wave breaking  ***
 !     *** in the matrices IMATDA and IMATRA         ***
 
-   FRFAC = 1.
-   IF (IFRSRF.EQ.1) THEN
-      PP    = PSURF(16)
-      FMIN  = PI2*PSURF(17)
-      FMAX  = PI2*PSURF(18)
-      ECS   = 1.
-      ETOT0 = SwanIntgratSpc(0., FMIN, FMAX, SPCSIG, ECS, SPCSIG, &
-         ECS, 0., 0., AC2(1,1,IGP), 1 )
-      EPTOT = SwanIntgratSpc(PP, FMIN, FMAX, SPCSIG, ECS, SPCSIG, &
-         ECS, 0., 0., AC2(1,1,IGP), 1 )
-      FAC   = ETOT0/EPTOT
-      IF ( ETOT0.GT.1.E-8 ) THEN
-         DO IS = 1, WINDOW%ISSTOP
-            FRFAC(IS) = FAC*SPCSIG(IS)**PP
-         END DO
-      END IF
-   END IF
    TEMP1 = SURFA0 * DBLE(KTETA)
    TEMP2 = SURFA1 * DBLE(KTETA)
    IF ( IGEN.EQ.4 .AND. ITER.GT.1 ) THEN
       TEMP1 = 0D0
       TEMP2 = 0D0
    ENDIF
-   do IS = 1, WINDOW%ISSTOP
-      SURFA0 = TEMP1*FRFAC(IS)
-      SURFA1 = TEMP2*FRFAC(IS)
-      do IDDUM = WINDOW%IDCMIN(IS), WINDOW%IDCMAX(IS)
-         ID = IDDUM
-         IF (ID.LT.1) ID = ID + MDC
-         IF (ID.GT.MDC) ID = ID - MDC
-         IMATDA(ID,IS) = IMATDA(ID,IS) + REAL(SURFA1)
-         DIS0 = SURFA0 * DBLE(AC2(ID,IS,IGP))
-         IMATRA(ID,IS) = IMATRA(ID,IS) + REAL(DIS0)
-         IF (TESTFL) PLWBRK(ID,IS,IPTST) = REAL(SURFA0-SURFA1)
-         DISSC0(ID,IS,2) = DISSC0(ID,IS,2) - REAL(DIS0)
-         DISSC1(ID,IS,2) = DISSC1(ID,IS,2) + REAL(SURFA1)
-      end do
-   end do
+   IF (TEMP1.EQ.0D0 .AND. TEMP2.EQ.0D0 .AND. .NOT.TESTFL) THEN
+      SURFA0 = 0D0
+      SURFA1 = 0D0
+   ELSE IF (IFRSRF.EQ.1) THEN
+      BLOCK
+         REAL :: ECS(MDC), FRFAC(MSC)
+         FRFAC = 1.
+         PP    = PSURF(16)
+         FMIN  = PI2*PSURF(17)
+         FMAX  = PI2*PSURF(18)
+         ECS   = 1.
+         ETOT0 = SwanIntgratSpc(0., FMIN, FMAX, SPCSIG, ECS, SPCSIG, &
+            ECS, 0., 0., AC2(1,1,IGP), 1 )
+         EPTOT = SwanIntgratSpc(PP, FMIN, FMAX, SPCSIG, ECS, SPCSIG, &
+            ECS, 0., 0., AC2(1,1,IGP), 1 )
+         FAC   = ETOT0/EPTOT
+         IF ( ETOT0.GT.1.E-8 ) THEN
+            DO IS = 1, WINDOW%ISSTOP
+               FRFAC(IS) = FAC*SPCSIG(IS)**PP
+            END DO
+         END IF
+         do IS = 1, WINDOW%ISSTOP
+            SURFA0 = TEMP1*FRFAC(IS)
+            SURFA1 = TEMP2*FRFAC(IS)
+            do IDDUM = WINDOW%IDCMIN(IS), WINDOW%IDCMAX(IS)
+               ID = IDDUM
+               IF (ID.LT.1) ID = ID + MDC
+               IF (ID.GT.MDC) ID = ID - MDC
+               IMATDA(ID,IS) = IMATDA(ID,IS) + REAL(SURFA1)
+               DIS0 = SURFA0 * DBLE(AC2(ID,IS,IGP))
+               IMATRA(ID,IS) = IMATRA(ID,IS) + REAL(DIS0)
+               IF (TESTFL) PLWBRK(ID,IS,IPTST) = REAL(SURFA0-SURFA1)
+               DISSC0(ID,IS,2) = DISSC0(ID,IS,2) - REAL(DIS0)
+               DISSC1(ID,IS,2) = DISSC1(ID,IS,2) + REAL(SURFA1)
+            end do
+         end do
+      END BLOCK
+   ELSE
+      SURFA0 = TEMP1
+      SURFA1 = TEMP2
+      SURFA1_R = REAL(SURFA1)
+      IF (.NOT.TESTFL) THEN
+         IF (LADDS) THEN
+            DO IS = 1, WINDOW%ISSTOP
+               CALL direction_segments(WINDOW%IDCMIN(IS), WINDOW%IDCMAX(IS), NSEG, IDFIRST, IDLAST)
+               DO ISEG = 1, NSEG
+                  !$OMP SIMD PRIVATE(DIS0_R)
+                  DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                     DIS0_R = REAL(SURFA0 * DBLE(AC2(ID,IS,IGP)))
+                     IMATDA(ID,IS)   = IMATDA(ID,IS)   + SURFA1_R
+                     IMATRA(ID,IS)   = IMATRA(ID,IS)   + DIS0_R
+                     DISSC0(ID,IS,2) = DISSC0(ID,IS,2) - DIS0_R
+                     DISSC1(ID,IS,2) = DISSC1(ID,IS,2) + SURFA1_R
+                  END DO
+               END DO
+            END DO
+         ELSE
+            DO IS = 1, WINDOW%ISSTOP
+               CALL direction_segments(WINDOW%IDCMIN(IS), WINDOW%IDCMAX(IS), NSEG, IDFIRST, IDLAST)
+               DO ISEG = 1, NSEG
+                  !$OMP SIMD
+                  DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                     IMATDA(ID,IS) = IMATDA(ID,IS) + SURFA1_R
+                     IMATRA(ID,IS) = IMATRA(ID,IS) + REAL(SURFA0 * DBLE(AC2(ID,IS,IGP)))
+                  END DO
+               END DO
+            END DO
+         END IF
+      ELSE
+         do IS = 1, WINDOW%ISSTOP
+            do IDDUM = WINDOW%IDCMIN(IS), WINDOW%IDCMAX(IS)
+               ID = IDDUM
+               IF (ID.LT.1) ID = ID + MDC
+               IF (ID.GT.MDC) ID = ID - MDC
+               IMATDA(ID,IS) = IMATDA(ID,IS) + SURFA1_R
+               DIS0 = SURFA0 * DBLE(AC2(ID,IS,IGP))
+               IMATRA(ID,IS) = IMATRA(ID,IS) + REAL(DIS0)
+               PLWBRK(ID,IS,IPTST) = REAL(SURFA0-SURFA1)
+               DISSC0(ID,IS,2) = DISSC0(ID,IS,2) - REAL(DIS0)
+               DISSC1(ID,IS,2) = DISSC1(ID,IS,2) + SURFA1_R
+            end do
+         end do
+      END IF
+   END IF
 
 !     *** test output ***
 
@@ -2289,6 +2374,7 @@ SUBROUTINE SWCAP  (SPCDIR, SPCSIG, KWAVE, AC2, WINDOW, ETOT, IMATDA, IMATRA, PLW
    USE swan_service_interfaces, ONLY: MSGERR, STRACE
    USE swan_stencil, ONLY: MICMAX
    USE swan_physics_selection
+   USE swan_numerics, ONLY: LADDS
    USE swan_physical_settings
    USE swan_computational_grid
    USE swan_spectral_grid
@@ -2507,9 +2593,9 @@ SUBROUTINE SWCAP  (SPCDIR, SPCSIG, KWAVE, AC2, WINDOW, ETOT, IMATDA, IMATRA, PLW
    REAL              :: B, P, BRKD, FBR
    REAL              :: PWCAP1, PWCAP2, PWCAP9, PWCAP10, PWCAP11
    REAL              :: FAC1, FAC2
-   REAL              :: EF(MSC)
-   REAL              :: C_K(MSC), C_LH(MSC), WCAP(MSC), WCIMPL(MSC)
-   REAL              :: WCCUR(MDC,MSC)
+   REAL              :: EF_IS, C_K_IS, C_LH_IS, WCAP_IS, WCIMPL_IS, WCCUR_VAL
+   REAL              :: STP_RATIO_N2, LH_FAC, K_RATIO, K_POW
+   INTEGER           :: NSEG, ISEG, IDFIRST(2), IDLAST(2), DLO, DHI
 
 !     8. REMARKS
 !
@@ -2562,24 +2648,23 @@ SUBROUTINE SWCAP  (SPCDIR, SPCSIG, KWAVE, AC2, WINDOW, ETOT, IMATDA, IMATRA, PLW
       IF (ACTOT.LE.0.) RETURN
       IF (EDRKTOT.LE.0.) RETURN
 
-      WCIMPL = 0.
-      WCCUR  = 0.
-
 ! Calculate coefficients
+
+      N1 = 0.
+      STP_RATIO_N2 = 0.
+      LH_FAC = 0.
 
       IF ((IWCAP.EQ.1).OR. &
          (IWCAP.EQ.2).OR. &
          (IWCAP.EQ.5)    ) THEN
 
-! Calculate C_K
+! Calculate Komen parameters
 
          STP_OV = KM_WAM * SQRT(ETOT)
          STP_PM = SQRT(PWCAP(2))
          N1     = PWCAP(11)
          N2     = 2. * PWCAP(9)
-         C_K(:) = PWCAP(1) * (1. - PWCAP(10) + &
-            PWCAP(10) * (KWAVE(:,1) / KM_WAM)**N1) * &
-            (STP_OV / STP_PM)**N2
+         STP_RATIO_N2 = (STP_OV / STP_PM)**N2
 
       ENDIF
 
@@ -2620,14 +2705,7 @@ SUBROUTINE SWCAP  (SPCDIR, SPCSIG, KWAVE, AC2, WINDOW, ETOT, IMATDA, IMATRA, PLW
 !       rewrite to prevent underflow
 
          A = -(1./8.) * GRAV**2 / ETOT4
-         DO IS=1, WINDOW%ISSTOP
-!          C_LH(IS) = PWCAP(5) * SQRT((ETOT * SIG0**4) / GRAV**2) *
-!     &               EXP(A) * SIG0 * (SPCSIG(IS) / SIG0)**2
-!          rewrite to prevent underflow:
-
-            C_LH(IS) = PWCAP(5) * EXP(A) * SQRT(ETOT2) * SPCSIG(IS)**2 / &
-               GRAV
-         END DO
+         LH_FAC = PWCAP(5) * EXP(A) * SQRT(ETOT2)
       END IF
 
 ! Calculate dissipation according to Alves & Banner (2003)                40.53
@@ -2645,31 +2723,31 @@ SUBROUTINE SWCAP  (SPCDIR, SPCSIG, KWAVE, AC2, WINDOW, ETOT, IMATDA, IMATRA, PLW
          PWCAP10 = 0.
          PWCAP11 = 1.
 
-         C_K    = 0.
          STP_OV = KM_WAM * SQRT(ETOT)
          STP_PM = SQRT(PWCAP2)
          N1     = PWCAP11
          N2     = 2. * PWCAP9
-         C_K(:) = PWCAP1 * (1. - PWCAP10 + &
-            PWCAP10 * (KWAVE(:,1) / KM_WAM)**N1) * &
-            (STP_OV / STP_PM)**N2
+         STP_RATIO_N2 = (STP_OV / STP_PM)**N2
 
          BRKD = PWCAP(12)
 
-!  Loop to calculate B(k)                                                 40.53
+!  Loop to calculate B(k) and fill the matrix                             40.53
 
          DO IS = 1, WINDOW%ISSTOP
 
+            C_K_IS = PWCAP1 * (1. - PWCAP10 + &
+               PWCAP10 * (KWAVE(IS,1) / KM_WAM)**N1) * STP_RATIO_N2
+
 !  Calculate E(f)                                                         40.53
 
-            EF(IS) = 0.
+            EF_IS = 0.
             DO ID = 1,MDC
-               EF(IS) = EF(IS) + AC2(ID,IS,IGP)*SPCSIG(IS)*PI2*DDIR
+               EF_IS = EF_IS + AC2(ID,IS,IGP)*SPCSIG(IS)*PI2*DDIR
             ENDDO
 
 !  Calculate saturation spectrum B(k) from E(f)                           40.53
 
-            B = (1./PI2) * CGO(IS,1) * KWAVE(IS,1)**3 * EF(IS)
+            B = (1./PI2) * CGO(IS,1) * KWAVE(IS,1)**3 * EF_IS
 
 !  Calculate weighting factor between breaking and non-breaking           40.63
 
@@ -2684,109 +2762,119 @@ SUBROUTINE SWCAP  (SPCDIR, SPCSIG, KWAVE, AC2, WINDOW, ETOT, IMATDA, IMATRA, PLW
             FAC1 = (B/BRKD)**(P/2.)
             FAC2 = SQRT(GRAV*KWAVE(IS,1))
 
-            WCAP(IS) = FBR * PWCAP(1) * FAC1 * &
+            WCAP_IS = FBR * PWCAP(1) * FAC1 * &
                (FAC2/SPCSIG(IS))**(P/2.-1.) * FAC2 + &
-               (1.-FBR) * C_K(IS) * SIGM_10 * (KWAVE(IS,1) / KM_WAM)
+               (1.-FBR) * C_K_IS * SIGM_10 * (KWAVE(IS,1) / KM_WAM)
 
-!  Calculate enhanced current-induced dissipation WCCUR(ID,IS)            42.04
-
-            IF ( ICUR.EQ.1 .AND. IWCCUR.EQ.1 ) THEN
-               DO ID = 1, MDC
-                  WCCUR(ID,IS) = MAX( CAS(ID,IS,1)/SPCSIG(IS), 0. )
-               ENDDO
-               WCCUR(:,IS) = PWCAP(14) * FAC1 * WCCUR(:,IS)
-            ENDIF
+            DO IDDUM = WINDOW%IDCMIN(IS), WINDOW%IDCMAX(IS)
+               ID = IDDUM
+               IF (ID.LT.1) ID = ID + MDC
+               IF (ID.GT.MDC) ID = ID - MDC
+               IMATDA(ID,IS)   = IMATDA(ID,IS)   + WCAP_IS
+               DISSC1(ID,IS,1) = DISSC1(ID,IS,1) + WCAP_IS
+               IF (TESTFL) PLWCAP(ID,IS,IPTST) = -1.*WCAP_IS
+               IF ( ICUR.EQ.1 .AND. IWCCUR.EQ.1 ) THEN
+                  WCCUR_VAL = PWCAP(14) * FAC1 * MAX( CAS(ID,IS,1)/SPCSIG(IS), 0. )
+                  IMATDA(ID,IS)   = IMATDA(ID,IS)   + WCCUR_VAL
+                  DISSC1(ID,IS,1) = DISSC1(ID,IS,1) + WCCUR_VAL
+                  IF (TESTFL) PLWCAP(ID,IS,IPTST) = PLWCAP(ID,IS,IPTST) - WCCUR_VAL
+               ENDIF
+            END DO
 
          END DO
       END IF
 
       IF ( IWCAP.LT.7 ) THEN
 
-! Calculate the whitecapping source term WCAP(IS)
+! Calculate the whitecapping source term WCAP(IS) and fill the matrix
 
          DO IS=1, WINDOW%ISSTOP
+            WCIMPL_IS = 0.
+            IF ((IWCAP.EQ.1).OR.(IWCAP.EQ.2).OR.(IWCAP.EQ.5)) THEN
+               K_RATIO = KWAVE(IS,1) / KM_WAM
+               IF (N1.EQ.1.) THEN
+                  K_POW = K_RATIO
+               ELSE IF (N1.EQ.2.) THEN
+                  K_POW = K_RATIO * K_RATIO
+               ELSE
+                  K_POW = K_RATIO**N1
+               END IF
+               C_K_IS = PWCAP(1) * (1. - PWCAP(10) + PWCAP(10) * K_POW) * STP_RATIO_N2
+            END IF
             IF ((IWCAP.EQ.1).OR. &
                (IWCAP.EQ.2).OR. &
-               ((IWCAP.EQ.5).AND.(C_BJ.LE.C_K(IS)))) THEN
-               WCAP(IS) = C_K(IS) * SIGM_10 * (KWAVE(IS,1) / KM_WAM)
+               ((IWCAP.EQ.5).AND.(C_BJ.LE.C_K_IS))) THEN
+               WCAP_IS = C_K_IS * SIGM_10 * (KWAVE(IS,1) / KM_WAM)
             ELSE IF (IWCAP.EQ.3) THEN
-               WCAP(IS) = C_LH(IS)
+               C_LH_IS = LH_FAC * SPCSIG(IS)**2 / GRAV
+               WCAP_IS = C_LH_IS
             ELSE IF ((IWCAP.EQ.4).OR. &
-               ((IWCAP.EQ.5).AND.(C_BJ.GE.C_K(IS)))) THEN
-               IF (IWCAP.EQ.4) WCAP(IS) = C_BJ*SIGM01 *(KWAVE(IS,1)/KM01  )
-               IF (IWCAP.EQ.5) WCAP(IS) = C_BJ*SIGM_10*(KWAVE(IS,1)/KM_WAM)
+               ((IWCAP.EQ.5).AND.(C_BJ.GE.C_K_IS))) THEN
+               IF (IWCAP.EQ.4) WCAP_IS = C_BJ*SIGM01 *(KWAVE(IS,1)/KM01  )
+               IF (IWCAP.EQ.5) WCAP_IS = C_BJ*SIGM_10*(KWAVE(IS,1)/KM_WAM)
 
 ! Calculate a term that is added to both sides of the equation to compensate
 ! for the strong non-linearity in the fraction of breaking waves Qb
 
                IF (HRMS.LT.HM) THEN
-                  WCIMPL(IS)=WCAP(IS) * ((1.-QB_WC)/((HRMS**2/HM**2)-QB_WC))
-                  WCAP(IS)  =WCAP(IS) + WCIMPL(IS)
+                  WCIMPL_IS = WCAP_IS * ((1.-QB_WC)/((HRMS**2/HM**2)-QB_WC))
+                  WCAP_IS   = WCAP_IS + WCIMPL_IS
                END IF
             ELSE
                CALL MSGERR(2,'Whitecapping is inactive')
                WRITE (PRINTF,*) 'Occurs in gridpoint: ', IGP
+               WCAP_IS = 0.
+            END IF
+
+            IF (.NOT.TESTFL .AND. IWCAP.LE.3) THEN
+               DLO = WINDOW%IDCMIN(IS)
+               DHI = WINDOW%IDCMAX(IS)
+               IF (DHI.LT.DLO) THEN
+                  NSEG = 0
+               ELSE IF (DHI - DLO + 1 .GE. MDC) THEN
+                  NSEG = 1
+                  IDFIRST(1) = 1
+                  IDLAST(1) = MDC
+               ELSE IF (DLO.GE.1 .AND. DHI.LE.MDC) THEN
+                  NSEG = 1
+                  IDFIRST(1) = DLO
+                  IDLAST(1) = DHI
+               ELSE
+                  CALL direction_segments(DLO, DHI, NSEG, IDFIRST, IDLAST)
+               END IF
+               IF (LADDS) THEN
+                  DO ISEG = 1, NSEG
+                     !$OMP SIMD
+                     DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                        IMATDA(ID,IS)   = IMATDA(ID,IS)   + WCAP_IS
+                        DISSC1(ID,IS,1) = DISSC1(ID,IS,1) + WCAP_IS
+                     END DO
+                  END DO
+               ELSE
+                  DO ISEG = 1, NSEG
+                     !$OMP SIMD
+                     DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                        IMATDA(ID,IS) = IMATDA(ID,IS) + WCAP_IS
+                     END DO
+                  END DO
+               END IF
+            ELSE
+               DO IDDUM = WINDOW%IDCMIN(IS), WINDOW%IDCMAX(IS)
+                  ID = IDDUM
+                  IF (ID.LT.1) ID = ID + MDC
+                  IF (ID.GT.MDC) ID = ID - MDC
+                  IMATDA(ID,IS)   = IMATDA(ID,IS)   + WCAP_IS
+                  DISSC1(ID,IS,1) = DISSC1(ID,IS,1) + WCAP_IS
+                  IF (TESTFL) PLWCAP(ID,IS,IPTST) = -1.*(WCAP_IS-WCIMPL_IS)
+                  IF ((IWCAP.EQ.4).OR.(IWCAP.EQ.5)) THEN
+                     IMATRA(ID,IS)   = IMATRA(ID,IS) + WCIMPL_IS * AC2(ID,IS,IGP)
+                     DISSC0(ID,IS,1) = DISSC0(ID,IS,1) + WCIMPL_IS * AC2(ID,IS,IGP)
+                  END IF
+               END DO
             END IF
          END DO
 
       END IF
-
-! Fill the diagonal of the matrix and the PLWCAP-array
-
-      DO IS=1, WINDOW%ISSTOP
-
-!        Only fill the values for the current sweep
-
-         DO IDDUM = WINDOW%IDCMIN(IS), WINDOW%IDCMAX(IS)
-            ID = IDDUM
-            IF (ID.LT.1) ID = ID + MDC
-            IF (ID.GT.MDC) ID = ID - MDC
-            IMATDA(ID,IS)   = IMATDA(ID,IS)   + WCAP(IS)
-            DISSC1(ID,IS,1) = DISSC1(ID,IS,1) + WCAP(IS)
-            IF (TESTFL) PLWCAP(ID,IS,IPTST) = -1.*(WCAP(IS)-WCIMPL(IS))
-         END DO
-      END DO
-
-! Add the implicit part to the right-hand side, if appropriate
-
-      IF ((IWCAP.EQ.4).OR. &
-         (IWCAP.EQ.5)) THEN
-         DO IS=1, WINDOW%ISSTOP
-
-!       Only fill the values for the current sweep
-
-            DO IDDUM = WINDOW%IDCMIN(IS), WINDOW%IDCMAX(IS)
-               ID = IDDUM
-               IF (ID.LT.1) ID = ID + MDC
-               IF (ID.GT.MDC) ID = ID - MDC
-               IMATRA(ID,IS)   = IMATRA(ID,IS) + &
-                  WCIMPL(IS) * AC2(ID,IS,IGP)
-               DISSC0(ID,IS,1) = DISSC0(ID,IS,1) + &
-                  WCIMPL(IS) * AC2(ID,IS,IGP)
-            END DO
-         END DO
-      END IF
-
-! Add extra dissipation on opposing current, if appropriate               41.11
-
-      IF ( IWCAP.EQ.7 .AND. IWCCUR.EQ.1 ) THEN
-
-         DO IS=1, WINDOW%ISSTOP
-
-!           Only fill the values for the current sweep
-
-            DO IDDUM = WINDOW%IDCMIN(IS), WINDOW%IDCMAX(IS)
-               ID = IDDUM
-               IF (ID.LT.1) ID = ID + MDC
-               IF (ID.GT.MDC) ID = ID - MDC
-               IMATDA(ID,IS)   = IMATDA(ID,IS)   + WCCUR(ID,IS)
-               DISSC1(ID,IS,1) = DISSC1(ID,IS,1) + WCCUR(ID,IS)
-               IF (TESTFL) PLWCAP(ID,IS,IPTST) = PLWCAP(ID,IS,IPTST) - &
-                  WCCUR(ID,IS)
-            END DO
-         END DO
-
-      ENDIF
 
    END ASSOCIATE
    RETURN
@@ -3254,7 +3342,7 @@ SUBROUTINE BRKPAR (BRCOEF, ECOS, ESIN, AC2, SPCSIG, DEP2, BOTLV, RDX, RDY, KWAVE
       EAD   ,SIGMA1,COSDIR,SINDIR,DDDX  , &
       DDDY  ,DDDS  ,DETOT
    REAL  :: EMAX, ETD, KP, KPD
-   REAL  :: E1, E2, W1, W2, ED(1:MSC)
+   REAL  :: E1, E2, W1, W2
    REAL  :: DSPR ! directional spread in radians
    REAL  :: FAC1, FAC2
 
@@ -3398,19 +3486,21 @@ SUBROUTINE BRKPAR (BRCOEF, ECOS, ESIN, AC2, SPCSIG, DEP2, BOTLV, RDX, RDY, KWAVE
    ELSE IF ( ISURF.EQ.7 ) THEN
 
 !        calculate breaker index based on Saprykina et al. (2017)
-!
+      BLOCK
+         REAL :: ED(1:MSC)
+
 !        --- first, compute E(sigma)
-      ED(:) = SUM(AC2(:,:,IGP),DIM=1) * SPCSIG(:) * DDIR
+         ED(:) = SUM(AC2(:,:,IGP),DIM=1) * SPCSIG(:) * DDIR
 
 !        --- next, compute peak frequency
-      EMAX = 0.
-      ISIGM = -1
-      DO IS = 1, MSC
-         IF ( ED(IS).GT.EMAX ) THEN
-            EMAX  = ED(IS)
-            ISIGM = IS
-         ENDIF
-      ENDDO
+         EMAX = 0.
+         ISIGM = -1
+         DO IS = 1, MSC
+            IF ( ED(IS).GT.EMAX ) THEN
+               EMAX  = ED(IS)
+               ISIGM = IS
+            ENDIF
+         ENDDO
 
 !        --- then obtain first and second harmonics and, from their ratio,
 !            the breaker index: if the relative energy of the second harmonic
@@ -3425,29 +3515,30 @@ SUBROUTINE BRKPAR (BRCOEF, ECOS, ESIN, AC2, SPCSIG, DEP2, BOTLV, RDX, RDY, KWAVE
 !            to break" as BRCOEF = 0 would set HM = 0, which drives BB in
 !            SSURF to infinity and hence into its saturated branch, the very
 !            mechanism repaired in SINTGRL.
-      IF ( ISIGM.GT.0 ) THEN
+         IF ( ISIGM.GT.0 ) THEN
 !           first harmonic
-         E1 = ED(ISIGM)
+            E1 = ED(ISIGM)
 !           second harmonic
-         IS2 = INT( LOG(2.) / FRINTF )
-         W2 = (2. - EXP(FRINTF)**IS2) / &
-            (EXP(FRINTF)**(IS2+1) - EXP(FRINTF)**IS2)
-         W1 = 1. - W2
-         IF ( ISIGM+IS2.LT.MSC ) THEN
-            E2 = W1 * ED(ISIGM+IS2) + W2 * ED(ISIGM+IS2+1)
-         ELSE
-            E2 = 0.
-         ENDIF
+            IS2 = INT( LOG(2.) / FRINTF )
+            W2 = (2. - EXP(FRINTF)**IS2) / &
+               (EXP(FRINTF)**(IS2+1) - EXP(FRINTF)**IS2)
+            W1 = 1. - W2
+            IF ( ISIGM+IS2.LT.MSC ) THEN
+               E2 = W1 * ED(ISIGM+IS2) + W2 * ED(ISIGM+IS2+1)
+            ELSE
+               E2 = 0.
+            ENDIF
 
-         IF ( E2.GT.0.35*E1 ) THEN
-            BRCOEF = PSURF(4)
-         ELSE
+            IF ( E2.GT.0.35*E1 ) THEN
+               BRCOEF = PSURF(4)
+            ELSE
 !              note: the actual breaker index is computed in routine SINTGRL
-            BRCOEF = -1.
+               BRCOEF = -1.
+            ENDIF
+         ELSE
+            BRCOEF = PSURF(4)
          ENDIF
-      ELSE
-         BRCOEF = PSURF(4)
-      ENDIF
+      END BLOCK
 
    ENDIF
 

@@ -425,40 +425,71 @@ SUBROUTINE WNDPAR (WINDOW, DEP2, WIND10, GENC0, GENC1, THETAW, AC2, KWAVE, IMATR
 !     *** direction). For conversion of f^-5 --> k^-3 and coefficients ***
 !     *** see Kitaigorodskii et al. 1975                               ***
 
-   DO IS = 1, WINDOW%ISSTOP
-      TEMP1  = ALPM / ( 2. * KWAVE(IS,1)**3 * CGO(IS,1) )
-      ARG2   = MIN ( 2. , SIGPKD / SPCSIG(IS) )
-      TEMP2  = EXP ( (-5./4.) * (ARG2*ARG2)**2 )
-      ALIM1D = TEMP1 * TEMP2 / SPCSIG(IS)
-      DO IDDUM = WINDOW%IDWMIN, WINDOW%IDWMAX
-         ID     = MOD ( IDDUM - 1 + MDC, MDC ) + 1
-         THETA  = SPCDIR(ID,1)
-         COSDIF = SPCDIR(ID,2)*CTW + SPCDIR(ID,3)*STW
+   IF (MDC.LE.256) THEN
+      BLOCK
+         REAL :: DIRDIS_ARR(256)
+         DO IDDUM = WINDOW%IDWMIN, WINDOW%IDWMAX
+            ID = MOD ( IDDUM - 1 + MDC, MDC ) + 1
+            COSDIF = SPCDIR(ID,2)*CTW + SPCDIR(ID,3)*STW
+            IF ((ITER.EQ.1).AND.(IGEN.EQ.3)) THEN
+               DIRDIS_ARR(ID) = 0.434917 * (MAX(0., COSDIF))**0.6
+            ELSE
+               DIRDIS_ARR(ID) = (2./PI) * COSDIF**2
+            END IF
+         END DO
+         DO IS = 1, WINDOW%ISSTOP
+            TEMP1  = ALPM / ( 2. * KWAVE(IS,1)**3 * CGO(IS,1) )
+            ARG2   = MIN ( 2. , SIGPKD / SPCSIG(IS) )
+            TEMP2  = EXP ( (-5./4.) * (ARG2*ARG2)**2 )
+            ALIM1D = TEMP1 * TEMP2 / SPCSIG(IS)
+            DO IDDUM = WINDOW%IDWMIN, WINDOW%IDWMAX
+               ID = MOD ( IDDUM - 1 + MDC, MDC ) + 1
+               ALIMW(ID,IS) = ALIM1D * DIRDIS_ARR(ID)
+               AC2CEN       = AC2(ID,IS,IGP)
+               GROWW(ID,IS) = ( AC2CEN .LE. ALIMW(ID,IS) )
+            END DO
+            IF ( TESTFL .AND. ITEST .GE. 10 ) THEN
+               WRITE(PRINTF,"(' WNDPAR: IS SPCSIG KWAVE CGO :',I3,3E12.4)") IS, SPCSIG(IS), KWAVE(IS,1), CGO(IS,1)
+               WRITE(PRINTF,"(' WNDPAR: TEMP1 TEMP2 ARG2    :',3X,3E12.4)") TEMP1, TEMP2, ARG2
+            END IF
+         END DO
+      END BLOCK
+   ELSE
+      DO IS = 1, WINDOW%ISSTOP
+         TEMP1  = ALPM / ( 2. * KWAVE(IS,1)**3 * CGO(IS,1) )
+         ARG2   = MIN ( 2. , SIGPKD / SPCSIG(IS) )
+         TEMP2  = EXP ( (-5./4.) * (ARG2*ARG2)**2 )
+         ALIM1D = TEMP1 * TEMP2 / SPCSIG(IS)
+         DO IDDUM = WINDOW%IDWMIN, WINDOW%IDWMAX
+            ID     = MOD ( IDDUM - 1 + MDC, MDC ) + 1
+            THETA  = SPCDIR(ID,1)
+            COSDIF = SPCDIR(ID,2)*CTW + SPCDIR(ID,3)*STW
 
 !     For better convergence the first guess of the directional spreading 32.06
 !     is modified in third generation mode. The new formulation better    32.06
 !     fits the directional spreading of the deep water growth curves.     32.06
 
-         IF ((ITER.EQ.1).AND.(IGEN.EQ.3)) THEN
-            DIRDIS = 0.434917 * (MAX(0., COSDIF))**0.6
-         ELSE
-            DIRDIS = (2./PI) * COSDIF**2
-         END IF
+            IF ((ITER.EQ.1).AND.(IGEN.EQ.3)) THEN
+               DIRDIS = 0.434917 * (MAX(0., COSDIF))**0.6
+            ELSE
+               DIRDIS = (2./PI) * COSDIF**2
+            END IF
 
-         ALIMW(ID,IS) = ALIM1D * DIRDIS
-         AC2CEN       = AC2(ID,IS,IGP)
-         IF ( AC2CEN .LE. ALIMW(ID,IS) ) THEN
-            GROWW(ID,IS) = .TRUE.
-         ELSE
-            GROWW(ID,IS) = .FALSE.
-         ENDIF
-      ENDDO
+            ALIMW(ID,IS) = ALIM1D * DIRDIS
+            AC2CEN       = AC2(ID,IS,IGP)
+            IF ( AC2CEN .LE. ALIMW(ID,IS) ) THEN
+               GROWW(ID,IS) = .TRUE.
+            ELSE
+               GROWW(ID,IS) = .FALSE.
+            ENDIF
+         ENDDO
 !       *** test output ***
-      IF ( TESTFL .AND. ITEST .GE. 10 ) THEN
-         WRITE(PRINTF,"(' WNDPAR: IS SPCSIG KWAVE CGO :',I3,3E12.4)") IS, SPCSIG(IS), KWAVE(IS,1), CGO(IS,1)
-         WRITE(PRINTF,"(' WNDPAR: TEMP1 TEMP2 ARG2    :',3X,3E12.4)") TEMP1, TEMP2, ARG2
-      END IF
-   ENDDO
+         IF ( TESTFL .AND. ITEST .GE. 10 ) THEN
+            WRITE(PRINTF,"(' WNDPAR: IS SPCSIG KWAVE CGO :',I3,3E12.4)") IS, SPCSIG(IS), KWAVE(IS,1), CGO(IS,1)
+            WRITE(PRINTF,"(' WNDPAR: TEMP1 TEMP2 ARG2    :',3X,3E12.4)") TEMP1, TEMP2, ARG2
+         END IF
+      ENDDO
+   END IF
 
 !     *** Calculate the wind input (linear term A and exponential  ***
 !     *** term B) in wave generating conditions or disspation term ***
@@ -1866,6 +1897,7 @@ SUBROUTINE SWIND3 (SPCSIG, THETAW, KWAVE, IMATRA, GENC0, WINDOW, AC2, UFRIC, FPM
    USE swan_service_interfaces, ONLY: STRACE
    USE swan_stencil, ONLY: MICMAX
    USE swan_physics_selection
+   USE swan_numerics, ONLY: LADDS
    USE swan_physical_settings
    USE swan_computational_grid
    USE swan_spectral_grid
@@ -2073,30 +2105,81 @@ SUBROUTINE SWIND3 (SPCSIG, THETAW, KWAVE, IMATRA, GENC0, WINDOW, AC2, UFRIC, FPM
       TEMP1 = TEMP1 * FACTOR_ON_SIN
    ENDIF
    TEMP2 = 28.0 * UFRIC
-   DO IS = 1, WINDOW%ISSTOP
-      SIGMA = SPCSIG(IS)
-      CINV  = KWAVE(IS,1) / SIGMA
-      TEMP3 = TEMP2 * CINV
-      DO IDDUM = WINDOW%IDCMIN(IS), WINDOW%IDCMAX(IS)
-         ID = IDDUM
-         IF (ID.LT.1) ID = ID + MDC
-         IF (ID.GT.MDC) ID = ID - MDC
-         IF ( ANYWND(ID) ) THEN
-            THETA  = SPCDIR(ID,1)
-            COSDIF = SPCDIR(ID,2)*CTW + SPCDIR(ID,3)*STW
-            SWINEB = TEMP1 * ( TEMP3 * COSDIF - 1.0 )
-            SWINEB = MAX ( 0. , SWINEB * SIGMA )
+   IF (.NOT.TESTFL .AND. .NOT.esmf_coupling_enabled .AND. MDC.LE.256) THEN
+      BLOCK
+         REAL :: WND_COS(256), SRC_VAL
+         INTEGER :: NSEG, ISEG, IDFIRST(2), IDLAST(2), DLO, DHI
+         LOGICAL :: STORE_GEN
+         STORE_GEN = LADDS .OR. IDRAG.EQ.6
+         !$OMP SIMD
+         DO ID = 1, MDC
+            WND_COS(ID) = MERGE(SPCDIR(ID,2)*CTW + SPCDIR(ID,3)*STW, -1.0E10, ANYWND(ID))
+         END DO
+         DO IS = 1, WINDOW%ISSTOP
+            SIGMA = SPCSIG(IS)
+            CINV  = KWAVE(IS,1) / SIGMA
+            TEMP3 = TEMP2 * CINV
+            DLO   = WINDOW%IDCMIN(IS)
+            DHI   = WINDOW%IDCMAX(IS)
+            IF (DHI.LT.DLO) CYCLE
+            IF (DHI - DLO + 1 .GE. MDC) THEN
+               NSEG = 1
+               IDFIRST(1) = 1
+               IDLAST(1) = MDC
+            ELSE IF (DLO.GE.1 .AND. DHI.LE.MDC) THEN
+               NSEG = 1
+               IDFIRST(1) = DLO
+               IDLAST(1) = DHI
+            ELSE
+               CALL direction_segments(DLO, DHI, NSEG, IDFIRST, IDLAST)
+            END IF
+            IF (STORE_GEN) THEN
+               DO ISEG = 1, NSEG
+                  !$OMP SIMD PRIVATE(SWINEB, SRC_VAL)
+                  DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                     SWINEB = MAX(0., TEMP1 * (TEMP3 * WND_COS(ID) - 1.0) * SIGMA)
+                     SRC_VAL = SWINEB * AC2(ID,IS,IGP)
+                     IMATRA(ID,IS)  = IMATRA(ID,IS)  + SRC_VAL
+                     GENC0(ID,IS,1) = GENC0(ID,IS,1) + SRC_VAL
+                  END DO
+               END DO
+            ELSE
+               DO ISEG = 1, NSEG
+                  !$OMP SIMD PRIVATE(SWINEB)
+                  DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                     SWINEB = MAX(0., TEMP1 * (TEMP3 * WND_COS(ID) - 1.0) * SIGMA)
+                     IMATRA(ID,IS) = IMATRA(ID,IS) + SWINEB * AC2(ID,IS,IGP)
+                  END DO
+               END DO
+            END IF
+         END DO
+      END BLOCK
+   ELSE
+      DO IS = 1, WINDOW%ISSTOP
+         SIGMA = SPCSIG(IS)
+         CINV  = KWAVE(IS,1) / SIGMA
+         TEMP3 = TEMP2 * CINV
+         DO IDDUM = WINDOW%IDCMIN(IS), WINDOW%IDCMAX(IS)
+            ID = IDDUM
+            IF (ID.LT.1) ID = ID + MDC
+            IF (ID.GT.MDC) ID = ID - MDC
+            IF ( ANYWND(ID) ) THEN
+               THETA  = SPCDIR(ID,1)
+               COSDIF = SPCDIR(ID,2)*CTW + SPCDIR(ID,3)*STW
+               SWINEB = TEMP1 * ( TEMP3 * COSDIF - 1.0 )
+               SWINEB = MAX ( 0. , SWINEB * SIGMA )
 
-            IMATRA(ID,IS) = IMATRA(ID,IS) + SWINEB * AC2(ID,IS,IGP)
-            IF (TESTFL) PLWNDS(ID,IS,IPTST) = PLWNDS(ID,IS,IPTST) + &
-               SWINEB*AC2(ID,IS,IGP)
-            GENC0(ID,IS,1) = GENC0(ID,IS,1) + SWINEB*AC2(ID,IS,IGP)
-            IF (esmf_coupling_enabled) CALL accumulate_exponential_wind_input(ID, IS, IGP, &
-               SWINEB*AC2(ID,IS,IGP))
+               IMATRA(ID,IS) = IMATRA(ID,IS) + SWINEB * AC2(ID,IS,IGP)
+               IF (TESTFL) PLWNDS(ID,IS,IPTST) = PLWNDS(ID,IS,IPTST) + &
+                  SWINEB*AC2(ID,IS,IGP)
+               GENC0(ID,IS,1) = GENC0(ID,IS,1) + SWINEB*AC2(ID,IS,IGP)
+               IF (esmf_coupling_enabled) CALL accumulate_exponential_wind_input(ID, IS, IGP, &
+                  SWINEB*AC2(ID,IS,IGP))
 
-         END IF
+            END IF
+         ENDDO
       ENDDO
-   ENDDO
+   END IF
 
 !     *** test output ***
 

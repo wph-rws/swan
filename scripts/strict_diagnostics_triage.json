@@ -150,7 +150,7 @@
    "file": "SwanTranspX.f90",
    "routine": "swantranspx",
    "message": "Possible change of value in conversion from REAL(8) to REAL(4) at (1)",
-   "count": 4,
+   "count": 2,
    "verdict": "harmless",
    "reason": "Intermediate result in double precision that goes to a REAL variable; intended rounding to single precision, no loss of value that matters."
   },
@@ -651,15 +651,6 @@
    "count": 1,
    "verdict": "harmless",
    "reason": "NPF and NPH are set for IICE = 6 and only read in the IICE = 6 branch. The first chain stops through internal_error for any IICE other than 3 to 6, but the compiler does not connect it with the second chain inside the frequency loop."
-  },
-  {
-   "category": "maybe-uninitialized",
-   "file": "swancom2.f90",
-   "routine": "swcap",
-   "message": "‘c_bj’ may be used uninitialized",
-   "count": 1,
-   "verdict": "harmless",
-   "reason": "Set and used under IWCAP 4 or 5."
   },
   {
    "category": "maybe-uninitialized",

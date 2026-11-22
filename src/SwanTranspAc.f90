@@ -150,15 +150,6 @@ subroutine SwanTranspAc ( amat  , rhs   , leakcf, ac2   , ac1   , &
                enddo
             enddo
          enddo
-         if ( LADDS ) then
-            do is = 1, window%ISSTOP
-               do seg = 1, nseg
-                  do id = slo(seg), shi(seg)
-                     leakcf(id,is) = 0.
-                  enddo
-               enddo
-            enddo
-         endif
       endif
       if ( want_tran ) then
          trac0 = 0.
@@ -175,7 +166,7 @@ subroutine SwanTranspAc ( amat  , rhs   , leakcf, ac2   , ac1   , &
          amat(:,:,2) = 0.
          amat(:,:,3) = 0.
       endif
-      if ( LADDS .and. IREFR /= 0 ) leakcf = 0.
+      if ( LADDS .and. IREFR /= 0 .and. .not.FULCIR ) leakcf = 0.
       if ( want_tran ) then
          trac0 = 0.
          trac1 = 0.
@@ -203,7 +194,7 @@ subroutine SwanTranspAc ( amat  , rhs   , leakcf, ac2   , ac1   , &
       call STRSD ( DDIR       , window     , cad    , &
                    amat(1,1,4), amat(1,1,1), amat(1,1,5), rhs    , &
                    ac2        , anybin     , leakcf , &
-                   trac0      , trac1      , kcgrd(1)   , icmax, TESTFL  )
+                   trac0      , trac1      , kcgrd(1)   , icmax, TESTFL, STORE_TRAN=want_tran )
 
    endif
    IF (timing_enabled) CALL SWTSTO(142)

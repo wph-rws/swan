@@ -1465,7 +1465,7 @@ end subroutine SWSNL1
 !*******************************************************************
 
 SUBROUTINE SWSNL2 (WINDOW, WWINT, WWAWG, UE, SA1, SA2, SPCSIG, SNLC1, DAL1, DAL2, DAL3, SFNL, DEP2, &
-      AC2, KMESPC, REDC0, REDC1, IMATDA, IMATRA, FACHFR, PLNL4S, AF11, IGP, TESTFL, IPTST)
+      AC2, KMESPC, REDC0, REDC1, IMATDA, IMATRA, FACHFR, PLNL4S, AF11, IGP, TESTFL, IPTST, STORE_REDS)
 
 !*******************************************************************
 
@@ -1593,6 +1593,7 @@ SUBROUTINE SWSNL2 (WINDOW, WWINT, WWAWG, UE, SA1, SA2, SPCSIG, SNLC1, DAL1, DAL2
 !     TESTFL : whether the grid point is a test point
 !     IPTST  : sequence number of that test point
    LOGICAL, INTENT(IN) :: TESTFL
+   LOGICAL, INTENT(IN), OPTIONAL :: STORE_REDS
    INTEGER, INTENT(IN) :: IPTST
    TYPE(spectral_window_t) :: WINDOW
    INTEGER, INTENT(IN) :: IGP
@@ -1739,24 +1740,21 @@ SUBROUTINE SWSNL2 (WINDOW, WWINT, WWAWG, UE, SA1, SA2, SPCSIG, SNLC1, DAL1, DAL2
       END IF
    END IF
 
-!     *** Zero only the array parts that are read below without being ***
-!     *** assigned first: the frequency rows below the lowest         ***
-!     *** discrete bin (IS <= 0). UE is assigned for rows 1:ISHGH     ***
-!     *** over IDLOW-IIID:IDHGH+IIID, SA1/SA2 for rows 1:ISCHG over   ***
-!     *** IDLOW:IDHGH and reads stay within those column ranges;      ***
-!     *** SFNL is assigned before it is read                          ***
-
-   DO IDDUM = IDLOW - IIID, IDHGH + IIID
-      DO IS = MSC4MI, 0
-         UE(IS,IDDUM) = 0.
+!     UE, SA1 and SA2 are zeroed once when the thread workspace is made;
+!     ISCLW is 1, so rows MSC4MI:0 are never overwritten and stay zero.
+   IF (ISCLW.LT.1) THEN
+      DO IDDUM = IDLOW - IIID, IDHGH + IIID
+         DO IS = MSC4MI, 0
+            UE(IS,IDDUM) = 0.
+         ENDDO
       ENDDO
-   ENDDO
-   DO ID = IDLOW, IDHGH
-      DO IS = MSC4MI, 0
-         SA1(IS,ID) = 0.
-         SA2(IS,ID) = 0.
+      DO ID = IDLOW, IDHGH
+         DO IS = MSC4MI, 0
+            SA1(IS,ID) = 0.
+            SA2(IS,ID) = 0.
+         ENDDO
       ENDDO
-   ENDDO
+   END IF
 
 !     *** Prepare auxiliary spectrum               ***
 !     *** set action original spectrum in array UE ***
@@ -1806,12 +1804,12 @@ SUBROUTINE SWSNL2 (WINDOW, WWINT, WWAWG, UE, SA1, SA2, SPCSIG, SNLC1, DAL1, DAL2
 !         *** Contribution to interactions                          ***
 !         *** CONS is the shallow water factor for the NL interact. ***
 
-         FACTOR = CONS * AF11(IS) * E00
+         FACTOR = (CONS * PQUAD(2)) * AF11(IS) * E00
 
-         SA1A   = E00 * ( EP1*DAL1 + EM1*DAL2 ) * PQUAD(2)
-         SA1B   = SA1A - EP1*EM1*DAL3 * PQUAD(2)
-         SA2A   = E00 * ( EP2*DAL1 + EM2*DAL2 ) * PQUAD(2)
-         SA2B   = SA2A - EP2*EM2*DAL3 * PQUAD(2)
+         SA1A   = E00 * ( EP1*DAL1 + EM1*DAL2 )
+         SA1B   = SA1A - EP1*EM1*DAL3
+         SA2A   = E00 * ( EP2*DAL1 + EM2*DAL2 )
+         SA2B   = SA2A - EP2*EM2*DAL3
 
          SA1 (IS,ID) = FACTOR * SA1B
          SA2 (IS,ID) = FACTOR * SA2B
@@ -1908,24 +1906,70 @@ SUBROUTINE SWSNL2 (WINDOW, WWINT, WWAWG, UE, SA1, SA2, SPCSIG, SNLC1, DAL1, DAL2
 !     1: the same counter as MOD ( J - 1 + MDC , MDC ) + 1, without a
 !     division for each bin (IDCMIN is never below 2 - MDC, see SWPSEL).
 
-   DO I = 1, WINDOW%ISSTOP
-      SIGPI = SPCSIG(I) * JACOBI
-      ID = MOD ( WINDOW%IDCMIN(I) - 2 + MDC , MDC ) + 1
-      DO J = WINDOW%IDCMIN(I), WINDOW%IDCMAX(I)
-         ID = ID + 1
-         IF (ID.GT.MDC) ID = 1
-         IF(TESTFL) PLNL4S(ID,I,IPTST) =  SFNL(I,ID) / SIGPI
-         IF (SFNL(I,ID).GT.0.) THEN
-            IMATRA(ID,I) = IMATRA(ID,I) + SFNL(I,ID) / SIGPI
-            REDC0(ID,I,1)= REDC0(ID,I,1)+ SFNL(I,ID) / SIGPI
-         ELSE
-            IMATDA(ID,I) = IMATDA(ID,I) - SFNL(I,ID) / &
-               MAX(1.E-18,AC2(ID,I,IGP)*SIGPI)
-            REDC1(ID,I,1)= REDC1(ID,I,1)+ SFNL(I,ID) / &
-               MAX(1.E-18,AC2(ID,I,IGP)*SIGPI)
-         END IF
-      ENDDO
-   ENDDO
+   BLOCK
+      LOGICAL :: KEEP_REDS
+      REAL :: SVAL, INV_SIGPI
+      KEEP_REDS = .TRUE.
+      IF (PRESENT(STORE_REDS)) KEEP_REDS = STORE_REDS
+!     Both branches multiply by the inverse of SIGPI instead of dividing
+!     by it (upstream divides; that rounds differently in the last bit).
+!     They must do the same: when one multiplied and the other divided,
+!     the wave height depended on whether the output asked for the
+!     redistribution budget, which takes the branch below.
+      IF (.NOT.TESTFL .AND. .NOT.KEEP_REDS) THEN
+         BLOCK
+            INTEGER :: NSEG, ISEG, IDFIRST(2), IDLAST(2), DLO, DHI
+            REAL :: SF_V
+            DO I = 1, WINDOW%ISSTOP
+               SIGPI = SPCSIG(I) * JACOBI
+               INV_SIGPI = 1. / SIGPI
+               DLO = WINDOW%IDCMIN(I)
+               DHI = WINDOW%IDCMAX(I)
+               IF (DHI.LT.DLO) CYCLE
+               IF (DHI - DLO + 1 .GE. MDC) THEN
+                  NSEG = 1
+                  IDFIRST(1) = 1
+                  IDLAST(1) = MDC
+               ELSE IF (DLO.GE.1 .AND. DHI.LE.MDC) THEN
+                  NSEG = 1
+                  IDFIRST(1) = DLO
+                  IDLAST(1) = DHI
+               ELSE
+                  CALL direction_segments(DLO, DHI, NSEG, IDFIRST, IDLAST)
+               END IF
+               DO ISEG = 1, NSEG
+                  !$OMP SIMD PRIVATE(SF_V)
+                  DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                     SF_V = SFNL(I,ID)
+                     IMATRA(ID,I) = MERGE(IMATRA(ID,I) + SF_V * INV_SIGPI, IMATRA(ID,I), SF_V.GT.0.)
+                     IMATDA(ID,I) = MERGE(IMATDA(ID,I), &
+                        IMATDA(ID,I) - SF_V / MAX(1.E-18, AC2(ID,I,IGP)*SIGPI), SF_V.GT.0.)
+                  END DO
+               END DO
+            END DO
+         END BLOCK
+      ELSE
+         DO I = 1, WINDOW%ISSTOP
+            SIGPI = SPCSIG(I) * JACOBI
+            INV_SIGPI = 1. / SIGPI
+            ID = MOD ( WINDOW%IDCMIN(I) - 2 + MDC , MDC ) + 1
+            DO J = WINDOW%IDCMIN(I), WINDOW%IDCMAX(I)
+               ID = ID + 1
+               IF (ID.GT.MDC) ID = 1
+               IF (TESTFL) PLNL4S(ID,I,IPTST) = SFNL(I,ID) * INV_SIGPI
+               IF (SFNL(I,ID).GT.0.) THEN
+                  SVAL = SFNL(I,ID) * INV_SIGPI
+                  IMATRA(ID,I) = IMATRA(ID,I) + SVAL
+                  IF (KEEP_REDS) REDC0(ID,I,1) = REDC0(ID,I,1) + SVAL
+               ELSE
+                  SVAL = SFNL(I,ID) / MAX(1.E-18, AC2(ID,I,IGP)*SIGPI)
+                  IMATDA(ID,I) = IMATDA(ID,I) - SVAL
+                  IF (KEEP_REDS) REDC1(ID,I,1) = REDC1(ID,I,1) + SVAL
+               END IF
+            ENDDO
+         ENDDO
+      END IF
+   END BLOCK
 
 !     *** test output ***
 
@@ -4184,9 +4228,6 @@ SUBROUTINE SWLTA (AC2, DEP2, CGO, SPCSIG, IMATRA, IMATDA, REDC0, REDC1, WINDOW, 
    INTEGER ID, ID1, ID2, IDD, IDDUM, IDW, II, IS, ISMAX
    REAL    BIPH, CG, DEP, E0, ED0, EDM, EDPM, EE1, EE2, EE3, EM, EPM, &
       FT, PWDTH, SIGPI, SINBPH, STRI
-   REAL    E(MSC), ED(MSC), &
-      SA(MDC,MSC+TRIADS%upper_index_next(2)), &
-      SA3(MDC,MSC+TRIADS%upper_index_next(3))
 
 !  9. Subroutines calling
 !
@@ -4221,15 +4262,12 @@ SUBROUTINE SWLTA (AC2, DEP2, CGO, SPCSIG, IMATRA, IMATDA, REDC0, REDC1, WINDOW, 
       WISH1 => TRIADS%three_halves_weight_next)
       IF (LTRACE) CALL STRACE (IENT,'SWLTA')
 
+      IF ( URSELL(IGP).LT.PTRIAD(5) .AND. .NOT.(ITEST.GE.5 .AND. TESTFL) ) RETURN
+
       DEP  = DEP2  (IGP)
       BIPH = BIPHAS(IGP)
 
       CG  = 1.
-
-      E   = 0.
-      ED  = 0.
-      SA  = 0.
-      SA3 = 0.
 
 !     --- compute maximum frequency for which interactions are calculated
 
@@ -4245,132 +4283,140 @@ SUBROUTINE SWLTA (AC2, DEP2, CGO, SPCSIG, IMATRA, IMATDA, REDC0, REDC1, WINDOW, 
 !     --- compute 3 wave-wave interactions
 
       IF ( .NOT.URSELL(IGP).LT.PTRIAD(5) ) THEN
+         BLOCK
+            REAL :: E(MSC), ED(MSC), &
+               SA(MDC,MSC+ISP1(2)), &
+               SA3(MDC,MSC+ISP1(3))
+            E   = 0.
+            ED  = 0.
+            SA  = 0.
+            SA3 = 0.
 
 !        --- determine sine of biphase
 
-         SINBPH = SIN(-BIPH)
+            SINBPH = SIN(-BIPH)
 
 !        --- determine directional range for CCA integration
 
-         IF ( PTRIAD(8).NE.-1. ) THEN
-            PWDTH = PTRIAD(8) * PI/180.
-            IDW = NINT(PWDTH/(2.*DDIR))
-         ELSE
+            IF ( PTRIAD(8).NE.-1. ) THEN
+               PWDTH = PTRIAD(8) * PI/180.
+               IDW = NINT(PWDTH/(2.*DDIR))
+            ELSE
 !           full directional integration
-            IDW = -1
-         ENDIF
+               IDW = -1
+            ENDIF
 
 !        --- calculate integral of E(f,t) over all directions, if desired
-         IF ( IDW.EQ.-1 ) THEN
-            ED(:) = SUM(AC2(:,:,IGP),DIM=1) * 2.*PI*SPCSIG(:) *DDIR
-         ENDIF
+            IF ( IDW.EQ.-1 ) THEN
+               ED(:) = SUM(AC2(:,:,IGP),DIM=1) * 2.*PI*SPCSIG(:) *DDIR
+            ENDIF
 
-         DO II = WINDOW%IDDLOW, WINDOW%IDDTOP
-            ID = MOD ( II - 1 + MDC , MDC ) + 1
+            DO II = WINDOW%IDDLOW, WINDOW%IDDTOP
+               ID = MOD ( II - 1 + MDC , MDC ) + 1
 
 !           --- initialize array with E(f) for the direction theta considered
 
-            E(:) = AC2(ID,:,IGP) * 2. * PI * SPCSIG(:)
+               E(:) = AC2(ID,:,IGP) * 2. * PI * SPCSIG(:)
 
 !           --- integrate E(f,t) over range dir-p <= theta <= dir+p
 
-            IF ( IDW.NE.-1 ) THEN
-               ID1 = II - IDW
-               ID2 = II + IDW
-               IF ( .NOT.FULCIR ) THEN
-                  ID1 = MAX(ID1,  1)
-                  ID2 = MIN(ID2,MDC)
+               IF ( IDW.NE.-1 ) THEN
+                  ID1 = II - IDW
+                  ID2 = II + IDW
+                  IF ( .NOT.FULCIR ) THEN
+                     ID1 = MAX(ID1,  1)
+                     ID2 = MIN(ID2,MDC)
+                  ENDIF
+                  ED(:) = 0.
+                  DO IDDUM = ID1, ID2
+                     IDD = MOD( IDDUM - 1 + MDC , MDC ) + 1
+                     ED(:) = ED(:) + AC2(IDD,:,IGP)
+                  ENDDO
+                  ED(:) = ED(:) * 2. * PI * SPCSIG(:)
+                  IF ( IDW.NE.0 ) ED = ED * DDIR
                ENDIF
-               ED(:) = 0.
-               DO IDDUM = ID1, ID2
-                  IDD = MOD( IDDUM - 1 + MDC , MDC ) + 1
-                  ED(:) = ED(:) + AC2(IDD,:,IGP)
-               ENDDO
-               ED(:) = ED(:) * 2. * PI * SPCSIG(:)
-               IF ( IDW.NE.0 ) ED = ED * DDIR
-            ENDIF
 
 !           --- compute LTA contribution
 
-            DO IS = 1, ISMAX
+               DO IS = 1, ISMAX
 
 !              --- bound super harmonic
-               E0  = E (IS)
-               ED0 = ED(IS)
+                  E0  = E (IS)
+                  ED0 = ED(IS)
 
 !              --- primary wave (self interaction)
-               IF ( IS.GT.-ISM1(2,1) ) THEN
-                  EM  = WISM (2,1) * E (IS+ISM1(2,1)) + &
-                     WISM1(2,1) * E (IS+ISM (2,1))
-                  EDM = WISM (2,1) * ED(IS+ISM1(2,1)) + &
-                     WISM1(2,1) * ED(IS+ISM (2,1))
-               ELSE
-                  EM  = 0.
-                  EDM = 0.
-               END IF
+                  IF ( IS.GT.-ISM1(2,1) ) THEN
+                     EM  = WISM (2,1) * E (IS+ISM1(2,1)) + &
+                        WISM1(2,1) * E (IS+ISM (2,1))
+                     EDM = WISM (2,1) * ED(IS+ISM1(2,1)) + &
+                        WISM1(2,1) * ED(IS+ISM (2,1))
+                  ELSE
+                     EM  = 0.
+                     EDM = 0.
+                  END IF
 
 !              --- compute contribution
 !                  (improved collinear approximation)
 
-               FT = QTL2(IS,1) * SINBPH
+                  FT = QTL2(IS,1) * SINBPH
 
-               SA(ID,IS) = MAX(0., FT * ( EDM * (EM - E0) - ED0 * EM ))
+                  SA(ID,IS) = MAX(0., FT * ( EDM * (EM - E0) - ED0 * EM ))
 
 !              --- primary wave (sum interaction)
-               IF ( IS.GT.-ISM1(3,1) ) THEN
-                  EPM  = WISM (3,1) * E (IS+ISM1(3,1)) + &
-                     WISM1(3,1) * E (IS+ISM (3,1))
-                  EDPM = WISM (3,1) * ED(IS+ISM1(3,1)) + &
-                     WISM1(3,1) * ED(IS+ISM (3,1))
-               ELSE
-                  EPM  = 0.
-                  EDPM = 0.
-               END IF
+                  IF ( IS.GT.-ISM1(3,1) ) THEN
+                     EPM  = WISM (3,1) * E (IS+ISM1(3,1)) + &
+                        WISM1(3,1) * E (IS+ISM (3,1))
+                     EDPM = WISM (3,1) * ED(IS+ISM1(3,1)) + &
+                        WISM1(3,1) * ED(IS+ISM (3,1))
+                  ELSE
+                     EPM  = 0.
+                     EDPM = 0.
+                  END IF
 
 !              --- secondary wave (sum interaction)
-               IF ( IS.GT.-ISM1(3,2) ) THEN
-                  EM  = WISM (3,2) * E (IS+ISM1(3,2)) + &
-                     WISM1(3,2) * E (IS+ISM (3,2))
-                  EDM = WISM (3,2) * ED(IS+ISM1(3,2)) + &
-                     WISM1(3,2) * ED(IS+ISM (3,2))
-               ELSE
-                  EM  = 0.
-                  EDM = 0.
-               END IF
+                  IF ( IS.GT.-ISM1(3,2) ) THEN
+                     EM  = WISM (3,2) * E (IS+ISM1(3,2)) + &
+                        WISM1(3,2) * E (IS+ISM (3,2))
+                     EDM = WISM (3,2) * ED(IS+ISM1(3,2)) + &
+                        WISM1(3,2) * ED(IS+ISM (3,2))
+                  ELSE
+                     EM  = 0.
+                     EDM = 0.
+                  END IF
 
 !              --- compute quadratic products of energy density
 !                  (improved collinear approximation)
 
-               EE1 = 0.5 * ( EM*EDPM + EDM*EPM )
-               EE2 = 0.5 * ( E0*EDPM + ED0*EPM )
-               EE3 = 0.5 * ( EM*ED0  + EDM*E0  )
+                  EE1 = 0.5 * ( EM*EDPM + EDM*EPM )
+                  EE2 = 0.5 * ( E0*EDPM + ED0*EPM )
+                  EE3 = 0.5 * ( EM*ED0  + EDM*E0  )
 
 !              --- compute contribution
 
-               FT = QTL2(IS,2) * SINBPH
-               IF (ITRIAD.EQ.11) FT = 0.
+                  FT = QTL2(IS,2) * SINBPH
+                  IF (ITRIAD.EQ.11) FT = 0.
 
-               SA3(ID,IS) = MAX(0., FT * ( EE1 - EE2 - EE3 ))
+                  SA3(ID,IS) = MAX(0., FT * ( EE1 - EE2 - EE3 ))
 
+               END DO
             END DO
-         END DO
 
 !         ---  put source term together
 
-         DO IS = 1, WINDOW%ISSTOP
-            SIGPI = SPCSIG(IS) * 2. * PI
-            IF (ITRIAD.NE.11) CG = CGO(IS,1)
-            DO IDDUM = WINDOW%IDCMIN(IS), WINDOW%IDCMAX(IS)
-               ID = IDDUM
-               IF (ID.LT.1) ID = ID + MDC
-               IF (ID.GT.MDC) ID = ID - MDC
+            DO IS = 1, WINDOW%ISSTOP
+               SIGPI = SPCSIG(IS) * 2. * PI
+               IF (ITRIAD.NE.11) CG = CGO(IS,1)
+               DO IDDUM = WINDOW%IDCMIN(IS), WINDOW%IDCMAX(IS)
+                  ID = IDDUM
+                  IF (ID.LT.1) ID = ID + MDC
+                  IF (ID.GT.MDC) ID = ID - MDC
 
 !              --- self interaction
-               STRI = SA(ID,IS) - 2.*(WISP (2) * SA(ID,IS+ISP1(2)) + &
-                  WISP1(2) * SA(ID,IS+ISP (2)))
+                  STRI = SA(ID,IS) - 2.*(WISP (2) * SA(ID,IS+ISP1(2)) + &
+                     WISP1(2) * SA(ID,IS+ISP (2)))
 
 !              --- interaction at third harmonic
-               IF (LTA_CONSERVE) THEN
+                  IF (LTA_CONSERVE) THEN
 !                 This fork (BF-63; TRIAD ... UPSTREAM for the form of
 !                 TU Delft 41.51 below): the energy that
 !                 arrives at 3p comes one third from p and two thirds from
@@ -4380,35 +4426,36 @@ SUBROUTINE SWLTA (AC2, DEP2, CGO, SPCSIG, IMATRA, IMATDA, REDC0, REDC1, WINDOW, 
 !                 SA3(3f/2) as secondary wave. Upstream takes 2*SA3(3f) from
 !                 f and nothing from 2f, so one third of the gain at 3p is
 !                 not taken from anywhere.
-                  STRI = STRI + SA3(ID,IS) &
-                     - (WISP (3) * SA3(ID,IS+ISP1(3)) + &
-                     WISP1(3) * SA3(ID,IS+ISP (3))) &
-                     - (WISH     * SA3(ID,IS+ISH1   ) + &
-                     WISH1    * SA3(ID,IS+ISH    ))
-               ELSE
-                  STRI = STRI + &
-                     SA3(ID,IS) - 2.*(WISP (3) * SA3(ID,IS+ISP1(3)) + &
-                     WISP1(3) * SA3(ID,IS+ISP (3)))
-               END IF
+                     STRI = STRI + SA3(ID,IS) &
+                        - (WISP (3) * SA3(ID,IS+ISP1(3)) + &
+                        WISP1(3) * SA3(ID,IS+ISP (3))) &
+                        - (WISH     * SA3(ID,IS+ISH1   ) + &
+                        WISH1    * SA3(ID,IS+ISH    ))
+                  ELSE
+                     STRI = STRI + &
+                        SA3(ID,IS) - 2.*(WISP (3) * SA3(ID,IS+ISP1(3)) + &
+                        WISP1(3) * SA3(ID,IS+ISP (3)))
+                  END IF
 
 !              --- make energy flux conservative
-               STRI = CG * STRI
+                  STRI = CG * STRI
 
 !              --- store results in rhs and main diagonal according
 !                  to Patankar-rules
 
-               IF(TESTFL) PLTRI(ID,IS,IPTST) = STRI / SIGPI
-               IF (STRI.GT.0.) THEN
-                  IMATRA(ID,IS) = IMATRA(ID,IS) + STRI / SIGPI
-                  REDC0(ID,IS,2)= REDC0(ID,IS,2)+ STRI / SIGPI
-               ELSE
-                  IMATDA(ID,IS) = IMATDA(ID,IS) - STRI / &
-                     MAX(1.E-18,AC2(ID,IS,IGP)*SIGPI)
-                  REDC1(ID,IS,2)= REDC1(ID,IS,2)+ STRI / &
-                     MAX(1.E-18,AC2(ID,IS,IGP)*SIGPI)
-               END IF
+                  IF(TESTFL) PLTRI(ID,IS,IPTST) = STRI / SIGPI
+                  IF (STRI.GT.0.) THEN
+                     IMATRA(ID,IS) = IMATRA(ID,IS) + STRI / SIGPI
+                     REDC0(ID,IS,2)= REDC0(ID,IS,2)+ STRI / SIGPI
+                  ELSE
+                     IMATDA(ID,IS) = IMATDA(ID,IS) - STRI / &
+                        MAX(1.E-18,AC2(ID,IS,IGP)*SIGPI)
+                     REDC1(ID,IS,2)= REDC1(ID,IS,2)+ STRI / &
+                        MAX(1.E-18,AC2(ID,IS,IGP)*SIGPI)
+                  END IF
+               END DO
             END DO
-         END DO
+         END BLOCK
 
       END IF
 

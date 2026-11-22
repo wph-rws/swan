@@ -7,6 +7,7 @@ module m_propcache
    real, public, allocatable, save :: prop_cgo(:,:)
    real, public, allocatable, save :: prop_dmw(:,:)
    real, public, allocatable, save :: prop_sinh2(:,:), prop_tanh2(:,:)
+   real, public, allocatable, save :: prop_sinh2kd(:,:)
 
    public :: prop_cache_reset, bottom_motion_factors
 
@@ -19,6 +20,7 @@ subroutine prop_cache_reset()
    if (allocated(prop_dmw))   deallocate(prop_dmw)
    if (allocated(prop_sinh2)) deallocate(prop_sinh2)
    if (allocated(prop_tanh2)) deallocate(prop_tanh2)
+   if (allocated(prop_sinh2kd)) deallocate(prop_sinh2kd)
 end subroutine prop_cache_reset
 
 pure subroutine bottom_motion_factors(n, kwave, depth, sinh2, tanh2)

@@ -245,6 +245,27 @@ are:
   up to 0.4 mm in Hsig on this deck and by up to 2.3 mm on Voordelta
   (`benchmarks/speed-vs-upstream.md`, "Windows against Linux"). The delta
   inventory lists the deck under `deliberate_differences`;
+- **fused Cartesian advection, cached hyperbolic sines and DIA factor
+  hoisting.** In `SORDUP`, Cartesian spatial advection is computed directly
+  from `CGO`, `ECOS` and `ESIN` instead of materialising `CAX` and `CAY` in
+  `SPROXY`; `SWAPRE` caches `sinh(2*k*d)` alongside `sinh(k*d)^2` in a
+  vectorised loop for `SPROSD` and `SBOT` (where glibc's vector `sinh`
+  rounds differently in the last bit from scalar `sinh`); `SWSNL2` hoists
+  `CONS*PQUAD(2)` and `1/SIGPI` out of its inner loop, in both branches of
+  the Patankar update (when only one branch did so, Hsig depended on
+  whether the output asked for the redistribution budget); and `ADDDIS` fuses
+  the three-term dissipation sum with SIMD reduction. The formulas are the
+  same and only the rounding differs. That is a matter of speed, not a bug
+  in the model: on the operational so-rp deck (38 iterations) the run takes
+  half the time on 4 and 6 threads. Measured on 22 November 2026 with
+  gfortran 16.2 at `-O3` against `f474720`: on so-rp (38 iterations, 135
+  wet points) Hsig differs by up to 0.23 mm (rms 0.022 mm, same mean
+  1.6610 m); on Voordelta by up to 1.9 mm (rms 0.16 mm); on `setup2d` by
+  0.001 at 47 of 1722 points; on `st6_testpoints` by up to 1.7 mm; on
+  `qcm_scatter` by up to 0.2 mm; on `src_nowcap` (an oscillating case
+  without whitecapping) by up to 19 mm; and on all other small example
+  decks by at most 0.3 mm. The delta inventory lists these decks under
+  `deliberate_differences`;
 - the extension of CMake, CI, tests, examples and verification tools, as far
   as no upstream bug was fixed in the process;
 - removed dead code and compiler warnings without a demonstrated bug in
