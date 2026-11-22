@@ -1435,6 +1435,12 @@ SUBROUTINE SWINIT (INERR, SNL4)
 
    PNUMS(PNUMS_COARSE) = 0.
 
+!     --- leaving out grid points whose wave height has settled (relative
+!         change per iteration, at most a hundredth of [drel]; see SWCOMP);
+!         NUMERIC ... FREEZE 0 switches it off
+
+   PNUMS(PNUMS_FREEZE) = 1.E-4
+
 !     *** (1) and (2): Komen et al. (1984) formulation ***
 
    PWCAP(1)  = 2.36E-5

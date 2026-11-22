@@ -977,6 +977,13 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
    REAL, DIMENSION(:,:,:), ALLOCATABLE :: FBD
 
    REAL, DIMENSION(:), ALLOCATABLE :: HSAC1,HSAC2,SACC1,SACC2
+!     NUMERIC FREEZE: FROZEN says which grid points are left out of the next
+!     iteration, QUIET whose wave height changed less than FREEZE_TOL in the
+!     last one; FREEZE_ON whether the option applies to this computation
+   LOGICAL, DIMENSION(:), ALLOCATABLE :: FROZEN, QUIET
+   LOGICAL :: FREEZE_ON
+   REAL :: FREEZE_TOL
+   INTEGER :: NFROZEN, IXN, IYN, IPN, NPTST_ANY
    REAL, DIMENSION(:), ALLOCATABLE :: HSAC0,HSDIFC
    REAL, DIMENSION(:), ALLOCATABLE :: SACC0,TMDIFC
 
@@ -1148,6 +1155,32 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
 !----------------------------------------------------------------------   40.22
 
    ALLOCATE(HSAC1(MCGRD))
+   ALLOCATE(FROZEN(MCGRD), QUIET(MCGRD))
+   FROZEN = .FALSE.
+!     NUMERIC FREEZE applies to a stationary run without test points, and
+!     not with the extrapolated stopping test (EXTRAP), which judges the
+!     change of Hs that a point left out would not show. It does not go
+!     with Anderson acceleration either, which changes the spectrum of
+!     every point after the iteration, also of a point that the next
+!     iteration would leave out; nor with a repeating grid, where the
+!     neighbours of a point at the edge lie at the other side of the grid.
+!     The balance residual keeps the defect of a point left out from its
+!     last computation. Elsewhere every point is computed in every
+!     iteration.
+!     NPTST counts the test points of this MPI process only. FREEZE
+!     decides on exchanges that every process must make alike, so it asks
+!     whether any process has one.
+   NPTST_ANY = NPTST
+   CALL SWREDUCE (NPTST_ANY, 1, SWMAX)
+   FREEZE_ON = PNUMS(PNUMS_FREEZE).GT.0. .AND. NSTATC.EQ.0 .AND. NPTST_ANY.EQ.0 .AND. &
+      .NOT.PNUMS(PNUMS_EXTRAP).GT.0. .AND. .NOT.PNUMS(PNUMS_AAM).GT.0. .AND. &
+      KREPTX.EQ.0
+!     A point counts as settled when its wave height changes a hundred
+!     times less than the stopping criterion of the deck allows, and never
+!     by more than [tol]: with the default [drel] of 0.01 that is the
+!     default [tol] of 1E-4, and a deck that asks for a stricter [drel]
+!     gets a stricter test.
+   FREEZE_TOL = MIN(PNUMS(PNUMS_FREEZE), 0.01*PNUMS(PNUMS_DREL))
    ALLOCATE(HSAC2(MCGRD))
    ALLOCATE(SACC1(MCGRD))
    ALLOCATE(SACC2(MCGRD))
@@ -1733,6 +1766,8 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
 !       reads it (BUDGET_AT); so it is cleared only there. Without budget
 !       output it is never written and stays at the zero of COMPDA.
       DO IP = I1GRD,I2GRD
+!        a frozen point keeps the values of its last computation
+         IF (FROZEN(IP)) CYCLE
          IF ((LADDS .AND. budget_everywhere) .OR. BUDGET_AT(IP)) THEN
             COMPDA(IP,JDISS) = 0.
             COMPDA(IP,JLEAK) = 0.
@@ -1773,6 +1808,7 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
          .OR. ISURF.EQ.7 &
          ) THEN
          DO IP = I1GRD,I2GRD
+            IF (FROZEN(IP)) CYCLE
             COMPDA(IP,JURSEL) = 0.
             COMPDA(IP,JBIPH ) = 0.
          ENDDO
@@ -1954,7 +1990,7 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
          !$ IF (.NOT.USE_TILED_SWEEP) THEN
             !$ DO IY = I1MYC,I2MYC
                !$ DO IX = 1, MXC
-                  !$ IF (KGRPNT(IX,IY).GT.1 .AND. COMPDA(KGRPNT(IX,IY),JDP2).GT.DEPMIN) THEN
+                  !$ IF (KGRPNT(IX,IY).GT.1 .AND. COMPDA(KGRPNT(IX,IY),JDP2).GT.DEPMIN .AND. .NOT.FROZEN(KGRPNT(IX,IY))) THEN
                      !$ LLOCK(IX,IY) = .TRUE.
                   !$ ELSE
                      !$ LLOCK(IX,IY) = .FALSE.
@@ -2145,6 +2181,7 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
                      !$ IGP_SWEEP = KGRPNT(IX, IY)
                      !$ IF (IGP_SWEEP .LE. 1) CYCLE
                      !$ IF (COMPDA(IGP_SWEEP, JDP2) .LE. DEPMIN) CYCLE
+                     !$ IF (FROZEN(IGP_SWEEP)) CYCLE
                      !$ IF (timing_enabled) CALL SWTSTA(104)
                      !$ CALL SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, default_time_context%DT, XIS, &
                         !$ SWTSDA, INOCNT, AC2, COMPDA, SPCDIR, SPCSIG, XYTST, ITER, CGO, CAX, CAY, &
@@ -2218,6 +2255,7 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
                         IGP_SWEEP = KGRPNT(IX,IY)
                         IF (IGP_SWEEP.LE.1) CYCLE
                         IF (COMPDA(IGP_SWEEP,JDP2).LE.DEPMIN) CYCLE
+                        IF (FROZEN(IGP_SWEEP)) CYCLE
                      END IF
 !
 !----------------------------------------------------------------------   40.22
@@ -2481,6 +2519,47 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
             WRITE(SCREEN,"(' accuracy OK in ',F6.2, ' % of wet grid points (',F6.2,' % required)',/ )") ACCUR,PNUMS(PNUMS_NPNTS)
       END IF
 
+!       *** NUMERIC FREEZE: from the fourth iteration on, a grid point ***
+!       *** whose wave height changed less than [tol] (relative) in    ***
+!       *** this iteration, and so did that of its eight neighbours,   ***
+!       *** is left out of the next one. Every fifth iteration         ***
+!       *** computes every point. A point left out keeps its budget    ***
+!       *** of its last computation, like its other quantities, so     ***
+!       *** that which points are left out does not depend on output.  ***
+
+      IF (FREEZE_ON) THEN
+         FROZEN = .FALSE.
+         IF (ITER.GE.3 .AND. MOD(ITER+1,5).NE.0) THEN
+!           with MPI the wave heights of the halo come from the neighbouring
+!           subdomain, so that every point decides as in a serial run
+            IF (mpi_backend_enabled) THEN
+               CALL exchange_swan_field(HSAC1, KGRPNT)
+               CALL exchange_swan_field(HSAC2, KGRPNT)
+            END IF
+            DO IP = 1, MCGRD
+               QUIET(IP) = HSAC2(IP).GT.0. .AND. &
+                  ABS(HSAC2(IP)-HSAC1(IP)).LE.FREEZE_TOL*HSAC2(IP)
+            END DO
+            QUIET(1) = .TRUE.
+            DO IY = 1, MYC
+               DO IX = 1, MXC
+                  IP = KGRPNT(IX,IY)
+                  IF (IP.LE.1) CYCLE
+                  IF (.NOT.QUIET(IP)) CYCLE
+                  FROZEN(IP) = .TRUE.
+                  DO IYN = MAX(1,IY-1), MIN(MYC,IY+1)
+                     DO IXN = MAX(1,IX-1), MIN(MXC,IX+1)
+                        IPN = KGRPNT(IXN,IYN)
+                        IF (.NOT.QUIET(IPN)) FROZEN(IP) = .FALSE.
+                     END DO
+                  END DO
+               END DO
+            END DO
+         END IF
+         NFROZEN = COUNT(FROZEN)
+         WRITE(PRINTF,"(' NUMERIC FREEZE: ',I0,' grid points left out of the next iteration')") NFROZEN
+      END IF
+
 !       *** defect of the action balance over the wet points this ***
 !       *** process owns; the halo belongs to a neighbour           ***
 
@@ -2500,7 +2579,8 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
                IF (IP.GT.1) RESIDUAL_COUNTED(IP) = COMPDA(IP,JDP2).GT.DEPMIN
             END DO
          END DO
-         CALL summarize_balance_residual(BALANCE_RESIDUAL, RESIDUAL_COUNTED, RESIDUAL_SUPPORTED, RESIDUAL_SUMMARY)
+         CALL summarize_balance_residual(BALANCE_RESIDUAL, RESIDUAL_COUNTED, RESIDUAL_SUPPORTED, RESIDUAL_SUMMARY, &
+            KEEP=FROZEN)
          IF (mpi_backend_enabled) THEN
             IF (STPNOW()) SWCOMP_STOP_REQUESTED = .TRUE.
          END IF
@@ -2689,6 +2769,7 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
    DEALLOCATE(SACC1)
    DEALLOCATE(SACC2)
    DEALLOCATE(HSAC0)
+   DEALLOCATE(FROZEN, QUIET)
    DEALLOCATE(HSDIFC)
    DEALLOCATE(SACC0)
    DEALLOCATE(TMDIFC)

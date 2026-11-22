@@ -399,17 +399,20 @@ pure subroutine blocked_row(idmin, idmax, lower, diagonal, upper, ac2, rhs, &
 end subroutine blocked_row
 
 !     Reduces one iteration's accumulators over the points in COUNTED and
-!     clears them for the next iteration. COUNTED marks the wet points this
+!     clears them for the next iteration, except those in KEEP. COUNTED marks the wet points this
 !     process owns, so MPI halo points are not counted twice. The local pass
 !     runs in index order on one thread, so the numbers do not depend on the
 !     thread count; across MPI processes the partial sums are combined in
 !     single precision and may differ from a serial run in the last digits.
 !     Call it on one thread only (it performs MPI collectives).
-subroutine summarize_balance_residual(this, counted, supported, summary)
+subroutine summarize_balance_residual(this, counted, supported, summary, keep)
    type(balance_residual_t), intent(inout) :: this
    logical, intent(in) :: counted(:)
    logical, intent(in) :: supported
    type(balance_residual_summary_t), intent(out) :: summary
+!  keep: points whose defect stays for the next iteration, because they are
+!  left out of it (NUMERIC FREEZE in SWCOMP)
+   logical, intent(in), optional :: keep(:)
 
    integer :: ip, npts(1)
    real(kind=8) :: energy, spectral, sum_energy, sum_spectral, largest
@@ -429,7 +432,16 @@ subroutine summarize_balance_residual(this, counted, supported, summary)
       sum_spectral = sum_spectral + spectral**2
       largest = max(largest, energy)
    end do
-   call clear(this)
+   if (present(keep)) then
+      where (.not.keep)
+         this%defect = 0.d0
+         this%scale = 0.d0
+         this%energy_defect = 0.d0
+         this%energy_scale = 0.d0
+      end where
+   else
+      call clear(this)
+   end if
 
    ! summed in double precision over the MPI processes as well, so a
    ! parallel run gives the serial numbers up to the order of summation

@@ -13,7 +13,8 @@
     "abrupt underflow": "The fork lets a result below the smallest normal single-precision number (1.2E-38) become zero instead of a subnormal number (IEEE_SET_UNDERFLOW_MODE in SWMAIN), which a build with the Intel compiler does by default; upstream built with gfortran computes with subnormal numbers, many times slower. This is a choice for speed, not the repair of a bug. It shows in the test-point source-term spectra (*_sources.spc) only: values of 1E-35 and smaller become zero, and the largest value that changes at all is 1.1E-13, by 0.1%, in a file with a maximum of 5E4 (quad_dia1). The tables and spectra of these decks are not changed by it. Measured on 13 November 2026 against the commit before, both with gfortran 16.2 at -O3: of 164 output files of 44 small decks only the *_sources.spc of quad_dia1, quad_dia2, quad_dia3, quad_mdia, quad_off and st6_testpoints differ. The same file of quad_full and of the three exact-quadruplet decks (quad_xnl, quad_xnl52, quad_xnl53) changed with it as well: in quad_full 83 values, the largest 2.5E-32. A large deck whose iteration has not settled can shift in its last digits: the table of the operational so-rp deck moved by up to 0.09 mm in Hs. See 'Not counted as bug fixes' in doc/bug-fixes-vs-tu-delft-41.51.md.",
     "rotation in the non-collinear DCTA": "With TRIAD DCTA NONC on a full circle of directions, the fork uses that two directions act on each other in the same way as two that are both turned by a number of bins. SWDNCTA works out the third direction and the factor of Sand (1982) once for every angle between two directions; upstream works them out for every pair of directions, from the sines and cosines of both. The formulas are the same and the rounding is not. This is a choice for speed, not the repair of a bug: a deck that spends its time in this term runs 2.4 to 2.7 times as fast (benchmarks/speed-vs-upstream.md). On a sector the fork keeps the loop of upstream, and the output is equal byte for byte (triad_dcta_nonc_sector). Measured on 18 November 2026 against the commit before (4ffe8af), both with gfortran 16.2 at -O3: in triad_dcta_nonc one printed value of the test-point source terms differs, by one in its fourth digit (0.2434E-05 against 0.2433E-05), and the table and the spectra are equal. On a two-dimensional deck of 37 x 9 points with 36 directions (doc/measurements/dcta_decks.py, with a binary hotfile) about two thirds of the action densities differ in their last bits, after 6 iterations and after 40 alike: the largest difference is 9.3E-13 on values up to 5.5E-6, the median relative difference 1E-6, and single values six orders below the largest differ by up to 10%. The block file of Hs, the table and the spectra of that deck are equal; with a current added, one printed directional spread in the spectra file differs by 0.1 degree, at a density of 6E-8. See 'Not counted as bug fixes' in doc/bug-fixes-vs-tu-delft-41.51.md.",
     "sums in ST6": "In the source terms of ST6 the fork makes three sums with less work than upstream. CALC_SDS integrates the cumulative part of the whitecapping from the first frequency up to each frequency; upstream starts again at the first frequency for every frequency and works out the power of the spectrum again each time, the fork works that power out once and keeps a running sum. CALC_TAU_TOTAL is called at every step of the search for the wind stress and summed the stress over all directions and frequencies each time; the reduction factor it applies depends on the frequency only, so CALC_LFACTOR now sums over the directions once and CALC_TAU_TOTAL sums over the frequencies. SSWELL_ZIEGER works out the directional narrowness for one frequency at a time, without first storing the normalised spectrum of all frequencies. The formulas are the same and the rounding is not: the terms are added in another order, and in CALC_SDS gfortran computes the powers of a loop of another length, so that other elements go through the vector version of powf, which rounds differently from the scalar one. This is a choice for speed, not the repair of a bug: the example deck st6_testpoints takes a quarter less time (benchmarks/speed-vs-upstream.md). Measured on 21 November 2026 against commit 51fa9a9, both with gfortran 16.2 at -O3, on st6_testpoints: after 1, 2, 5 and 10 iterations the table and the test-point spectra are still the same in every printed digit; after 20 iterations 4 of the 24 numbers of the table differ in their last digit; at the end of the deck, after 50 iterations of an iteration that does not settle (76.5% of the points meet the stopping criterion), Hsig differs by up to 2.0 mm and Tm01 by up to 0.0006 s. Before this change the table of this deck was that of upstream byte for byte. No other example deck uses ST6. See 'Not counted as bug fixes' in doc/bug-fixes-vs-tu-delft-41.51.md.",
-    "fused advection, dispersion cache and DIA factors": "In the hot point-visit kernels the fork computes the same formulas in another order to avoid materialising intermediate arrays and repeated transcendental calls: (1) SORDUP computes Cartesian spatial advection directly from CGO, ECOS and ESIN instead of reading CAX and CAY filled by SPROXY; (2) SWAPRE precomputes sinh(2*k*d) alongside sinh(k*d)^2 in a vectorised loop for SPROSD and SBOT, where glibc's vector sinh rounds differently in the last bit from scalar sinh; (3) SWSNL2 hoists CONS*PQUAD(2) and 1/SIGPI out of its inner loop, in both branches of the Patankar update (when only one branch did so, Hsig depended on whether the output asked for the redistribution budget); and (4) ADDDIS fuses the three-term dissipation sum with SIMD reduction. This is a choice for speed, not the repair of a bug: the operational so-rp deck (38 iterations) runs twice as fast on 4 and 6 threads. Measured on 22 November 2026 with gfortran 16.2 at -O3 against upstream 43e9bbb and the fork at f474720: on so-rp (38 iterations, 135 wet points) Hsig differs from f474720 by up to 0.23 mm (rms 0.022 mm, same mean 1.6610 m and same 38 iterations); on voordelta by up to 1.9 mm (rms 0.16 mm); on setup2d by 0.001 (one in the last printed digit) at 47 of 1722 points; on st6_testpoints by up to 1.7 mm; on qcm_scatter by up to 0.2 mm; on src_nowcap (an oscillating case without whitecapping) by up to 19 mm; and on all other small example decks by at most 0.3 mm in Hsig or last digits of spectra. See 'Not counted as bug fixes' in doc/bug-fixes-vs-tu-delft-41.51.md."
+    "fused advection, dispersion cache and DIA factors": "In the hot point-visit kernels the fork computes the same formulas in another order to avoid materialising intermediate arrays and repeated transcendental calls: (1) SORDUP computes Cartesian spatial advection directly from CGO, ECOS and ESIN instead of reading CAX and CAY filled by SPROXY; (2) SWAPRE precomputes sinh(2*k*d) alongside sinh(k*d)^2 in a vectorised loop for SPROSD and SBOT, where glibc's vector sinh rounds differently in the last bit from scalar sinh; (3) SWSNL2 hoists CONS*PQUAD(2) and 1/SIGPI out of its inner loop, in both branches of the Patankar update (when only one branch did so, Hsig depended on whether the output asked for the redistribution budget); and (4) ADDDIS fuses the three-term dissipation sum with SIMD reduction. This is a choice for speed, not the repair of a bug: the operational so-rp deck (38 iterations) runs twice as fast on 4 and 6 threads. Measured on 22 November 2026 with gfortran 16.2 at -O3 against upstream 43e9bbb and the fork at f474720: on so-rp (38 iterations, 135 wet points) Hsig differs from f474720 by up to 0.23 mm (rms 0.022 mm, same mean 1.6610 m and same 38 iterations); on voordelta by up to 1.9 mm (rms 0.16 mm); on setup2d by 0.001 (one in the last printed digit) at 47 of 1722 points; on st6_testpoints by up to 1.7 mm; on qcm_scatter by up to 0.2 mm; on src_nowcap (an oscillating case without whitecapping) by up to 19 mm; and on all other small example decks by at most 0.3 mm in Hsig or last digits of spectra. See 'Not counted as bug fixes' in doc/bug-fixes-vs-tu-delft-41.51.md.",
+    "settled points left out (FREEZE)": "A stationary computation leaves a grid point out of the next iteration when its significant wave height, and that of its eight neighbours, changed by less than 1E-4 (relative) in the last one; every fifth iteration computes all points (NUMERIC ... FREEZE, on by default; FREEZE 0 switches it off). This is a choice for speed, not the repair of a bug: on the operational so-rp deck, under Windows on the performance cores, the run takes 2.3% less time on one worker and 2.6% on two (beyond the spread of the runs) and as much as without it on four and six, with the same 38 iterations; Hs moves by 0.21 mm rms (at most 4 mm) against a run without it, while that run lies 31 mm rms from a run of 80 iterations. Among the example decks it changes setup1d (Hs by at most 0.08 mm, set-up by 2 micrometre) and the last digits of current_box, setup2d, spherical and voordelta, which already differed for other reasons. Measured on 22 November 2026, gfortran 16.2 at -O3, against upstream 43e9bbb."
   },
   "last_measurement": {
     "date": "2026-11-22",
@@ -25,12 +26,12 @@
       "deck": "current/current_box.swn",
       "status": "differs",
       "bugfix": "BF-71",
-      "note": "The only example deck with a current. With a current the directions of a sweep differ per frequency; where SWPSEL widens the sweep to the full circle, the DIA of upstream reads columns of its workspace that were never filled and leaves out part of the quadruplet source term (BF-71). The fork before that repair gave the files of upstream byte for byte; with it Hs differs by up to 8 mm and Tm01 by up to 0.06 s after 20 iterations.",
+      "note": "The only example deck with a current. With a current the directions of a sweep differ per frequency; where SWPSEL widens the sweep to the full circle, the DIA of upstream reads columns of its workspace that were never filled and leaves out part of the quadruplet source term (BF-71). The fork before that repair gave the files of upstream byte for byte; with it Hs differs by up to 8 mm and Tm01 by up to 0.06 s after 20 iterations. The settled points left out by NUMERIC FREEZE change the last digits as well.",
       "measured": "differs in: current_box_hs.blk, current_box_mid.sp2, current_box_tm01.blk",
       "fork_output": {
-        "current_box_hs.blk": "717101f5af9575c67b178520711755e60c541a8d1bea33db2499027479db222f",
-        "current_box_mid.sp2": "e43f71c7d856f8bb60c5feaaba748f0bae800b8c914066610413c3dc156739ab",
-        "current_box_tm01.blk": "eb44041c80d3a1c08c15b41b4300a20277708670df8a88492eec46226af84208"
+        "current_box_hs.blk": "86f5d4ec005a311a19b04d439919a808a2e88ba3bb36f4b33c1d09639dbf65c7",
+        "current_box_mid.sp2": "01d62f8eb23eb938d522d4871be8148b53557a5a5605b2cb8a8d887df8ab93bb",
+        "current_box_tm01.blk": "e047ee99f8d3ff0771663d81edc1371f4a9c19eed6b861763e3f71d7ccf7ec62"
       }
     },
     {
@@ -510,7 +511,7 @@
       "measured": "differs in: qcm_scatter.mat",
       "note": "The deck that lets this gate see the FFT path: on the flat bottom of qcm.swn the QC scattering is zero. The fork transforms with FFTW, upstream with FFTPACK; their rounding differs only in the last bits of double precision, which the single-precision fields almost never show. Measured on 11 November 2026 (commit 20bfacb, a test build that multiplies every transform output by 1 + eps, doc/measurements/fftpert.patch): eps = 1e-9 changes 357 of the 3234 output values, eps = 1e-12 none (an earlier trial, which changed part of the transform output by 1e-9, changed 350). A larger deck (40 x 20 meshes, 36 directions, 30 frequencies) did show it once: Tm01 one unit in the last place at 1 of 861 points. Should this deck ever differ by such a single last-place value, the cause is that rounding, not a defect.",
       "fork_output": {
-        "qcm_scatter.mat": "9a5d39bc9a3845b52f03670ac63d7d203c966c06c8c3ab7cb330c46910397ba5"
+        "qcm_scatter.mat": "50034208e39beb43147257f486750389a5a0fe76014d3553e43fcd8561b02bbd"
       },
       "deliberate": "fused advection, dispersion cache and DIA factors"
     },
@@ -521,19 +522,24 @@
     },
     {
       "deck": "setup/setup1d.swn",
-      "status": "identical",
-      "measured": "1 output file(s) equal"
+      "status": "differs",
+      "measured": "differs in: setup1d.tbl",
+      "fork_output": {
+        "setup1d.tbl": "b99bd5c14a730435aa0758255598eeb89a64e903e0b4349c21819f31a6ea1f82"
+      },
+      "deliberate": "settled points left out (FREEZE)",
+      "note": "Differs from upstream only through the settled points that the iteration leaves out (see deliberate_differences); Hs by at most 0.08 mm."
     },
     {
       "deck": "setup/setup2d.swn",
       "status": "differs",
-      "measured": "differs in: setup2d.blk",
+      "measured": "differs in: setup2d.blk, setup2d.tbl",
       "fork_output": {
-        "setup2d.blk": "0bfbb8aa1e76867675e1ad5b1abb170e103479cdf29c2f555f0b9310adc6bc88",
-        "setup2d.tbl": "aa6dd839cb64bf7a42dc6f4b4ecfedd11819e8238e9f8d44a9a920f4ed8ccd40"
+        "setup2d.blk": "593300bb2b2549d8772e46d96e07ac2a37dab18431566e7fdefda11fe5c40fe8",
+        "setup2d.tbl": "b8e7590843a8ef238df0602b9d77bb59235dafbdb37e9255cefe52d73cd00eee"
       },
       "deliberate": "fused advection, dispersion cache and DIA factors",
-      "note": "Differs from upstream only in last-digit rounding from the fused advection, cached hyperbolic sine, and DIA factor hoisting (see deliberate_differences)."
+      "note": "Differs from upstream only in last-digit rounding from the fused advection, cached hyperbolic sine, and DIA factor hoisting (see deliberate_differences). The settled points left out by NUMERIC FREEZE change the last digits as well."
     },
     {
       "deck": "source_terms_st6/st6_testpoints.swn",
@@ -549,13 +555,13 @@
     {
       "deck": "spherical/spherical.swn",
       "status": "differs",
-      "measured": "differs in: spherical.blk",
+      "measured": "differs in: spherical.blk, spherical_mid.sp2",
       "fork_output": {
-        "spherical.blk": "c4e72e4783e61dcbfc74a1856ef6f148fcb79af8d43bfe4fb9504f1672b96e5e",
-        "spherical_mid.sp2": "2f71f1cbb394798f01ed301cdf908625efb3831030f7a3cfbf18fab0099adaeb"
+        "spherical.blk": "a20aee093e82e58ef3149a2c3cc21ac5f228be5cc1b88f98ed6db3fa23dce450",
+        "spherical_mid.sp2": "c8090593ba736854556df79d612f2191991b5e3975220e38242d9ed904a34318"
       },
       "deliberate": "fused advection, dispersion cache and DIA factors",
-      "note": "Differs from upstream only in last-digit rounding from the fused advection, cached hyperbolic sine, and DIA factor hoisting (see deliberate_differences)."
+      "note": "Differs from upstream only in last-digit rounding from the fused advection, cached hyperbolic sine, and DIA factor hoisting (see deliberate_differences). The settled points left out by NUMERIC FREEZE change the last digits as well."
     },
     {
       "deck": "voordelta/voordelta.swn",
@@ -563,11 +569,11 @@
       "measured": "differs in: voordelta_hs.blk, voordelta_sites.tbl",
       "fork_output": {
         "voordelta_depth.blk": "d89c8fdae15c99cb737ef56d8dcfdd8e769d32103709fd13f735b88261690f8e",
-        "voordelta_hs.blk": "6f40f2f24ccf1cbd83f67f900434326cfb6054e9cb8c63475011454340b96458",
-        "voordelta_sites.tbl": "ae519599b2c6cd992345ccb106d6f39856889d3245f3d4519638ddef4d4ea837"
+        "voordelta_hs.blk": "0cb70ba040f983489bd20715568a62c7b60786baf4ebf6f9802318d6987136a9",
+        "voordelta_sites.tbl": "1cb7753ea88e744d24dd697ff8648f86377cdd3febde7b608fb27523d88e98e4"
       },
       "deliberate": "fused advection, dispersion cache and DIA factors",
-      "note": "Differs from upstream only in last-digit rounding from the fused advection, cached hyperbolic sine, and DIA factor hoisting (see deliberate_differences)."
+      "note": "Differs from upstream only in last-digit rounding from the fused advection, cached hyperbolic sine, and DIA factor hoisting (see deliberate_differences). The settled points left out by NUMERIC FREEZE change the last digits as well."
     },
     {
       "deck": "voordelta_unstructured/voordelta_unstructured.swn",

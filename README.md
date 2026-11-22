@@ -435,6 +435,28 @@ a fast one, can still stop it too early. It makes a false stop much less
 likely, it does not prove convergence, `MXITST` still ends the run, and the option exists for regular
 and curvilinear grids only. Background: `src/swan_stop_extrapolation.f90`.
 
+A stationary computation leaves out the grid points that have settled
+(`FREEZE [tol]`, on by default with a relative tolerance of 1E-4). After
+each iteration from the third on, a grid point whose significant wave
+height changed by less than [tol], and so did that of its eight neighbours,
+is left out of the next iteration; it keeps its spectrum and the quantities
+of its last computation (also its source-term budget and its balance
+residual). Every fifth iteration computes all points. [tol] is never taken
+larger than a hundredth of the `[drel]` of the stopping criterion, so a deck
+that asks for a stricter criterion than the default 0.01 gets a stricter
+test. With the extrapolated stopping test (`EXTRAP`) it is off, because that
+test judges the change of Hs that a point left out would not show; with
+Anderson acceleration (`ANDERSON`), which changes the spectrum of every
+point after an iteration; and on a repeating grid, where the neighbours of
+a point at the edge lie at the other side. On the operational so-rp deck,
+under Windows on the performance cores, the run took 2.3% less time on one
+worker and 2.6% less on two, beyond the spread of the runs, and as much as
+without it on four and six; Voordelta was as fast with and without it
+(22 November 2026). Hs moves by 0.2 mm rms (at most 4 mm) against a run
+without it, while that run itself lies 31 mm rms from a run of 80
+iterations; with the same 38 iterations. `NUMERIC ... FREEZE 0` switches it
+off.
+
 A third fork option gives the iteration a better start. With
 `COARSE [factor]` a stationary computation on a regular or curvilinear grid
 first solves the same problem on every [factor]-th grid line. That solution,

@@ -685,6 +685,13 @@ if( BUILD_TESTING )
   )
 
   add_test(
+    NAME freeze
+    COMMAND ${CMAKE_COMMAND} -E env ${SWAN_PYTEST_ENVIRONMENT}
+            ${Python3_EXECUTABLE} -m pytest
+            ${CMAKE_SOURCE_DIR}/tests/test_freeze.py -q
+  )
+
+  add_test(
     NAME budget_points
     COMMAND ${CMAKE_COMMAND} -E env ${SWAN_PYTEST_ENVIRONMENT}
             ${Python3_EXECUTABLE} -m pytest
@@ -944,6 +951,20 @@ if( BUILD_TESTING )
               --work-directory ${CMAKE_CURRENT_BINARY_DIR}/test-runs/mpi-edges
     )
     set_tests_properties( mpi_edges PROPERTIES RUN_SERIAL TRUE TIMEOUT 300 )
+
+    # A test point inside one subdomain: every process must make the same
+    # exchanges (FREEZE).
+    add_test(
+      NAME mpi_test_point
+      COMMAND ${Python3_EXECUTABLE}
+              ${CMAKE_SOURCE_DIR}/tests/test_mpi_test_point.py
+              --swan-executable $<TARGET_FILE:${EXE}>
+              --mpi-exec ${MPIEXEC_EXECUTABLE}
+              --mpi-numproc-flag=${MPIEXEC_NUMPROC_FLAG}
+              ${MPI_EDGES_JACOBI}
+              --work-directory ${CMAKE_CURRENT_BINARY_DIR}/test-runs/mpi-test-point
+    )
+    set_tests_properties( mpi_test_point PROPERTIES RUN_SERIAL TRUE TIMEOUT 300 )
 
     # The Jacobi exchange gives values that depend on how the grid is split,
     # so this comparison of one and several processes holds only for the

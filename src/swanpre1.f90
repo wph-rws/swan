@@ -2201,6 +2201,16 @@ SUBROUTINE SWREAD (COMPUT, TRIADS, SNL4, SPECTRAL_POWERS)
                   '[factor] of NUMERIC COARSE must be a whole number of at least 2')
             ENDIF
 
+!       *** a stationary computation leaves out the grid points whose ***
+!       *** wave height has settled (see SWCOMP)                      ***
+
+            CALL INKEYW ('STA','  ')
+            IF (KEYWIS ('FREEZE')) THEN
+               CALL INREAL ('TOL', PNUMS(PNUMS_FREEZE), 'STA', 1.E-4)
+               IF (PNUMS(PNUMS_FREEZE).LT.0.) CALL MSGERR (4, &
+                  '[tol] of NUMERIC FREEZE must not be negative (0 switches it off)')
+            ENDIF
+
 !       *** numerical scheme in directional space (standard  ***
 !       *** option implicit scheme)                          ***
 

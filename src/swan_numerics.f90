@@ -17,7 +17,7 @@ module swan_numerics
 !     Dimensions of the two arrays below. They were parameters in SWCOMM3 and
 !     are used nowhere else, so they travel with the arrays they size rather
 !     than being written out as literals here.
-   integer, parameter :: MNUMS = 43, MSPPAR = 5
+   integer, parameter :: MNUMS = 44, MSPPAR = 5
 
 !     PNUMS : the numerical parameters, set by the NUMERIC command
    real :: PNUMS(MNUMS)
@@ -65,7 +65,8 @@ module swan_numerics
        PNUMS_EXTRAP   = 39, & ! block length of the extrapolated stopping test; 0 = off
        PNUMS_AAM      = 40, & ! Anderson acceleration history depth m; 0 = off
        PNUMS_AABETA   = 41, & ! Anderson acceleration mixing factor beta (default 1.0)
-       PNUMS_COARSE   = 42 ! first guess from every [factor]-th grid line; 0 = off
+       PNUMS_COARSE   = 42, & ! first guess from every [factor]-th grid line; 0 = off
+       PNUMS_FREEZE   = 43 ! points whose Hs changed less than this are not computed; 0 = off
 
    public :: PNUMS, NSTATC, NSTATM
    public :: ITERMX, MXITST, MXITNS
@@ -85,7 +86,7 @@ module swan_numerics
    public :: PNUMS_GRADK
    public :: PNUMS_LCSON, PNUMS_LCSAL, PNUMS_LCTCON, PNUMS_LCTAL
    public :: PNUMS_BKDACC, PNUMS_RESTOL, PNUMS_EXTRAP, PNUMS_AAM, PNUMS_AABETA
-   public :: PNUMS_COARSE
+   public :: PNUMS_COARSE, PNUMS_FREEZE
 
 !     NSTATC : whether the computation itself is nonstationary
 !     NSTATM : whether the run has a time frame at all
