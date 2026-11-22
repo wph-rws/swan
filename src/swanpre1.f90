@@ -5110,6 +5110,7 @@ SUBROUTINE CGINIT
    USE M_PARALL
    USE swan_global_grid
    USE SwanGriddata
+   USE swan_huge_pages, ONLY: advise_huge_pages
 
 !   --|-----------------------------------------------------------|--
 !     | Delft University of Technology                            |
@@ -5340,7 +5341,11 @@ SUBROUTINE CGINIT
    END IF
 
    ISTAT = 0
-   IF(.NOT.ALLOCATED(AC2)) ALLOCATE(AC2(MDC,MSC,MCGRD),STAT=ISTAT)
+   IF(.NOT.ALLOCATED(AC2)) THEN
+      ALLOCATE(AC2(MDC,MSC,MCGRD),STAT=ISTAT)
+!     before the first value is written (see swan_huge_pages)
+      IF (ISTAT.EQ.0) CALL advise_huge_pages(AC2, SIZE(AC2))
+   END IF
    IF ( ISTAT.NE.0 ) THEN
       CHARS(1) = NUMSTR(ISTAT,RNAN,'(I6)')
       CALL TXPBLA(CHARS(1),IF1,IL1)

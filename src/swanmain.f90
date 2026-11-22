@@ -68,6 +68,7 @@ SUBROUTINE SWMAIN
    USE swan_time, ONLY: DTTIME, DTINTI, DTRETI, DTTIWR
    USE swan_computation, ONLY: SWCOMP, SWDEPCHK
    USE swan_coarse_init, ONLY: compute_coarse_solution
+   USE swan_huge_pages, ONLY: advise_huge_pages
    USE swan_parallel, ONLY: SWINITMPI, SWEXITMPI, SWSYNC, SWCOLLECT, SWCOLOUT
    USE swan_services, ONLY: HSOBND
    USE swan_input_processing, ONLY: RESET_BOUNDARY_COMMAND_STATE
@@ -500,9 +501,11 @@ SUBROUTINE SWMAIN
       IF ( NSTATM.EQ.1 .AND. MXITNS.GT.1 .OR. PROPSC.EQ.3 ) THEN
          IF (.NOT.ALLOCATED(AC1)) THEN
             ALLOCATE(AC1(MDC,MSC,MCGRD),STAT=ISTAT)
+            IF (ISTAT.EQ.0) CALL advise_huge_pages(AC1, SIZE(AC1))
          ELSE IF (SIZE(AC1).EQ.0) THEN
             DEALLOCATE(AC1)
             ALLOCATE(AC1(MDC,MSC,MCGRD),STAT=ISTAT)
+            IF (ISTAT.EQ.0) CALL advise_huge_pages(AC1, SIZE(AC1))
          END IF
          IF ( ISTAT.NE.0 ) THEN
             CHARS(1) = NUMSTR(ISTAT,RNAN,'(I6)')

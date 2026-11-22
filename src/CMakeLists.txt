@@ -152,6 +152,12 @@ else()
     ${SRC}/parallel/swan_metis_backend_disabled.f90
   )
 endif()
+# Large pages for the spectra: madvise under Linux, nothing elsewhere
+if( CMAKE_SYSTEM_NAME STREQUAL "Linux" )
+  set( SWAN_HUGE_PAGES_SOURCE ${SRC}/swan_huge_pages_linux.f90 )
+else()
+  set( SWAN_HUGE_PAGES_SOURCE ${SRC}/swan_huge_pages_none.f90 )
+endif()
 if( MPI )
   set( SWAN_MPI_BACKEND_SOURCE
     ${SRC}/parallel/swan_mpi_backend_enabled.f90
@@ -214,6 +220,7 @@ if( NOT TARGET swan${VERSION} )
       ${SWAN_NETCDF_BACKEND_SOURCE}
       ${SWAN_METIS_BACKEND_SOURCE}
       ${SWAN_MPI_BACKEND_SOURCE}
+      ${SWAN_HUGE_PAGES_SOURCE}
       ${SWAN_BLOCK_COLORING_BACKEND_SOURCE}
       ${SWAN_SWEEP_EXCHANGE_BACKEND_SOURCE}
       ${SWAN_FRONT_SCHEDULING_BACKEND_SOURCE}
@@ -229,6 +236,7 @@ if( NOT TARGET swan${VERSION} )
       ${SWAN_NETCDF_BACKEND_SOURCE}
       ${SWAN_METIS_BACKEND_SOURCE}
       ${SWAN_MPI_BACKEND_SOURCE}
+      ${SWAN_HUGE_PAGES_SOURCE}
       ${SWAN_BLOCK_COLORING_BACKEND_SOURCE}
       ${SWAN_SWEEP_EXCHANGE_BACKEND_SOURCE}
       ${SWAN_FRONT_SCHEDULING_BACKEND_SOURCE}
