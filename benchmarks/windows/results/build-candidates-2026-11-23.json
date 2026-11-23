@@ -1,0 +1,1718 @@
+{
+ "native-sorp-6": {
+  "logical_cpus": [
+   {
+    "logical_cpu": 12,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 14,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 16,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 18,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 10,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 0,
+    "performance_core": true
+   }
+  ],
+  "machine": [
+   {
+    "when": "before",
+    "time": "2026-11-23T07:14:38",
+    "on_mains": true,
+    "load_percent": [
+     6,
+     3,
+     15,
+     7,
+     3
+    ]
+   },
+   {
+    "when": "after",
+    "time": "2026-11-23T07:17:09",
+    "on_mains": true,
+    "load_percent": [
+     11,
+     2,
+     1,
+     1,
+     12
+    ]
+   }
+  ],
+  "speed": [
+   {
+    "workers": 6,
+    "cpus": "12 14 16 18 10 0",
+    "upstream_median_s": 23.52,
+    "fork_median_s": 23.82,
+    "factor": 0.99,
+    "upstream_s": [
+     23.438,
+     23.897,
+     23.524
+    ],
+    "fork_s": [
+     23.82,
+     23.912,
+     23.704
+    ]
+   }
+  ],
+  "all_runs_same_answer": true,
+  "failed_runs": 0,
+  "runs": [
+   {
+    "build": "upstream",
+    "workers": 6,
+    "seconds": 23.438,
+    "busy_own_cpus": 5.65,
+    "busy_sibling_cpus": 0.04,
+    "busy_other_cpus": 0.52
+   },
+   {
+    "build": "fork",
+    "workers": 6,
+    "seconds": 23.82,
+    "busy_own_cpus": 5.63,
+    "busy_sibling_cpus": 0.07,
+    "busy_other_cpus": 0.65
+   },
+   {
+    "build": "fork",
+    "workers": 6,
+    "seconds": 23.912,
+    "busy_own_cpus": 5.65,
+    "busy_sibling_cpus": 0.07,
+    "busy_other_cpus": 0.58
+   },
+   {
+    "build": "upstream",
+    "workers": 6,
+    "seconds": 23.897,
+    "busy_own_cpus": 5.27,
+    "busy_sibling_cpus": 0.11,
+    "busy_other_cpus": 0.54
+   },
+   {
+    "build": "upstream",
+    "workers": 6,
+    "seconds": 23.524,
+    "busy_own_cpus": 5.63,
+    "busy_sibling_cpus": 0.04,
+    "busy_other_cpus": 0.53
+   },
+   {
+    "build": "fork",
+    "workers": 6,
+    "seconds": 23.704,
+    "busy_own_cpus": 5.67,
+    "busy_sibling_cpus": 0.06,
+    "busy_other_cpus": 0.61
+   }
+  ]
+ },
+ "native-vd-6": {
+  "logical_cpus": [
+   {
+    "logical_cpu": 12,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 14,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 16,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 18,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 10,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 0,
+    "performance_core": true
+   }
+  ],
+  "machine": [
+   {
+    "when": "before",
+    "time": "2026-11-23T07:14:06",
+    "on_mains": true,
+    "load_percent": [
+     5,
+     0,
+     8,
+     3,
+     7
+    ]
+   },
+   {
+    "when": "after",
+    "time": "2026-11-23T07:14:31",
+    "on_mains": true,
+    "load_percent": [
+     5,
+     4,
+     5,
+     0,
+     0
+    ]
+   }
+  ],
+  "speed": [
+   {
+    "workers": 6,
+    "cpus": "12 14 16 18 10 0",
+    "upstream_median_s": 1.68,
+    "fork_median_s": 2.02,
+    "factor": 0.83,
+    "upstream_s": [
+     1.607,
+     1.644,
+     1.675,
+     1.832,
+     1.707
+    ],
+    "fork_s": [
+     2.172,
+     1.584,
+     1.72,
+     2.024,
+     2.035
+    ]
+   }
+  ],
+  "all_runs_same_answer": true,
+  "failed_runs": 0,
+  "runs": [
+   {
+    "build": "upstream",
+    "workers": 6,
+    "seconds": 1.607,
+    "busy_own_cpus": 4.97,
+    "busy_sibling_cpus": 0.12,
+    "busy_other_cpus": 0.35
+   },
+   {
+    "build": "fork",
+    "workers": 6,
+    "seconds": 2.172,
+    "busy_own_cpus": 4.99,
+    "busy_sibling_cpus": 0.24,
+    "busy_other_cpus": 0.81
+   },
+   {
+    "build": "fork",
+    "workers": 6,
+    "seconds": 1.584,
+    "busy_own_cpus": 5.28,
+    "busy_sibling_cpus": 0.12,
+    "busy_other_cpus": 0.88
+   },
+   {
+    "build": "upstream",
+    "workers": 6,
+    "seconds": 1.644,
+    "busy_own_cpus": 4.89,
+    "busy_sibling_cpus": 0.15,
+    "busy_other_cpus": 0.43
+   },
+   {
+    "build": "upstream",
+    "workers": 6,
+    "seconds": 1.675,
+    "busy_own_cpus": 4.9,
+    "busy_sibling_cpus": 0.26,
+    "busy_other_cpus": 0.44
+   },
+   {
+    "build": "fork",
+    "workers": 6,
+    "seconds": 1.72,
+    "busy_own_cpus": 4.95,
+    "busy_sibling_cpus": 0.1,
+    "busy_other_cpus": 0.6
+   },
+   {
+    "build": "fork",
+    "workers": 6,
+    "seconds": 2.024,
+    "busy_own_cpus": 4.64,
+    "busy_sibling_cpus": 0.13,
+    "busy_other_cpus": 0.39
+   },
+   {
+    "build": "upstream",
+    "workers": 6,
+    "seconds": 1.832,
+    "busy_own_cpus": 4.74,
+    "busy_sibling_cpus": 0.14,
+    "busy_other_cpus": 0.72
+   },
+   {
+    "build": "upstream",
+    "workers": 6,
+    "seconds": 1.707,
+    "busy_own_cpus": 4.87,
+    "busy_sibling_cpus": 0.13,
+    "busy_other_cpus": 0.39
+   },
+   {
+    "build": "fork",
+    "workers": 6,
+    "seconds": 2.035,
+    "busy_own_cpus": 4.7,
+    "busy_sibling_cpus": 0.21,
+    "busy_other_cpus": 0.45
+   }
+  ]
+ },
+ "nativefma-sorp-6": {
+  "logical_cpus": [
+   {
+    "logical_cpu": 12,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 14,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 16,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 18,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 10,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 0,
+    "performance_core": true
+   }
+  ],
+  "machine": [
+   {
+    "when": "before",
+    "time": "2026-11-23T07:21:39",
+    "on_mains": true,
+    "load_percent": [
+     2,
+     3,
+     2,
+     6,
+     0
+    ]
+   },
+   {
+    "when": "after",
+    "time": "2026-11-23T07:24:06",
+    "on_mains": true,
+    "load_percent": [
+     1,
+     2,
+     12,
+     8,
+     0
+    ]
+   }
+  ],
+  "speed": [
+   {
+    "workers": 6,
+    "cpus": "12 14 16 18 10 0",
+    "upstream_median_s": 23.4,
+    "fork_median_s": 23.1,
+    "factor": 1.01,
+    "upstream_s": [
+     23.399,
+     22.946,
+     23.654
+    ],
+    "fork_s": [
+     23.666,
+     23.104,
+     23.003
+    ]
+   }
+  ],
+  "all_runs_same_answer": false,
+  "failed_runs": 0,
+  "runs": [
+   {
+    "build": "upstream",
+    "workers": 6,
+    "seconds": 23.399,
+    "busy_own_cpus": 5.62,
+    "busy_sibling_cpus": 0.03,
+    "busy_other_cpus": 0.56
+   },
+   {
+    "build": "fork",
+    "workers": 6,
+    "seconds": 23.666,
+    "busy_own_cpus": 5.63,
+    "busy_sibling_cpus": 0.11,
+    "busy_other_cpus": 0.63
+   },
+   {
+    "build": "fork",
+    "workers": 6,
+    "seconds": 23.104,
+    "busy_own_cpus": 5.62,
+    "busy_sibling_cpus": 0.03,
+    "busy_other_cpus": 0.48
+   },
+   {
+    "build": "upstream",
+    "workers": 6,
+    "seconds": 22.946,
+    "busy_own_cpus": 5.62,
+    "busy_sibling_cpus": 0.05,
+    "busy_other_cpus": 0.63
+   },
+   {
+    "build": "upstream",
+    "workers": 6,
+    "seconds": 23.654,
+    "busy_own_cpus": 5.65,
+    "busy_sibling_cpus": 0.06,
+    "busy_other_cpus": 0.48
+   },
+   {
+    "build": "fork",
+    "workers": 6,
+    "seconds": 23.003,
+    "busy_own_cpus": 5.62,
+    "busy_sibling_cpus": 0.04,
+    "busy_other_cpus": 0.54
+   }
+  ]
+ },
+ "nativefma-vd-6": {
+  "logical_cpus": [
+   {
+    "logical_cpu": 12,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 14,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 16,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 18,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 10,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 0,
+    "performance_core": true
+   }
+  ],
+  "machine": [
+   {
+    "when": "before",
+    "time": "2026-11-23T07:21:09",
+    "on_mains": true,
+    "load_percent": [
+     14,
+     0,
+     1,
+     6,
+     6
+    ]
+   },
+   {
+    "when": "after",
+    "time": "2026-11-23T07:21:33",
+    "on_mains": true,
+    "load_percent": [
+     0,
+     4,
+     0,
+     6,
+     0
+    ]
+   }
+  ],
+  "speed": [
+   {
+    "workers": 6,
+    "cpus": "12 14 16 18 10 0",
+    "upstream_median_s": 1.64,
+    "fork_median_s": 1.6,
+    "factor": 1.03,
+    "upstream_s": [
+     1.782,
+     1.59,
+     2.17,
+     1.645,
+     1.491
+    ],
+    "fork_s": [
+     1.658,
+     1.587,
+     1.6,
+     1.745,
+     1.602
+    ]
+   }
+  ],
+  "all_runs_same_answer": false,
+  "failed_runs": 0,
+  "runs": [
+   {
+    "build": "upstream",
+    "workers": 6,
+    "seconds": 1.782,
+    "busy_own_cpus": 5.45,
+    "busy_sibling_cpus": 0.16,
+    "busy_other_cpus": 1.04
+   },
+   {
+    "build": "fork",
+    "workers": 6,
+    "seconds": 1.658,
+    "busy_own_cpus": 4.94,
+    "busy_sibling_cpus": 0.05,
+    "busy_other_cpus": 0.27
+   },
+   {
+    "build": "fork",
+    "workers": 6,
+    "seconds": 1.587,
+    "busy_own_cpus": 5.2,
+    "busy_sibling_cpus": 0.22,
+    "busy_other_cpus": 0.77
+   },
+   {
+    "build": "upstream",
+    "workers": 6,
+    "seconds": 1.59,
+    "busy_own_cpus": 5.04,
+    "busy_sibling_cpus": 0.11,
+    "busy_other_cpus": 0.4
+   },
+   {
+    "build": "upstream",
+    "workers": 6,
+    "seconds": 2.17,
+    "busy_own_cpus": 4.53,
+    "busy_sibling_cpus": 0.15,
+    "busy_other_cpus": 0.49
+   },
+   {
+    "build": "fork",
+    "workers": 6,
+    "seconds": 1.6,
+    "busy_own_cpus": 4.78,
+    "busy_sibling_cpus": 0.1,
+    "busy_other_cpus": 0.4
+   },
+   {
+    "build": "fork",
+    "workers": 6,
+    "seconds": 1.745,
+    "busy_own_cpus": 4.92,
+    "busy_sibling_cpus": 0.21,
+    "busy_other_cpus": 0.37
+   },
+   {
+    "build": "upstream",
+    "workers": 6,
+    "seconds": 1.645,
+    "busy_own_cpus": 4.85,
+    "busy_sibling_cpus": 0.15,
+    "busy_other_cpus": 0.3
+   },
+   {
+    "build": "upstream",
+    "workers": 6,
+    "seconds": 1.491,
+    "busy_own_cpus": 5.07,
+    "busy_sibling_cpus": 0.12,
+    "busy_other_cpus": 0.46
+   },
+   {
+    "build": "fork",
+    "workers": 6,
+    "seconds": 1.602,
+    "busy_own_cpus": 5.01,
+    "busy_sibling_cpus": 0.17,
+    "busy_other_cpus": 0.43
+   }
+  ]
+ },
+ "pgo-sorp-6": {
+  "logical_cpus": [
+   {
+    "logical_cpu": 12,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 14,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 16,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 18,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 10,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 0,
+    "performance_core": true
+   }
+  ],
+  "machine": [
+   {
+    "when": "before",
+    "time": "2026-11-23T07:40:05",
+    "on_mains": true,
+    "load_percent": [
+     6,
+     8,
+     9,
+     10,
+     4
+    ]
+   },
+   {
+    "when": "after",
+    "time": "2026-11-23T07:42:29",
+    "on_mains": true,
+    "load_percent": [
+     4,
+     4,
+     1,
+     16,
+     2
+    ]
+   }
+  ],
+  "speed": [
+   {
+    "workers": 6,
+    "cpus": "12 14 16 18 10 0",
+    "upstream_median_s": 23.4,
+    "fork_median_s": 22.24,
+    "factor": 1.05,
+    "upstream_s": [
+     23.198,
+     23.73,
+     23.397
+    ],
+    "fork_s": [
+     22.206,
+     22.244,
+     22.511
+    ]
+   }
+  ],
+  "all_runs_same_answer": true,
+  "failed_runs": 0,
+  "runs": [
+   {
+    "build": "upstream",
+    "workers": 6,
+    "seconds": 23.198,
+    "busy_own_cpus": 5.65,
+    "busy_sibling_cpus": 0.06,
+    "busy_other_cpus": 0.71
+   },
+   {
+    "build": "fork",
+    "workers": 6,
+    "seconds": 22.206,
+    "busy_own_cpus": 5.62,
+    "busy_sibling_cpus": 0.03,
+    "busy_other_cpus": 0.59
+   },
+   {
+    "build": "fork",
+    "workers": 6,
+    "seconds": 22.244,
+    "busy_own_cpus": 5.66,
+    "busy_sibling_cpus": 0.05,
+    "busy_other_cpus": 0.76
+   },
+   {
+    "build": "upstream",
+    "workers": 6,
+    "seconds": 23.73,
+    "busy_own_cpus": 5.55,
+    "busy_sibling_cpus": 0.04,
+    "busy_other_cpus": 0.64
+   },
+   {
+    "build": "upstream",
+    "workers": 6,
+    "seconds": 23.397,
+    "busy_own_cpus": 5.65,
+    "busy_sibling_cpus": 0.04,
+    "busy_other_cpus": 0.64
+   },
+   {
+    "build": "fork",
+    "workers": 6,
+    "seconds": 22.511,
+    "busy_own_cpus": 5.63,
+    "busy_sibling_cpus": 0.08,
+    "busy_other_cpus": 0.85
+   }
+  ]
+ },
+ "pgo-vd-6": {
+  "logical_cpus": [
+   {
+    "logical_cpu": 12,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 14,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 16,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 18,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 10,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 0,
+    "performance_core": true
+   }
+  ],
+  "machine": [
+   {
+    "when": "before",
+    "time": "2026-11-23T07:39:36",
+    "on_mains": true,
+    "load_percent": [
+     13,
+     0,
+     12,
+     7,
+     2
+    ]
+   },
+   {
+    "when": "after",
+    "time": "2026-11-23T07:39:58",
+    "on_mains": true,
+    "load_percent": [
+     5,
+     3,
+     3,
+     8,
+     7
+    ]
+   }
+  ],
+  "speed": [
+   {
+    "workers": 6,
+    "cpus": "12 14 16 18 10 0",
+    "upstream_median_s": 1.45,
+    "fork_median_s": 1.47,
+    "factor": 0.99,
+    "upstream_s": [
+     1.447,
+     1.426,
+     1.415,
+     1.45,
+     1.495
+    ],
+    "fork_s": [
+     1.468,
+     1.482,
+     1.424,
+     1.478,
+     1.374
+    ]
+   }
+  ],
+  "all_runs_same_answer": true,
+  "failed_runs": 0,
+  "runs": [
+   {
+    "build": "upstream",
+    "workers": 6,
+    "seconds": 1.447,
+    "busy_own_cpus": 5.19,
+    "busy_sibling_cpus": 0.08,
+    "busy_other_cpus": 0.6
+   },
+   {
+    "build": "fork",
+    "workers": 6,
+    "seconds": 1.468,
+    "busy_own_cpus": 5.27,
+    "busy_sibling_cpus": 0.05,
+    "busy_other_cpus": 0.49
+   },
+   {
+    "build": "fork",
+    "workers": 6,
+    "seconds": 1.482,
+    "busy_own_cpus": 5.39,
+    "busy_sibling_cpus": 0.06,
+    "busy_other_cpus": 0.68
+   },
+   {
+    "build": "upstream",
+    "workers": 6,
+    "seconds": 1.426,
+    "busy_own_cpus": 5.33,
+    "busy_sibling_cpus": 0.05,
+    "busy_other_cpus": 0.42
+   },
+   {
+    "build": "upstream",
+    "workers": 6,
+    "seconds": 1.415,
+    "busy_own_cpus": 5.31,
+    "busy_sibling_cpus": 0.08,
+    "busy_other_cpus": 0.56
+   },
+   {
+    "build": "fork",
+    "workers": 6,
+    "seconds": 1.424,
+    "busy_own_cpus": 5.08,
+    "busy_sibling_cpus": 0.05,
+    "busy_other_cpus": 0.4
+   },
+   {
+    "build": "fork",
+    "workers": 6,
+    "seconds": 1.478,
+    "busy_own_cpus": 5.06,
+    "busy_sibling_cpus": 0.06,
+    "busy_other_cpus": 0.36
+   },
+   {
+    "build": "upstream",
+    "workers": 6,
+    "seconds": 1.45,
+    "busy_own_cpus": 5.21,
+    "busy_sibling_cpus": 0.08,
+    "busy_other_cpus": 0.75
+   },
+   {
+    "build": "upstream",
+    "workers": 6,
+    "seconds": 1.495,
+    "busy_own_cpus": 5.17,
+    "busy_sibling_cpus": 0.06,
+    "busy_other_cpus": 0.33
+   },
+   {
+    "build": "fork",
+    "workers": 6,
+    "seconds": 1.374,
+    "busy_own_cpus": 5.23,
+    "busy_sibling_cpus": 0.1,
+    "busy_other_cpus": 0.91
+   }
+  ]
+ },
+ "unsafe-sorp-6": {
+  "logical_cpus": [
+   {
+    "logical_cpu": 12,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 14,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 16,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 18,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 10,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 0,
+    "performance_core": true
+   }
+  ],
+  "machine": [
+   {
+    "when": "before",
+    "time": "2026-11-23T07:43:32",
+    "on_mains": true,
+    "load_percent": [
+     1,
+     1,
+     14,
+     1,
+     0
+    ]
+   },
+   {
+    "when": "after",
+    "time": "2026-11-23T07:45:59",
+    "on_mains": true,
+    "load_percent": [
+     4,
+     9,
+     8,
+     0,
+     8
+    ]
+   }
+  ],
+  "speed": [
+   {
+    "workers": 6,
+    "cpus": "12 14 16 18 10 0",
+    "upstream_median_s": 23.44,
+    "fork_median_s": 23.44,
+    "factor": 1,
+    "upstream_s": [
+     22.97,
+     23.528,
+     23.436
+    ],
+    "fork_s": [
+     23.441,
+     22.93,
+     23.654
+    ]
+   }
+  ],
+  "all_runs_same_answer": false,
+  "failed_runs": 0,
+  "runs": [
+   {
+    "build": "upstream",
+    "workers": 6,
+    "seconds": 22.97,
+    "busy_own_cpus": 5.65,
+    "busy_sibling_cpus": 0.04,
+    "busy_other_cpus": 0.54
+   },
+   {
+    "build": "fork",
+    "workers": 6,
+    "seconds": 23.441,
+    "busy_own_cpus": 5.6,
+    "busy_sibling_cpus": 0.06,
+    "busy_other_cpus": 0.59
+   },
+   {
+    "build": "fork",
+    "workers": 6,
+    "seconds": 22.93,
+    "busy_own_cpus": 5.67,
+    "busy_sibling_cpus": 0.05,
+    "busy_other_cpus": 0.63
+   },
+   {
+    "build": "upstream",
+    "workers": 6,
+    "seconds": 23.528,
+    "busy_own_cpus": 5.63,
+    "busy_sibling_cpus": 0.03,
+    "busy_other_cpus": 0.5
+   },
+   {
+    "build": "upstream",
+    "workers": 6,
+    "seconds": 23.436,
+    "busy_own_cpus": 5.63,
+    "busy_sibling_cpus": 0.06,
+    "busy_other_cpus": 0.63
+   },
+   {
+    "build": "fork",
+    "workers": 6,
+    "seconds": 23.654,
+    "busy_own_cpus": 5.61,
+    "busy_sibling_cpus": 0.05,
+    "busy_other_cpus": 0.5
+   }
+  ]
+ },
+ "unsafe-vd-6": {
+  "logical_cpus": [
+   {
+    "logical_cpu": 12,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 14,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 16,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 18,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 10,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 0,
+    "performance_core": true
+   }
+  ],
+  "machine": [
+   {
+    "when": "before",
+    "time": "2026-11-23T07:43:01",
+    "on_mains": true,
+    "load_percent": [
+     10,
+     3,
+     0,
+     2,
+     3
+    ]
+   },
+   {
+    "when": "after",
+    "time": "2026-11-23T07:43:25",
+    "on_mains": true,
+    "load_percent": [
+     0,
+     10,
+     0,
+     9,
+     1
+    ]
+   }
+  ],
+  "speed": [
+   {
+    "workers": 6,
+    "cpus": "12 14 16 18 10 0",
+    "upstream_median_s": 1.72,
+    "fork_median_s": 1.67,
+    "factor": 1.03,
+    "upstream_s": [
+     1.524,
+     1.95,
+     2.167,
+     1.579,
+     1.72
+    ],
+    "fork_s": [
+     1.637,
+     1.673,
+     1.749,
+     2.046,
+     1.483
+    ]
+   }
+  ],
+  "all_runs_same_answer": false,
+  "failed_runs": 0,
+  "runs": [
+   {
+    "build": "upstream",
+    "workers": 6,
+    "seconds": 1.524,
+    "busy_own_cpus": 5.06,
+    "busy_sibling_cpus": 0.12,
+    "busy_other_cpus": 0.47
+   },
+   {
+    "build": "fork",
+    "workers": 6,
+    "seconds": 1.637,
+    "busy_own_cpus": 4.88,
+    "busy_sibling_cpus": 0.09,
+    "busy_other_cpus": 0.28
+   },
+   {
+    "build": "fork",
+    "workers": 6,
+    "seconds": 1.673,
+    "busy_own_cpus": 4.82,
+    "busy_sibling_cpus": 0.18,
+    "busy_other_cpus": 0.55
+   },
+   {
+    "build": "upstream",
+    "workers": 6,
+    "seconds": 1.95,
+    "busy_own_cpus": 4.79,
+    "busy_sibling_cpus": 0.15,
+    "busy_other_cpus": 0.47
+   },
+   {
+    "build": "upstream",
+    "workers": 6,
+    "seconds": 2.167,
+    "busy_own_cpus": 4.44,
+    "busy_sibling_cpus": 0.18,
+    "busy_other_cpus": 0.78
+   },
+   {
+    "build": "fork",
+    "workers": 6,
+    "seconds": 1.749,
+    "busy_own_cpus": 4.87,
+    "busy_sibling_cpus": 0.07,
+    "busy_other_cpus": 0.67
+   },
+   {
+    "build": "fork",
+    "workers": 6,
+    "seconds": 2.046,
+    "busy_own_cpus": 4.67,
+    "busy_sibling_cpus": 0.13,
+    "busy_other_cpus": 0.33
+   },
+   {
+    "build": "upstream",
+    "workers": 6,
+    "seconds": 1.579,
+    "busy_own_cpus": 5.11,
+    "busy_sibling_cpus": 0.13,
+    "busy_other_cpus": 0.59
+   },
+   {
+    "build": "upstream",
+    "workers": 6,
+    "seconds": 1.72,
+    "busy_own_cpus": 4.86,
+    "busy_sibling_cpus": 0.11,
+    "busy_other_cpus": 0.27
+   },
+   {
+    "build": "fork",
+    "workers": 6,
+    "seconds": 1.483,
+    "busy_own_cpus": 5.13,
+    "busy_sibling_cpus": 0.08,
+    "busy_other_cpus": 0.64
+   }
+  ]
+ },
+ "v3-sorp-6": {
+  "logical_cpus": [
+   {
+    "logical_cpu": 12,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 14,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 16,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 18,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 10,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 0,
+    "performance_core": true
+   }
+  ],
+  "machine": [
+   {
+    "when": "before",
+    "time": "2026-11-23T07:11:07",
+    "on_mains": true,
+    "load_percent": [
+     2,
+     0,
+     4,
+     9,
+     7
+    ]
+   },
+   {
+    "when": "after",
+    "time": "2026-11-23T07:13:34",
+    "on_mains": true,
+    "load_percent": [
+     5,
+     1,
+     5,
+     1,
+     13
+    ]
+   }
+  ],
+  "speed": [
+   {
+    "workers": 6,
+    "cpus": "12 14 16 18 10 0",
+    "upstream_median_s": 23.38,
+    "fork_median_s": 23.6,
+    "factor": 0.99,
+    "upstream_s": [
+     22.992,
+     23.666,
+     23.377
+    ],
+    "fork_s": [
+     23.6,
+     23.856,
+     23.289
+    ]
+   }
+  ],
+  "all_runs_same_answer": true,
+  "failed_runs": 0,
+  "runs": [
+   {
+    "build": "upstream",
+    "workers": 6,
+    "seconds": 22.992,
+    "busy_own_cpus": 5.63,
+    "busy_sibling_cpus": 0.05,
+    "busy_other_cpus": 0.7
+   },
+   {
+    "build": "fork",
+    "workers": 6,
+    "seconds": 23.6,
+    "busy_own_cpus": 5.64,
+    "busy_sibling_cpus": 0.04,
+    "busy_other_cpus": 0.54
+   },
+   {
+    "build": "fork",
+    "workers": 6,
+    "seconds": 23.856,
+    "busy_own_cpus": 5.61,
+    "busy_sibling_cpus": 0.06,
+    "busy_other_cpus": 0.67
+   },
+   {
+    "build": "upstream",
+    "workers": 6,
+    "seconds": 23.666,
+    "busy_own_cpus": 5.61,
+    "busy_sibling_cpus": 0.04,
+    "busy_other_cpus": 0.5
+   },
+   {
+    "build": "upstream",
+    "workers": 6,
+    "seconds": 23.377,
+    "busy_own_cpus": 5.64,
+    "busy_sibling_cpus": 0.03,
+    "busy_other_cpus": 0.55
+   },
+   {
+    "build": "fork",
+    "workers": 6,
+    "seconds": 23.289,
+    "busy_own_cpus": 5.64,
+    "busy_sibling_cpus": 0.05,
+    "busy_other_cpus": 0.65
+   }
+  ]
+ },
+ "v3-vd-6": {
+  "logical_cpus": [
+   {
+    "logical_cpu": 12,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 14,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 16,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 18,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 10,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 0,
+    "performance_core": true
+   }
+  ],
+  "machine": [
+   {
+    "when": "before",
+    "time": "2026-11-23T07:10:37",
+    "on_mains": true,
+    "load_percent": [
+     6,
+     0,
+     2,
+     3,
+     14
+    ]
+   },
+   {
+    "when": "after",
+    "time": "2026-11-23T07:11:00",
+    "on_mains": true,
+    "load_percent": [
+     13,
+     0,
+     8,
+     8,
+     4
+    ]
+   }
+  ],
+  "speed": [
+   {
+    "workers": 6,
+    "cpus": "12 14 16 18 10 0",
+    "upstream_median_s": 1.54,
+    "fork_median_s": 1.56,
+    "factor": 0.99,
+    "upstream_s": [
+     1.532,
+     1.536,
+     1.992,
+     1.474,
+     1.542
+    ],
+    "fork_s": [
+     1.409,
+     1.551,
+     1.768,
+     1.568,
+     1.557
+    ]
+   }
+  ],
+  "all_runs_same_answer": true,
+  "failed_runs": 0,
+  "runs": [
+   {
+    "build": "upstream",
+    "workers": 6,
+    "seconds": 1.532,
+    "busy_own_cpus": 5.14,
+    "busy_sibling_cpus": 0.09,
+    "busy_other_cpus": 0.41
+   },
+   {
+    "build": "fork",
+    "workers": 6,
+    "seconds": 1.409,
+    "busy_own_cpus": 5.44,
+    "busy_sibling_cpus": 0.1,
+    "busy_other_cpus": 1.11
+   },
+   {
+    "build": "fork",
+    "workers": 6,
+    "seconds": 1.551,
+    "busy_own_cpus": 5.48,
+    "busy_sibling_cpus": 0.09,
+    "busy_other_cpus": 1.94
+   },
+   {
+    "build": "upstream",
+    "workers": 6,
+    "seconds": 1.536,
+    "busy_own_cpus": 5.28,
+    "busy_sibling_cpus": 0.06,
+    "busy_other_cpus": 0.64
+   },
+   {
+    "build": "upstream",
+    "workers": 6,
+    "seconds": 1.992,
+    "busy_own_cpus": 4.95,
+    "busy_sibling_cpus": 0.05,
+    "busy_other_cpus": 0.54
+   },
+   {
+    "build": "fork",
+    "workers": 6,
+    "seconds": 1.768,
+    "busy_own_cpus": 4.89,
+    "busy_sibling_cpus": 0.01,
+    "busy_other_cpus": 0.41
+   },
+   {
+    "build": "fork",
+    "workers": 6,
+    "seconds": 1.568,
+    "busy_own_cpus": 5.04,
+    "busy_sibling_cpus": 0.03,
+    "busy_other_cpus": 0.55
+   },
+   {
+    "build": "upstream",
+    "workers": 6,
+    "seconds": 1.474,
+    "busy_own_cpus": 5.16,
+    "busy_sibling_cpus": 0.06,
+    "busy_other_cpus": 0.72
+   },
+   {
+    "build": "upstream",
+    "workers": 6,
+    "seconds": 1.542,
+    "busy_own_cpus": 5.14,
+    "busy_sibling_cpus": 0.05,
+    "busy_other_cpus": 0.47
+   },
+   {
+    "build": "fork",
+    "workers": 6,
+    "seconds": 1.557,
+    "busy_own_cpus": 5.36,
+    "busy_sibling_cpus": 0.03,
+    "busy_other_cpus": 1.16
+   }
+  ]
+ },
+ "v3fma-sorp-6": {
+  "logical_cpus": [
+   {
+    "logical_cpu": 12,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 14,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 16,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 18,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 10,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 0,
+    "performance_core": true
+   }
+  ],
+  "machine": [
+   {
+    "when": "before",
+    "time": "2026-11-23T07:18:11",
+    "on_mains": true,
+    "load_percent": [
+     5,
+     0,
+     0,
+     5,
+     4
+    ]
+   },
+   {
+    "when": "after",
+    "time": "2026-11-23T07:20:37",
+    "on_mains": true,
+    "load_percent": [
+     11,
+     11,
+     1,
+     6,
+     8
+    ]
+   }
+  ],
+  "speed": [
+   {
+    "workers": 6,
+    "cpus": "12 14 16 18 10 0",
+    "upstream_median_s": 23.1,
+    "fork_median_s": 23.21,
+    "factor": 1,
+    "upstream_s": [
+     22.833,
+     23.644,
+     23.1
+    ],
+    "fork_s": [
+     23.336,
+     23.214,
+     23.085
+    ]
+   }
+  ],
+  "all_runs_same_answer": false,
+  "failed_runs": 0,
+  "runs": [
+   {
+    "build": "upstream",
+    "workers": 6,
+    "seconds": 22.833,
+    "busy_own_cpus": 5.74,
+    "busy_sibling_cpus": 0.06,
+    "busy_other_cpus": 0.45
+   },
+   {
+    "build": "fork",
+    "workers": 6,
+    "seconds": 23.336,
+    "busy_own_cpus": 5.58,
+    "busy_sibling_cpus": 0.05,
+    "busy_other_cpus": 0.55
+   },
+   {
+    "build": "fork",
+    "workers": 6,
+    "seconds": 23.214,
+    "busy_own_cpus": 5.65,
+    "busy_sibling_cpus": 0.05,
+    "busy_other_cpus": 0.59
+   },
+   {
+    "build": "upstream",
+    "workers": 6,
+    "seconds": 23.644,
+    "busy_own_cpus": 5.62,
+    "busy_sibling_cpus": 0.04,
+    "busy_other_cpus": 0.6
+   },
+   {
+    "build": "upstream",
+    "workers": 6,
+    "seconds": 23.1,
+    "busy_own_cpus": 5.62,
+    "busy_sibling_cpus": 0.04,
+    "busy_other_cpus": 0.56
+   },
+   {
+    "build": "fork",
+    "workers": 6,
+    "seconds": 23.085,
+    "busy_own_cpus": 5.59,
+    "busy_sibling_cpus": 0.06,
+    "busy_other_cpus": 0.67
+   }
+  ]
+ },
+ "v3fma-vd-6": {
+  "logical_cpus": [
+   {
+    "logical_cpu": 12,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 14,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 16,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 18,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 10,
+    "performance_core": true
+   },
+   {
+    "logical_cpu": 0,
+    "performance_core": true
+   }
+  ],
+  "machine": [
+   {
+    "when": "before",
+    "time": "2026-11-23T07:17:41",
+    "on_mains": true,
+    "load_percent": [
+     3,
+     0,
+     0,
+     0,
+     8
+    ]
+   },
+   {
+    "when": "after",
+    "time": "2026-11-23T07:18:05",
+    "on_mains": true,
+    "load_percent": [
+     4,
+     8,
+     8,
+     7,
+     7
+    ]
+   }
+  ],
+  "speed": [
+   {
+    "workers": 6,
+    "cpus": "12 14 16 18 10 0",
+    "upstream_median_s": 1.57,
+    "fork_median_s": 1.54,
+    "factor": 1.02,
+    "upstream_s": [
+     2.054,
+     1.566,
+     1.574,
+     1.622,
+     1.522
+    ],
+    "fork_s": [
+     1.537,
+     1.535,
+     2.031,
+     1.497,
+     1.603
+    ]
+   }
+  ],
+  "all_runs_same_answer": false,
+  "failed_runs": 0,
+  "runs": [
+   {
+    "build": "upstream",
+    "workers": 6,
+    "seconds": 2.054,
+    "busy_own_cpus": 5.16,
+    "busy_sibling_cpus": 0.06,
+    "busy_other_cpus": 0.61
+   },
+   {
+    "build": "fork",
+    "workers": 6,
+    "seconds": 1.537,
+    "busy_own_cpus": 5.13,
+    "busy_sibling_cpus": 0.01,
+    "busy_other_cpus": 0.58
+   },
+   {
+    "build": "fork",
+    "workers": 6,
+    "seconds": 1.535,
+    "busy_own_cpus": 5.11,
+    "busy_sibling_cpus": 0.04,
+    "busy_other_cpus": 0.4
+   },
+   {
+    "build": "upstream",
+    "workers": 6,
+    "seconds": 1.566,
+    "busy_own_cpus": 5.06,
+    "busy_sibling_cpus": 0.03,
+    "busy_other_cpus": 0.4
+   },
+   {
+    "build": "upstream",
+    "workers": 6,
+    "seconds": 1.574,
+    "busy_own_cpus": 4.99,
+    "busy_sibling_cpus": 0.01,
+    "busy_other_cpus": 0.41
+   },
+   {
+    "build": "fork",
+    "workers": 6,
+    "seconds": 2.031,
+    "busy_own_cpus": 4.71,
+    "busy_sibling_cpus": 0.12,
+    "busy_other_cpus": 0.5
+   },
+   {
+    "build": "fork",
+    "workers": 6,
+    "seconds": 1.497,
+    "busy_own_cpus": 5.17,
+    "busy_sibling_cpus": 0.05,
+    "busy_other_cpus": 0.52
+   },
+   {
+    "build": "upstream",
+    "workers": 6,
+    "seconds": 1.622,
+    "busy_own_cpus": 5.11,
+    "busy_sibling_cpus": 0.03,
+    "busy_other_cpus": 0.59
+   },
+   {
+    "build": "upstream",
+    "workers": 6,
+    "seconds": 1.522,
+    "busy_own_cpus": 5.2,
+    "busy_sibling_cpus": 0.0,
+    "busy_other_cpus": 0.34
+   },
+   {
+    "build": "fork",
+    "workers": 6,
+    "seconds": 1.603,
+    "busy_own_cpus": 5.03,
+    "busy_sibling_cpus": 0.01,
+    "busy_other_cpus": 0.21
+   }
+  ]
+ }
+}

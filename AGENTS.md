@@ -407,7 +407,17 @@ Two measured facts to keep in mind when looking for speed:
   is byte-identical in all three builds. So the portable Release build is
   the one to use and to hand out. Profile-guided optimisation gave 10% on
   Voordelta, 7% on a deck it was not trained on and nothing on the so-rp
-  physics (serial, same day); it is not part of the build.
+  physics (serial, same day); it is not part of the build. On 23 November
+  2026, at `d596a10` under Windows on six OpenMP threads, `x86-64-v3`,
+  `SWAN_NATIVE` and either with FMA contraction were again no faster than
+  the portable build on Voordelta or on the operational so-rp deck (the
+  first two byte-identical, FMA within 1.7 mm of Hs). A profile-guided
+  build trained on those two decks took 5% off so-rp, nothing off
+  Voordelta, 4 to 7% off three related structured decks on one core, and
+  made the unstructured Voordelta deck 4 to 6% slower; with
+  `-funsafe-math-optimizations` or FMA on top it took 6 to 8% off so-rp,
+  within 2.2 mm of Hs (benchmarks/speed-vs-upstream.md, "The fastest
+  build" and "Checks").
 - **Where the threads lose time.** On six performance cores Voordelta runs
   3.4 times as fast as on one, with OpenMP and with MPI alike (15 November
   2026, `2466aa4`, under Windows). Six serial runs side by side each take 18%
@@ -440,13 +450,16 @@ Two measured facts to keep in mind when looking for speed:
   profile under WSL (`perf record -e cpu-clock:u`) and then time under
   Windows. The commits of 21 November (`eac0131`)
   take 5% off Voordelta, a quarter off a run on an unstructured grid and a
-  quarter off a run with ST6 (benchmarks/speed-vs-upstream.md). With them
-  the fork runs Voordelta 3.2 times as fast as upstream on one core with
-  both built at `-O3`, 3.3 to 3.4 times with MPI on one to six processes
-  and 2.6 to 3.5 times with OpenMP, and 3.5 to 5.0 times as fast as
-  upstream as it builds itself (same day, source of `eac0131`, under
-  Windows on the performance cores; the OpenMP runs on four and six
-  threads spread by up to 40% because the laptop was in use).
+  quarter off a run with ST6 (benchmarks/speed-vs-upstream.md). With the
+  work of 22 November as well, the fork runs Voordelta 5.3 times as fast
+  as upstream on one core with both built at `-O3`, 5.0 to 5.5 times with
+  MPI on one to six processes and 5.2 to 5.6 times with OpenMP (5.6 to 6.0
+  if upstream ran as much slower as its anchor run that day), and 6.9 to
+  8.0 times as fast as upstream as it builds itself; on six threads it
+  runs the operational so-rp deck 8.2 times as fast as upstream at `-O3`
+  (23 November 2026, the default Release build of `d596a10` against the
+  upstream times of 21 November, checked with three anchor runs, under
+  Windows on the performance cores).
 
 ## Convergence: "converged" is not the same as "stopped changing"
 

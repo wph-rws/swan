@@ -6,8 +6,10 @@
 speed_vs_upstream.ps1 writes one summary-<series>.json per series, in RESULTS_DIR/<series>/. Besides
 the timings such a file holds the paths of the programs and the names of the busiest processes of the
 machine at that moment. This script keeps the timings, the logical CPUs, the power source and the load
-before and after, and leaves the rest out, so that the result can be kept with the source.
+before and after, and leaves the rest out, so that the result can be kept with the source. Where the
+series recorded how busy the logical CPUs were during each run, it keeps that for every run as well.
 """
+import csv
 import json
 import sys
 from pathlib import Path
@@ -27,6 +29,15 @@ for f in sorted(results.glob("*/summary-*.json")):
     }
     if j.get("residual"):
         entry["residual"] = j["residual"]
+    # The processor accounting of each run, when the series recorded it.
+    for runs in f.parent.glob("runs-*.csv"):
+        with runs.open(encoding="utf-8-sig", newline="") as handle:
+            rows = [r for r in csv.DictReader(handle) if r.get("busy_own_cpus")]
+        if rows:
+            entry["runs"] = [{"build": r["build"], "workers": int(r["workers"]), "seconds": float(r["seconds"]),
+                              "busy_own_cpus": float(r["busy_own_cpus"]),
+                              "busy_sibling_cpus": float(r["busy_sibling_cpus"]),
+                              "busy_other_cpus": float(r["busy_other_cpus"])} for r in rows]
     out[f.parent.name] = entry
 target.write_text(json.dumps(out, indent=1) + "\n")
 print(len(out), "series written to", target)

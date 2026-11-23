@@ -104,12 +104,13 @@ under Windows on the performance cores; the rounds of the measurement
 scatter by a few per cent, so neither number is precise). No general operational residual threshold has been set
 ([balance-residual-design.md](balance-residual-design.md)).
 
-**Speed against upstream.** On one core the fork is 4.6 times as fast as
-upstream with upstream's own default build, and 3.2 times as fast when both
-are built at `-O3`. On four OpenMP threads these factors are 4.0 and 2.9, and
-on four MPI processes 4.6 and 3.3 (21 November 2026, source of `eac0131`,
-the Voordelta example under Windows on the performance cores; a factor is
-good to about a tenth of its value). Against the fork before the speed work
+**Speed against upstream.** On one core the fork is 7.6 times as fast as
+upstream with upstream's own default build, and 5.3 times as fast when both
+are built at `-O3`. On four OpenMP threads these factors are 7.1 and 5.5, and
+on four MPI processes 6.9 and 5.0 (the default Release build of `d596a10` on
+23 November 2026 against the upstream times of 21 November 2026, the
+Voordelta example under Windows on the performance cores; a factor is good
+to about a tenth of its value). Against the fork before the speed work
 of November 2026 (`e68e9be`) the run time had halved or better on 15
 November (`2466aa4`) on every route that was timed, from 1.7 times on a deck
 with a strong current to 2.9 times on a nonstationary run; the commits since

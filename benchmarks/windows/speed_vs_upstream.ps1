@@ -29,6 +29,14 @@ The script does three things, each optional:
 Before and after, it records the power source and how busy the machine was.
 On a laptop, battery power makes these runs much slower: measure on mains.
 
+For every run it also records how busy the logical CPUs were while it ran,
+in whole CPUs: those of the run itself (busy_own_cpus in the runs file; N
+when N workers compute all the time), the other logical CPUs on the same
+physical cores (busy_sibling_cpus) and all the rest (busy_other_cpus). The
+last two are other programs. A slow run with a low first number was not
+pushed aside: its own workers stood still, waiting for each other or for
+the system.
+
 With -Kind openmp (the default) the fork must be an OpenMP build, and
 upstream an OpenMP or a serial build. The number of OpenMP threads is the
 number of logical CPUs a run gets. With -Kind mpi both must be MPI builds for
@@ -183,6 +191,36 @@ function Get-MachineState([string] $When) {
 }
 
 # ---------------------------------------------------------------------------
+# How busy every logical CPU is during a run. Windows keeps the idle time of
+# each logical CPU; the script reads it just before and just after the run.
+# From that it gives, in whole CPUs: how busy the CPUs of the run were (N
+# when N workers compute all the time), how busy the other logical CPUs on
+# the same physical cores were (the second hardware thread of each core; work
+# there slows the worker on that core), and how busy all remaining CPUs
+# were. The last two are other programs: a run with more than a few
+# hundredths there was not alone on its cores.
+function Get-CpuIdle {
+    $idle = @{}
+    foreach ($c in Get-CimInstance Win32_PerfRawData_PerfOS_Processor) {
+        if ($c.Name -match '^\d+$') { $idle[[int]$c.Name] = @([double]$c.PercentIdleTime, [double]$c.Timestamp_Sys100NS) }
+    }
+    $idle
+}
+function Get-CpuBusy($Before, $After, [int[]] $Cpus) {
+    $cores = @($Cpus | ForEach-Object { $cpuSets[$_].core })
+    $own = 0.0; $sibling = 0.0; $elsewhere = 0.0
+    foreach ($c in $After.Keys) {
+        $span = $After[$c][1] - $Before[$c][1]
+        if ($span -le 0) { continue }
+        $busy = [math]::Max(0.0, 1.0 - ($After[$c][0] - $Before[$c][0]) / $span)
+        if ($Cpus -contains $c) { $own += $busy }
+        elseif ($cpuSets.ContainsKey($c) -and ($cores -contains $cpuSets[$c].core)) { $sibling += $busy }
+        else { $elsewhere += $busy }
+    }
+    @([math]::Round($own, 2), [math]::Round($sibling, 2), [math]::Round($elsewhere, 2))
+}
+
+# ---------------------------------------------------------------------------
 # One run in a fresh copy of the deck directory. "start /affinity" creates the
 # process on the given logical CPUs, so that no thread runs elsewhere, even
 # for a moment. The time includes starting cmd, which takes a few hundredths
@@ -206,9 +244,11 @@ function Invoke-SwanRun([string] $Exe, [int[]] $Cpus, [string] $Name, [string] $
     $rankAffinity = ''
     if ($Kind -eq 'openmp') {
         $env:OMP_NUM_THREADS = "$($Cpus.Count)"
+        $idleBefore = Get-CpuIdle
         $clock = [Diagnostics.Stopwatch]::StartNew()
         cmd /c "cd /d `"$work`" && start `"`" /wait /b /affinity $hex `"$Exe`" > swan-stdout.txt 2>&1"
         $clock.Stop()
+        $idleAfter = Get-CpuIdle
         $exit = $LASTEXITCODE
     } else {
         # MPI: one process per logical CPU. mpiexec starts inside the mask of
@@ -223,6 +263,7 @@ function Invoke-SwanRun([string] $Exe, [int[]] $Cpus, [string] $Name, [string] $
             "/affinity $hex `"$MpiExec`" -n $($Cpus.Count) -affinity_layout 0 `"$Exe`" > swan-stdout.txt 2>&1")
         $startInfo.UseShellExecute = $false
         $launched = Get-Date
+        $idleBefore = Get-CpuIdle
         $clock = [Diagnostics.Stopwatch]::StartNew()
         $process = [Diagnostics.Process]::Start($startInfo)
         $ranks = @()
@@ -239,6 +280,7 @@ function Invoke-SwanRun([string] $Exe, [int[]] $Cpus, [string] $Name, [string] $
             try { $_.Refresh(); '{0:X}' -f [int64]$_.ProcessorAffinity } catch { 'ended' } }) -join ' '
         $process.WaitForExit()
         $clock.Stop()
+        $idleAfter = Get-CpuIdle
         $exit = $process.ExitCode
     }
 
@@ -266,10 +308,12 @@ function Invoke-SwanRun([string] $Exe, [int[]] $Cpus, [string] $Name, [string] $
         Write-Warning "$Name ended with exit code $exit, Errfile present: $errors; see $work"
     }
     $answer = (@($BlockFiles) + $TableFile | ForEach-Object { $sums[$_] }) -join '/'
+    $busy = Get-CpuBusy $idleBefore $idleAfter $Cpus
     [pscustomobject]@{
         series = $Label; build = ''; kind = ''; workers = $Cpus.Count; cpus = ($Cpus -join ' ')
         repetition = 0; seconds = [math]::Round($clock.Elapsed.TotalSeconds, 3); exit_code = $exit
         errfile = $errors; output_checksum = $answer; rank_affinity = $rankAffinity
+        busy_own_cpus = $busy[0]; busy_sibling_cpus = $busy[1]; busy_other_cpus = $busy[2]
     }
 }
 
@@ -297,7 +341,8 @@ if (-not $SkipSpeed) {
                 $r = Invoke-SwanRun $p[1] $CpuList[0..($n - 1)] "$($p[0])-$n" $null
                 $r.build = $p[0]; $r.kind = $Kind; $r.repetition = $rep
                 $runs.Add($r)
-                Write-Host ("{0,-9} {1} workers  rep {2}  {3,8:N2} s  {4}" -f $p[0], $n, $rep, $r.seconds, $r.output_checksum)
+                Write-Host ("{0,-9} {1} workers  rep {2}  {3,8:N2} s  busy {5:N2} own, {6:N2} sibling, {7:N2} other  {4}" -f $p[0], $n, $rep,
+                    $r.seconds, $r.output_checksum, $r.busy_own_cpus, $r.busy_sibling_cpus, $r.busy_other_cpus)
             }
         }
     }

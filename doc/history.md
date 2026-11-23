@@ -235,3 +235,25 @@ kept. They stand only as an account of the original work:
   prints 5 points there (4 of them the corners of one mesh) and 30 after the
   fix, but the print does not mark where a curve ends, so the text was left
   as it was.
+
+## Timings of 22 and 23 November 2026
+
+The commits of 22 and 23 November 2026 (`beeafae` to the last commit of
+23 November) were put in order on 23 November: one commit for each
+subject, with what was found later about a change in the commit of that
+change. The timings of those two days were made while the work went on,
+on builds of the source as it then was. Each of those builds has the
+source of a commit of this history, or differs from it as the table says;
+the documents and the scripts name that commit.
+
+| Build that was timed | Named as | How its source differs from that commit |
+|---|---|---|
+| the afternoon of 22 November (the Windows build `m22`) | `ceb9d7a` | In `SWSNL2` only the branch of the Patankar update without the redistribution budget multiplied by 1/SIGPI; the other divided, so a deck that asks for that budget rounded differently in the last bit. `SINTGRL` named its columns in an `ASSOCIATE`, which is the same program with gfortran. |
+| the evening of 22 November and the round of 23 November (the Windows builds `f22` and `m1123`) | `d596a10` | Without the three rules that keep `FREEZE` within what a deck asks for: [tol] at most a hundredth of [drel], not with `ANDERSON`, not on a repeating grid. No timed deck meets them; eight example decks and the operational so-rp deck give the same output byte for byte with and without them (23 November 2026, under Linux). In `f22` `SINTGRL` still had the `ASSOCIATE`. |
+
+The messages of `beeafae`, `66b794d` and `61d1d8b` also give timings under
+WSL2 of the parts of each commit, each against the source just before
+that part; those states are not in the history, and the numbers stand as
+an account of the work. The timings of the commits as they are in the
+history are those under Windows in
+[../benchmarks/speed-vs-upstream.md](../benchmarks/speed-vs-upstream.md).

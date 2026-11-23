@@ -1,0 +1,23 @@
+--- a/src/swancom1.f90	2026-11-23 10:03:45.543712400 +0100
++++ b/src/swancom1.f90	2026-11-23 10:03:45.594347100 +0100
+@@ -1722,8 +1722,19 @@
+    AC2(:,:,1) = 0.
+    COMPDA(1,JHS) = 0.
+    !$ NTHR_SWEEP = OMP_GET_NUM_THREADS()
++!
++!     The tiled wavefront serves all three propagation schemes. A tile
++!     starts when the tile before it in x and the tile before it in y are
++!     done, and those waited for theirs, so every upwind point along a row
++!     or a column is done, however narrow an edge tile is. That is all the
++!     schemes read from the new level: BSBT and SORDUP one and two points
++!     back, the S&L scheme three points back along each axis (SANDL). The
++!     diagonal and downstream points of the S&L stencil come from the old
++!     time level (AC1) only, and its old-level velocities (CAX1, CAY1) are
++!     private to the thread, so the order of the tiles does not change the
++!     answer.
+    !$ USE_TILED_SWEEP = NTHR_SWEEP.GT.1 .AND. .NOT.PARLL .AND. .NOT.ONED .AND. &
+-      !$ KREPTX.EQ.0 .AND. NPTST.EQ.0 .AND. PROPSC.LE.2 .AND. &
++      !$ KREPTX.EQ.0 .AND. NPTST.EQ.0 .AND. PROPSC.LE.3 .AND. &
+       !$ .NOT.(IWIND.EQ.8 .AND. IDRAG.EQ.6) .AND. MXC.GE.10 .AND. MYC.GE.10
+    IF ( IWIND.GE.3 .AND. NSTATC.EQ.0 .AND. ICOND.NE.4 ) THEN
+ !     --- first guess will be used
