@@ -57,14 +57,20 @@ before BF-57, whose test needs it.
 - **BF-04**: the fix is part of the module commit (`0f9877e`), because the
   old calls do not compile with module interfaces; its row came in the next
   commit that records it. Both carry the trailer.
+- **BF-73** and **BF-74**: the fixes are part of the module commit as well,
+  which gave `SWBIPM` and `DIFPAR` the argument types that their callers pass
+  without saying so. A review of the conversion found them on 23 November
+  2026; each got its row in a commit of its own, with the trailer. The
+  table names that commit, and the row says that the fix itself came with
+  the module commit.
 - **BF-09**: the repair, `ENSURE_FIELD_SIZE`, came with the fix of BF-08
   (`02e03f6`), which needed it for the same arrays; the commit of BF-09 adds
   the test and the row.
 
 ## Fixes without a test in their own commit
 
-For 54 of the 71 fixes the commit also adds or extends a test under `tests/`
-or `examples/`. For the other 17 it does not:
+For 56 of the 75 fixes the commit also adds or extends a test under `tests/`
+or `examples/`. For the other 19 it does not:
 
 - **The test is in the same commit, outside `tests/`.** BF-02 registers its
   CTest case `netcdf_mixed_block_output` in `CMakeLists.txt`; BF-17 adds
@@ -77,8 +83,8 @@ or `examples/`. For the other 17 it does not:
   BF-36 (`a7014ca`), BF-22 in BF-43 (`238bb84`) and BF-64 in BF-65
   (`67a62d1`). Those tests name the fix they guard.
 - **There is no regression test**, and the row in the bug-fix table says how
-  the defect was shown instead. BF-04 is caught by the compiler; BF-13 and
-  BF-18 were found with Valgrind; BF-20 and BF-33 with compiler warnings
+  the defect was shown instead. BF-04, BF-73 and BF-74 are caught by the
+  compiler; BF-13 and BF-18 were found with Valgrind; BF-20 and BF-33 with compiler warnings
   about uninitialised values; BF-08 by the runtime checks, shown by removing
   the fix by hand; BF-37 needs an exact floating-point value that a deck
   practically never gives; BF-38 changes a comment only.

@@ -477,6 +477,10 @@ and the history disagree; see [history.md](history.md).
 | BF-69 | `2db9a5d5f8` | Stop QCM cleanly when no waves come in over the boundary (BF-69) |
 | BF-70 | `7cc677e2e9` | Wait for every thread before filtering the De Wit biphase (BF-70) |
 | BF-71 | `9c8dcf8fe4` | Give every direction its quadruplet source term with a current (BF-71) |
+| BF-72 | `14c4d2527e` | Give a dry point no DCTA coupling, so that set-up cannot wake a NaN (BF-72) |
+| BF-73 | `e62b28bf89` | Record that SWBIPM read the boundary wave height as an integer (BF-73) |
+| BF-74 | `de077f367e` | Record that DIFPAR did not see obstacles with the Intel compiler (BF-74) |
+| BF-75 | `b7302729b6` | Let hcat refuse a negative halo and end its errors with exit code 1 (BF-75) |
 
 ## Appendix: BF-34 against the literature
 
