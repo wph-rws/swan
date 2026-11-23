@@ -2,14 +2,19 @@
 """Gate: a test point inside one MPI subdomain must not change the run.
 
 TEST POINTS counts only the points that lie in a process's own subdomain, so
-NPTST differs between processes. FREEZE (stationary) is off with a test
-point, and it decides which wave heights the processes exchange with their
-neighbours, so every process must make that choice alike: SWCOMP asks
-whether any process has a test point.
+NPTST differs between processes. Two choices of SWCOMP depend on whether
+there is a test point, and both decide on communication that every process
+must make alike, so SWCOMP asks whether any process has one:
 
-This gate runs the quick test with one test point on one process and on
-two, with a time limit, and checks that the two-process run ends and gives
-the wave heights of the one-process run.
+- a nonstationary step of one iteration under STOPC leaves out the accuracy
+  test (SWSTPC), which reduces over all processes, unless there is a test
+  point;
+- FREEZE (stationary) is off with a test point, and it decides which wave
+  heights the processes exchange with their neighbours.
+
+This gate runs a nonstationary deck and a stationary one, each with one test
+point, on one process and on two, with a time limit, and checks that the
+two-process run ends and gives the wave heights of the one-process run.
 
 Use as a gate:
     python3 tests/test_mpi_test_point.py --swan-executable EXE --mpi-exec mpiexec
@@ -28,8 +33,9 @@ import tempfile
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
+NONSTATIONARY = REPO / "examples" / "nonstationary" / "regular"
 STATIONARY = REPO / "examples" / "quick_test"
-TIME_LIMIT = 120          # s; the deck takes about a second
+TIME_LIMIT = 120          # s; both decks take about a second
 JACOBI_TOLERANCE = 0.05   # m, as in test_mpi_edges.py
 
 
@@ -45,14 +51,19 @@ def stage(work: Path, case: str) -> Path:
     if work.exists():
         shutil.rmtree(work)
     work.mkdir(parents=True)
-    shutil.copy2(STATIONARY / "bottom.bot", work / "bottom.bot")
-    deck = with_test_point((STATIONARY / "quick_test.swn").read_text(), "5 4")
+    if case == "nonstationary":
+        for name in ("bottom.bot", "wind.wnd"):
+            shutil.copy2(NONSTATIONARY / name, work / name)
+        deck = with_test_point((NONSTATIONARY / "nonstationary_regular.swn").read_text(), "5 4")
+    else:
+        shutil.copy2(STATIONARY / "bottom.bot", work / "bottom.bot")
+        deck = with_test_point((STATIONARY / "quick_test.swn").read_text(), "5 4")
     (work / "INPUT").write_text(deck)
     return work
 
 
 def block_name(case: str) -> str:
-    return "quick_test_hs.blk"
+    return "nonstationary_regular_hs.blk" if case == "nonstationary" else "quick_test_hs.blk"
 
 
 def run(exe: str, mpi_exec: str, flag: str, processes: int, work: Path) -> str | None:
@@ -86,7 +97,7 @@ def main() -> int:
     allowed = JACOBI_TOLERANCE if args.jacobi else 0.
 
     failures = []
-    for case in ("stationary",):
+    for case in ("nonstationary", "stationary"):
         blocks = {}
         for processes in (1, args.processes):
             work = stage(base / f"{case}-np{processes}", case)
@@ -106,7 +117,7 @@ def main() -> int:
     for failure in failures:
         print("FAIL:", failure)
     if not failures:
-        print(f"the deck ends on 1 and {args.processes} processes with a test point, "
+        print(f"both decks end on 1 and {args.processes} processes with a test point, "
               "with the same wave heights")
     return 1 if failures else 0
 

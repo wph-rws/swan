@@ -20,7 +20,7 @@ ALLOWED = {
     "test_output_t": {"SOURCE", "SWOMPU", "SWANCOMPUNSTRUC"},
     "source_budget_t": {"SOURCE", "QCSOURCE", "SWOMPU", "SWANCOMPUNSTRUC"},
     "iteration_cache_t": {"SWOMPU", "SWCOMP"},
-    "system_matrix_t": {"ACTION", "SOLMAT", "SOLMT1", "SOLPRE", "SWSIP", "SWSIP_SOLVE", "SWOMPU",
+    "system_matrix_t": {"ACTION", "SOLMAT", "SOLMT1", "SOLPRE", "SWSIP", "SWOMPU",
                         "SWANCOMPUNSTRUC"},
 }
 

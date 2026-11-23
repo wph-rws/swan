@@ -520,6 +520,10 @@ if( BUILD_TESTING )
   target_link_libraries( test_breaker_index PRIVATE swan${VERSION} )
   add_test( NAME breaker_index COMMAND test_breaker_index )
 
+  add_executable( test_swsip_safety tests/test_swsip_safety.f90 )
+  target_link_libraries( test_swsip_safety PRIVATE swan${VERSION} )
+  add_test( NAME swsip_safety COMMAND test_swsip_safety )
+
   # The fork keeps no thread-private module variables, because the Windows
   # compiler does not always compile them correctly (doc/thread-state-manifest.md).
   # A THREADPRIVATE or COPYIN directive therefore has to fail a build, and so
@@ -657,6 +661,16 @@ if( BUILD_TESTING )
     COMMAND ${CMAKE_COMMAND} -E env ${SWAN_PYTEST_ENVIRONMENT}
             ${Python3_EXECUTABLE} -m pytest
             ${CMAKE_SOURCE_DIR}/tests/test_dcta_dry_points.py -q
+  )
+
+  # A system SIP cannot solve must not be replaced by the direct solution of
+  # the fast path in SWSIP (a whole deck; tests/test_swsip_safety.f90 tests
+  # the solver on its own).
+  add_test(
+    NAME swsip_blocking
+    COMMAND ${CMAKE_COMMAND} -E env ${SWAN_PYTEST_ENVIRONMENT}
+            ${Python3_EXECUTABLE} -m pytest
+            ${CMAKE_SOURCE_DIR}/tests/test_swsip_blocking.py -q
   )
 
   add_test(
@@ -961,7 +975,8 @@ if( BUILD_TESTING )
     set_tests_properties( mpi_edges PROPERTIES RUN_SERIAL TRUE TIMEOUT 300 )
 
     # A test point inside one subdomain: every process must make the same
-    # exchanges (FREEZE).
+    # exchanges and reductions (FREEZE, and the skipped accuracy test of a
+    # nonstationary step).
     add_test(
       NAME mpi_test_point
       COMMAND ${Python3_EXECUTABLE}

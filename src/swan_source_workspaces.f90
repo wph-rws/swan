@@ -136,6 +136,7 @@ module swan_source_workspaces
 !     stationary run uses second-generation wind (see SWCOMP).
       logical :: wind_valid = .false.
       real :: wind10 = 0., thetaw = 0., fpm = 0., ufric = 0.
+      real :: wx = 0., wy = 0.
       integer :: idwmin = 0, idwmax = 0, iwind = -1, idrag = -1
    end type iteration_cache_t
 
@@ -159,6 +160,16 @@ module swan_source_workspaces
 
    type :: structured_thread_workspace_t
       type(source_workspace_t) :: source
+!     Persistent per-thread sweep scratch reused across nonstationary time
+!     steps so SWCOMP avoids repeated allocation and page faults per step.
+      real, allocatable :: cax(:,:,:), cay(:,:,:), cax1(:,:,:), cay1(:,:,:)
+      real, allocatable :: cas(:,:,:), cad(:,:,:)
+      real, allocatable :: cgo(:,:), cgo1(:,:), kwave(:,:), dmw(:,:)
+      real, allocatable :: urmstop(:)
+      real, allocatable :: swmatr(:,:,:), alimw(:,:), obredf(:,:,:), reflso(:,:)
+      logical, allocatable :: lswmat(:,:,:), groww(:), anywnd(:)
+   contains
+   procedure :: ensure_sweep => ensure_structured_sweep
    end type structured_thread_workspace_t
 
    type :: unstructured_thread_workspace_t
@@ -200,6 +211,49 @@ subroutine ensure_structured(self, count)
    end if
    allocate(self%structured(count))
 end subroutine ensure_structured
+
+subroutine ensure_structured_sweep(self, mdc, msc, mcgrd, micmax, mswmatr, mlswmat)
+   class(structured_thread_workspace_t), intent(inout) :: self
+   integer, intent(in) :: mdc, msc, mcgrd, micmax, mswmatr, mlswmat
+   logical :: same
+
+   same = allocated(self%cax) .and. allocated(self%urmstop) .and. allocated(self%swmatr)
+   if (same) then
+      same = size(self%cax,1) == mdc .and. size(self%cax,2) == msc .and. &
+         size(self%cax,3) == micmax .and. size(self%urmstop) == mcgrd .and. &
+         size(self%swmatr,3) == mswmatr .and. size(self%lswmat,3) == mlswmat
+   end if
+   if (same) return
+
+   if (allocated(self%cax))     deallocate(self%cax)
+   if (allocated(self%cay))     deallocate(self%cay)
+   if (allocated(self%cax1))    deallocate(self%cax1)
+   if (allocated(self%cay1))    deallocate(self%cay1)
+   if (allocated(self%cas))     deallocate(self%cas)
+   if (allocated(self%cad))     deallocate(self%cad)
+   if (allocated(self%cgo))     deallocate(self%cgo)
+   if (allocated(self%cgo1))    deallocate(self%cgo1)
+   if (allocated(self%kwave))   deallocate(self%kwave)
+   if (allocated(self%dmw))     deallocate(self%dmw)
+   if (allocated(self%urmstop)) deallocate(self%urmstop)
+   if (allocated(self%swmatr))  deallocate(self%swmatr)
+   if (allocated(self%lswmat))  deallocate(self%lswmat)
+   if (allocated(self%alimw))   deallocate(self%alimw)
+   if (allocated(self%groww))   deallocate(self%groww)
+   if (allocated(self%anywnd))  deallocate(self%anywnd)
+   if (allocated(self%obredf))  deallocate(self%obredf)
+   if (allocated(self%reflso))  deallocate(self%reflso)
+
+   allocate(self%cax(mdc,msc,micmax), self%cay(mdc,msc,micmax))
+   allocate(self%cax1(mdc,msc,micmax), self%cay1(mdc,msc,micmax))
+   allocate(self%cas(mdc,msc,micmax), self%cad(mdc,msc,micmax))
+   allocate(self%cgo(msc,micmax), self%cgo1(msc,micmax))
+   allocate(self%kwave(msc,micmax), self%dmw(msc,micmax))
+   allocate(self%urmstop(mcgrd))
+   allocate(self%swmatr(mdc,msc,mswmatr), self%lswmat(mdc,msc,mlswmat))
+   allocate(self%alimw(mdc,msc), self%groww(mdc*msc), self%anywnd(mdc))
+   allocate(self%obredf(mdc,msc,2), self%reflso(mdc,msc))
+end subroutine ensure_structured_sweep
 
 subroutine release_dia_workspace(self)
 !     Mirror of the per-thread DEALLOCATE block that SWCOMP and

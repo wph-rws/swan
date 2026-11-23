@@ -72,7 +72,7 @@ module swan_numerics
    public :: ITERMX, MXITST, MXITNS
    public :: ACUPDA, BRESCL, BNDCHK
    public :: NCOMPT, RCOMPT, RUNMADE
-   public :: LADDS, LSETUP, LSRFB, LSPNAR, LBOTMO
+   public :: LADDS, LSETUP, LSRFB, LSPNAR, LBOTMO, LDHS
    public :: DSHAPE, FSHAPE, SPPARM, RDCOEF
    public :: NUMOBS
    public :: MNUMS, MSPPAR
@@ -118,6 +118,9 @@ module swan_numerics
 !     LBOTMO : whether an output quantity needs the orbital motion near
 !              the bottom (UBOT, URMS or TMBOT)
    logical :: LBOTMO = .FALSE.
+!     LDHS   : whether an output quantity needs the iteration changes
+!              DHS or DRTM01
+   logical :: LDHS = .FALSE.
    integer :: LSETUP
    logical :: LSRFB, LSPNAR
 

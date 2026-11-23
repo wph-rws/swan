@@ -99,7 +99,7 @@ module swan_computation
    public :: PHILIM, RESCALE, SWSIP, SWSIP_WORKSPACE, SWDEPCHK
    public :: CLEAR_SWSIP_WORKSPACE, SWSIP_WORKSPACE_IS_CLEAR
 !  Work arrays of SWSIP, one set for every OpenMP thread (SWSIP_WORKSPACE)
-   REAL, ALLOCATABLE :: SIP_WORK(:,:,:,:), SIP_ROWS(:,:,:)
+   REAL, ALLOCATABLE :: SIP_WORK(:,:,:,:), SIP_ROWS(:,:,:), SIP_PACK(:,:)
    INTEGER, ALLOCATABLE :: SIP_BOUNDS(:,:,:)
 contains
 
@@ -954,21 +954,6 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
    TYPE(spectral_window_t) :: SPECTRAL_WINDOW
    TYPE(iteration_cache_t) :: ITERATION_CACHE
 
-   REAL, DIMENSION(:,:,:), ALLOCATABLE :: CAX,CAY,CAX1,CAY1, &
-      CAS,CAD
-
-   REAL, DIMENSION(:,:), ALLOCATABLE :: CGO,KWAVE,DMW
-
-!     URMSTOP : orbital velocity at the surface for the ST6 swell
-!               dissipation; SINTGRL sets the element of a grid point and
-!               SOURCE reads it in the same visit. Every thread has one,
-!               made once: as a local array of SWOMPU it was made anew,
-!               with an element for every grid point, at every visit to a
-!               grid point.
-   REAL, DIMENSION(:), ALLOCATABLE :: URMSTOP
-
-   REAL, DIMENSION(:,:), ALLOCATABLE :: ALIMW
-
    REAL, DIMENSION(:,:,:), ALLOCATABLE, TARGET :: MEMNL4
    REAL, DIMENSION(:,:,:), ALLOCATABLE, TARGET :: MEMBRG
    REAL, DIMENSION(:,:,:), ALLOCATABLE, TARGET :: MEMQCM
@@ -976,8 +961,6 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
    REAL, DIMENSION(:,:,:), ALLOCATABLE, TARGET :: MEMSINA
    REAL, DIMENSION(:,:,:), ALLOCATABLE, TARGET :: MEMSINB
 
-   REAL, DIMENSION(:,:,:), ALLOCATABLE :: OBREDF
-   REAL, DIMENSION(:,:), ALLOCATABLE :: REFLSO
    REAL, DIMENSION(:,:,:), ALLOCATABLE :: FBD
 
    REAL, DIMENSION(:), ALLOCATABLE :: HSAC1,HSAC2,SACC1,SACC2
@@ -985,7 +968,7 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
 !     iteration, QUIET whose wave height changed less than FREEZE_TOL in the
 !     last one; FREEZE_ON whether the option applies to this computation
    LOGICAL, DIMENSION(:), ALLOCATABLE :: FROZEN, QUIET
-   LOGICAL :: FREEZE_ON
+   LOGICAL :: FREEZE_ON, NEED_ACC
    REAL :: FREEZE_TOL
    INTEGER :: NFROZEN, IXN, IYN, IPN, NPTST_ANY
    REAL, DIMENSION(:), ALLOCATABLE :: HSAC0,HSDIFC
@@ -993,18 +976,7 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
 
    REAL, DIMENSION(:,:), ALLOCATABLE :: SETPDA
 
-   LOGICAL, DIMENSION(:), ALLOCATABLE :: GROWW
-
-   LOGICAL, DIMENSION(:), ALLOCATABLE :: ANYWND
-
    REAL, ALLOCATABLE :: SWTSDA(:,:,:,:)
-
-!     SWMATR and LSWMAT replace the single array SWMATR                   40.22
-!     that is equivalenced to the logical array LSWMATR                   40.22
-!     in the subroutine SWOMPU.                                           40.22
-   REAL, DIMENSION(:,:,:), ALLOCATABLE :: SWMATR
-
-   LOGICAL, DIMENSION(:,:,:), ALLOCATABLE :: LSWMAT
 
    REAL, DIMENSION(:,:), ALLOCATABLE :: QTL1, QTL2
 
@@ -1171,14 +1143,23 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
 !     The balance residual keeps the defect of a point left out from its
 !     last computation. Elsewhere every point is computed in every
 !     iteration.
-!     NPTST counts the test points of this MPI process only. FREEZE
-!     decides on exchanges that every process must make alike, so it asks
-!     whether any process has one.
+!     NPTST counts the test points of this MPI process only. FREEZE and the
+!     choice of NEED_ACC below decide on exchanges and reductions that every
+!     process must make alike, so they ask whether any process has one.
    NPTST_ANY = NPTST
    CALL SWREDUCE (NPTST_ANY, 1, SWMAX)
    FREEZE_ON = PNUMS(PNUMS_FREEZE).GT.0. .AND. NSTATC.EQ.0 .AND. NPTST_ANY.EQ.0 .AND. &
       .NOT.PNUMS(PNUMS_EXTRAP).GT.0. .AND. .NOT.PNUMS(PNUMS_AAM).GT.0. .AND. &
       KREPTX.EQ.0
+!     NEED_ACC says whether SWSTPC (or SACCUR) runs after each iteration.
+!     A nonstationary step of one iteration under STOPC reads its result
+!     only for the output of DHSIGN or DRTM01, at a test point, and for
+!     the breaker index of BKD, which stops changing once the accuracy of
+!     [bkdacc] is reached; otherwise it is left out.
+   NEED_ACC = .NOT.(NSTATC.EQ.1 .AND. ITERMX.EQ.1 .AND. PNUMS(PNUMS_STOPTY).EQ.1. .AND. &
+      .NOT.LDHS .AND. .NOT.FREEZE_ON .AND. NPTST_ANY.EQ.0 .AND. ITEST.LT.10 .AND. &
+      .NOT.(MODGAM .AND. ISURF.EQ.6))
+   ACCUR = 0.
 !     A point counts as settled when its wave height changes a hundred
 !     times less than the stopping criterion of the deck allows, and never
 !     by more than [tol]: with the default [drel] of 0.01 that is the
@@ -1374,9 +1355,15 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
 !     path, because the old and the new time level each have their own mud
 !     thickness and the cache holds only the new one.
 
-   CALL prop_cache_reset()
-   IF ( .NOT.DYNDEP .AND. LSETUP.EQ.0 .AND. (NSTATC.EQ.0 .OR. IMUD.NE.1) ) THEN
-      CALL SWAPRE ( COMPDA(1,JDP2), COMPDA(1,JMUDL2), SPCSIG )
+   IF ( LSETUP.EQ.0 ) THEN
+      IF ( PROPSC.EQ.3 .AND. NSTATC.GT.0 .AND. (DYNDEP .OR. IMUD.EQ.1) ) THEN
+         CALL SWAPRE ( COMPDA(1,JDP2), COMPDA(1,JMUDL2), SPCSIG, &
+            DEP_OLD=COMPDA(1,JDP1), MUDL_OLD=COMPDA(1,JMUDL1) )
+      ELSE
+         CALL SWAPRE ( COMPDA(1,JDP2), COMPDA(1,JMUDL2), SPCSIG )
+      END IF
+   ELSE
+      CALL prop_cache_reset()
    ENDIF
 
 !----------------------------------------------------------------------   40.31
@@ -1437,11 +1424,8 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
    RDFSIN = RDFSIN_MASTER
    !$OMP PARALLEL DEFAULT(SHARED) &
       !$OMP PRIVATE(ITER, SWPDIR, ISWP, IX, IY, II, IJ, IK, THREAD_INDEX) &
-      !$OMP PRIVATE(CAX, CAY, CAX1, CAY1, CAS, CAD, CGO, KWAVE, DMW, URMSTOP) &
-      !$OMP PRIVATE(SWMATR, LSWMAT, ALIMW, GROWW, IDCMIN, IDCMAX) &
-      !$OMP PRIVATE(ISCMIN, ISCMAX, SPECTRAL_WINDOW, ITERATION_CACHE) &
-      !$OMP PRIVATE(ANYWND, OBREDF, OBST_DIRTY) &
-      !$OMP PRIVATE(REFLSO, INOCNT, FBD) &
+      !$OMP PRIVATE(IDCMIN, IDCMAX, ISCMIN, ISCMAX, SPECTRAL_WINDOW, ITERATION_CACHE) &
+      !$OMP PRIVATE(OBST_DIRTY, INOCNT, FBD) &
       !$OMP PRIVATE(IP,IDC,ISC,IGP_SWEEP) &
       !$OMP PRIVATE(I1GRD,I2GRD,I1MYC,I2MYC) &
       !$OMP PRIVATE(JDUM,ROW_ACTIVE,STOP_REQUESTED,SWEEP_LAYOUT) &
@@ -1484,25 +1468,10 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
 !     Begin allocate private arrays.                                      40.22
 !----------------------------------------------------------------------   40.22
 
-   ALLOCATE(CAX(MDC,MSC,MICMAX))
-   ALLOCATE(CAY(MDC,MSC,MICMAX))
-   ALLOCATE(CAX1(MDC,MSC,MICMAX))
-   ALLOCATE(CAY1(MDC,MSC,MICMAX))
-   ALLOCATE(CAS(MDC,MSC,MICMAX))
-   ALLOCATE(CAD(MDC,MSC,MICMAX))
-   ALLOCATE(CGO(MSC,MICMAX))
-   ALLOCATE(KWAVE(MSC,MICMAX))
-   ALLOCATE(DMW(MSC,MICMAX))
-   ALLOCATE(URMSTOP(MCGRD))
-   URMSTOP = 0.
-!     Since SWMATR has been broken up into a real array(SWMATR) and a     40.22
-!     logical array(LSWMAT), the size of each array has been adjusted     40.22
-!     to MSWMATR(x-2) and MLSWMAT(2) instead of the original equivalenced 40.22
-!     array with a size of MSWMAT(x).                                     40.22
-   ALLOCATE(SWMATR(MDC,MSC,MSWMATR))
-   ALLOCATE(LSWMAT(MDC,MSC,MLSWMAT))
-   ALLOCATE(ALIMW(MDC,MSC))
-   ALLOCATE(GROWW(MDC*MSC))
+!     Reuse persistent per-thread sweep scratch across nonstationary steps.
+   CALL THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%ensure_sweep( &
+      MDC, MSC, MCGRD, MICMAX, MSWMATR, MLSWMAT)
+   THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%urmstop = 0.
    ALLOCATE(IDCMIN(MSC))
    ALLOCATE(IDCMAX(MSC))
    ALLOCATE(ISCMIN(MDC))
@@ -1568,17 +1537,11 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
       ALLOCATE(QTL2(0,0))
    ENDIF
 
-!     *** for wind, indicating a bin inside the wind region     ***
-
-   ALLOCATE(ANYWND(MDC))
-
 !     *** for obstacles, to store the transmission coefficients ***
 !     *** and contribution to the source terms                  ***
 
-   ALLOCATE(OBREDF(MDC,MSC,2))
-   ALLOCATE(REFLSO(MDC,MSC))
-   OBREDF = 1.
-   REFLSO = 0.
+   THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%obredf = 1.
+   THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%reflso = 0.
    OBST_DIRTY = .FALSE.
 
 !     *** for Bragg scattering, bottom spectrum needs to be stored        41.80
@@ -1670,17 +1633,18 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
 !     Begin initialization of private arrays.                             40.31
 !----------------------------------------------------------------------   40.31
 
-   CAX    = 0.
-   CAY    = 0.
-   CAX1   = 0.
-   CAY1   = 0.
-   CAS    = 0.
-   CAD    = 0.
-   CGO    = 0.
-   KWAVE  = 0.
-   DMW    = 0.
-   SWMATR = 0.
-   ALIMW  = 0.
+   THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%cax    = 0.
+   THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%cay    = 0.
+   THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%cax1   = 0.
+   THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%cay1   = 0.
+   THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%cas    = 0.
+   THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%cad    = 0.
+   THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%cgo    = 0.
+   THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%cgo1   = 0.
+   THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%kwave  = 0.
+   THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%dmw    = 0.
+   THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%swmatr = 0.
+   THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%alimw  = 0.
    IF ( IQUAD.GE.1 ) THEN
       THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%SOURCE%DIA%UE   = 0.
       THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%SOURCE%DIA%SA1  = 0.
@@ -1726,11 +1690,13 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
 !     *** has been reached                                    ***
 !     *** This is done in parallel within OpenMP environment  ***         40.31
 !
-   IF (timing_enabled) CALL SWTSTA(102)
-   CALL INSAC (AC2               ,SPCSIG          ,COMPDA(1,JDP2)  , &
-      HSAC2             ,SACC2           ,KGRPNT          , &
-      I1MYC             ,I2MYC                            )
-   IF (timing_enabled) CALL SWTSTO(102)
+   IF (NEED_ACC) THEN
+      IF (timing_enabled) CALL SWTSTA(102)
+      CALL INSAC (AC2               ,SPCSIG          ,COMPDA(1,JDP2)  , &
+         HSAC2             ,SACC2           ,KGRPNT          , &
+         I1MYC             ,I2MYC                            )
+      IF (timing_enabled) CALL SWTSTO(102)
+   END IF
 !
 !     *** To obtain a first estimate of energy density in a    ***
 !     *** gridpoint considered we run the SWAN model (in case  ***
@@ -2190,10 +2156,28 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
                      !$ IF (FROZEN(IGP_SWEEP)) CYCLE
                      !$ IF (timing_enabled) CALL SWTSTA(104)
                      !$ CALL SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, default_time_context%DT, XIS, &
-                        !$ SWTSDA, INOCNT, AC2, COMPDA, SPCDIR, SPCSIG, XYTST, ITER, CGO, CAX, CAY, &
-                        !$ CAS, CAD, SWMATR, LSWMAT, KWAVE, DMW, ALIMW, GROWW, ITERATION_CACHE, QTL1, &
-                        !$ QTL2, SPECTRAL_WINDOW, ANYWND, AC1, IT, XCGRID, YCGRID, KGRPNT, CROSS, &
-                        !$ OBREDF, REFLSO, OBST_DIRTY, FBD, ISLMIN, NFLIM, NRSCAL, URMSTOP, CAX1, CAY1, DIFFR, TRIADS, &
+                        !$ SWTSDA, INOCNT, AC2, COMPDA, SPCDIR, SPCSIG, XYTST, ITER, &
+                        !$ THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%cgo, &
+                        !$ THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%cgo1, &
+                        !$ THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%cax, &
+                        !$ THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%cay, &
+                        !$ THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%cas, &
+                        !$ THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%cad, &
+                        !$ THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%swmatr, &
+                        !$ THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%lswmat, &
+                        !$ THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%kwave, &
+                        !$ THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%dmw, &
+                        !$ THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%alimw, &
+                        !$ THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%groww, &
+                        !$ ITERATION_CACHE, QTL1, QTL2, SPECTRAL_WINDOW, &
+                        !$ THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%anywnd, &
+                        !$ AC1, IT, XCGRID, YCGRID, KGRPNT, CROSS, &
+                        !$ THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%obredf, &
+                        !$ THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%reflso, &
+                        !$ OBST_DIRTY, FBD, ISLMIN, NFLIM, NRSCAL, &
+                        !$ THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%urmstop, &
+                        !$ THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%cax1, &
+                        !$ THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%cay1, DIFFR, TRIADS, &
                         !$ SNL4, SPECTRAL_POWERS, THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%SOURCE%WCAP, &
                         !$ THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%SOURCE%DIA, &
                         !$ THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%SOURCE%FFT, BALANCE_RESIDUAL, &
@@ -2287,10 +2271,28 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
 !
                      IF (timing_enabled) CALL SWTSTA(104)
                      CALL SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, default_time_context%DT, XIS, &
-                           SWTSDA, INOCNT, AC2, COMPDA, SPCDIR, SPCSIG, XYTST, ITER, CGO, CAX, CAY, &
-                           CAS, CAD, SWMATR, LSWMAT, KWAVE, DMW, ALIMW, GROWW, ITERATION_CACHE, QTL1, &
-                           QTL2, SPECTRAL_WINDOW, ANYWND, AC1, IT, XCGRID, YCGRID, KGRPNT, CROSS, &
-                           OBREDF, REFLSO, OBST_DIRTY, FBD, ISLMIN, NFLIM, NRSCAL, URMSTOP, CAX1, CAY1, DIFFR, TRIADS, &
+                           SWTSDA, INOCNT, AC2, COMPDA, SPCDIR, SPCSIG, XYTST, ITER, &
+                           THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%cgo, &
+                           THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%cgo1, &
+                           THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%cax, &
+                           THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%cay, &
+                           THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%cas, &
+                           THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%cad, &
+                           THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%swmatr, &
+                           THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%lswmat, &
+                           THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%kwave, &
+                           THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%dmw, &
+                           THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%alimw, &
+                           THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%groww, &
+                           ITERATION_CACHE, QTL1, QTL2, SPECTRAL_WINDOW, &
+                           THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%anywnd, &
+                           AC1, IT, XCGRID, YCGRID, KGRPNT, CROSS, &
+                           THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%obredf, &
+                           THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%reflso, &
+                           OBST_DIRTY, FBD, ISLMIN, NFLIM, NRSCAL, &
+                           THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%urmstop, &
+                           THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%cax1, &
+                           THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%cay1, DIFFR, TRIADS, &
                            SNL4, SPECTRAL_POWERS, THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%SOURCE%WCAP, &
                            THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%SOURCE%DIA, &
                            THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%SOURCE%FFT, BALANCE_RESIDUAL, &
@@ -2495,23 +2497,25 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
 !       *** check if numerical accuracy has been reached       ***
 !       *** this is done in parallel within OpenMP environment ***        40.31
 !
-      IF (timing_enabled) CALL SWTSTA(102)
-      IF (PNUMS(PNUMS_STOPTY).EQ.0.) THEN
-         CALL SACCUR (COMPDA(1,JDP2),KGRPNT          , &
-            XYTST           , &
-            AC2             ,SPCSIG          ,ACCUR           , &
-            HSAC1           ,HSAC2           ,SACC1           , &
-            SACC2           ,COMPDA(1,JDHS)  ,COMPDA(1,JDTM)  , &
-            I1MYC           ,I2MYC           ,TESTFL          )
-      ELSE IF (PNUMS(PNUMS_STOPTY).EQ.1.) THEN
-         CALL SWSTPC ( HSAC0         ,HSAC1           ,HSAC2 , &
-            SACC0         ,SACC1           ,SACC2 , &
-            HSDIFC        ,TMDIFC          , &
-            COMPDA(1,JDHS),COMPDA(1,JDTM)  , &
-            COMPDA(1,JDP2),ACCUR           , &
-            I1MYC         ,I2MYC           )
+      IF (NEED_ACC) THEN
+         IF (timing_enabled) CALL SWTSTA(102)
+         IF (PNUMS(PNUMS_STOPTY).EQ.0.) THEN
+            CALL SACCUR (COMPDA(1,JDP2),KGRPNT          , &
+               XYTST           , &
+               AC2             ,SPCSIG          ,ACCUR           , &
+               HSAC1           ,HSAC2           ,SACC1           , &
+               SACC2           ,COMPDA(1,JDHS)  ,COMPDA(1,JDTM)  , &
+               I1MYC           ,I2MYC           ,TESTFL          )
+         ELSE IF (PNUMS(PNUMS_STOPTY).EQ.1.) THEN
+            CALL SWSTPC ( HSAC0         ,HSAC1           ,HSAC2 , &
+               SACC0         ,SACC1           ,SACC2 , &
+               HSDIFC        ,TMDIFC          , &
+               COMPDA(1,JDHS),COMPDA(1,JDTM)  , &
+               COMPDA(1,JDP2),ACCUR           , &
+               I1MYC         ,I2MYC           )
+         END IF
+         IF (timing_enabled) CALL SWTSTO(102)
       END IF
-      IF (timing_enabled) CALL SWTSTO(102)
 !
 !----------------------------------------------------------------------   40.31
 !     Begin master thread region.                                         40.31
@@ -2691,27 +2695,10 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
    DEALLOCATE(IDCMAX)
    DEALLOCATE(ISCMIN)
    DEALLOCATE(ISCMAX)
-   DEALLOCATE(CGO)
-   DEALLOCATE(KWAVE)
-   DEALLOCATE(DMW)
-   DEALLOCATE(URMSTOP)
-   DEALLOCATE(CAX)
-   DEALLOCATE(CAY)
-   DEALLOCATE(CAS)
-   DEALLOCATE(CAD)
-   DEALLOCATE(CAX1)
-   DEALLOCATE(CAY1)
-   DEALLOCATE(ALIMW)
    CALL THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%SOURCE%DIA%RELEASE()
    DEALLOCATE(QTL1)
    DEALLOCATE(QTL2)
-   DEALLOCATE(OBREDF)
-   DEALLOCATE(REFLSO)
-   DEALLOCATE(GROWW)
-   DEALLOCATE(ANYWND)
    DEALLOCATE(FBD)
-   DEALLOCATE(SWMATR)
-   DEALLOCATE(LSWMAT)
    CALL THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%SOURCE%FFT%RELEASE()
    IF (timing_enabled) CALL SWTSTO(101)
 !----------------------------------------------------------------------   40.22
@@ -2744,7 +2731,6 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
       IF (SCREEN.NE.PRINTF .AND. IAMMASTER) CALL ANDERSON%write_summary(SCREEN)
       CALL ANDERSON%release()
    END IF
-   CALL prop_cache_reset()
 
 !     Print message when the solver did not converge in setup calculation
 
@@ -2816,7 +2802,7 @@ end subroutine SWCOMP
 !************************************************************************
 
 SUBROUTINE SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, DT, XIS, SWTSDA, INOCNV, AC2, COMPDA, SPCDIR, &
-      SPCSIG, XYTST, ITER, CGO, CAX, CAY, CAS, CAD, SWMATR, LSWMAT, KWAVE, DMW, ALIMW, GROWW, &
+      SPCSIG, XYTST, ITER, CGO, CGO1, CAX, CAY, CAS, CAD, SWMATR, LSWMAT, KWAVE, DMW, ALIMW, GROWW, &
       ITERATION_CACHE, QTL1, QTL2, WINDOW, ANYWND, AC1, IT, XCGRID, YCGRID, KGRPNT, CROSS, OBREDF, &
       REFLSO, OBST_DIRTY, FBD, ISLMIN, NFLIM, NRSCAL, URMSTOP, CAX1, CAY1, DIFFR, TRIADS, SNL4, SPECTRAL_POWERS, &
       WCAP_WORKSPACE, DIA_WORKSPACE, FFT_WORKSPACE, BALANCE_RESIDUAL, TESTFL, RDFSIN)
@@ -3315,7 +3301,7 @@ SUBROUTINE SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, DT, XIS, SWTSDA, INOCNV, 
    LOGICAL  SL_SAME_LEVELS
 !     FULL_SPROXY    : whether the propagation velocities are worked out
 !                      for all bins at all points of the stencil
-   LOGICAL  FULL_SPROXY
+   LOGICAL  FULL_SPROXY, OLD_DEP_SAME, DIRECT_ADV, NEED_OLD_CGO, NEED_CAX_IS2
 
    INTEGER :: XYTST(2*NPTST)
    INTEGER :: KGRPNT(MXC,MYC)
@@ -3329,6 +3315,7 @@ SUBROUTINE SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, DT, XIS, SWTSDA, INOCNV, 
    REAL, TARGET :: COMPDA(MCGRD,MCMVAR)
 !     Changed ICMAX to MICMAX, since MICMAX doesn't vary over gridpoint   40.22
    REAL  :: CGO(MSC,MICMAX)          , &
+      CGO1(MSC,MICMAX)         , &
       CAX(MDC,MSC,MICMAX)      , &
       CAY(MDC,MSC,MICMAX)      , &
       CAX1(MDC,MSC,MICMAX)     , &
@@ -3680,43 +3667,33 @@ SUBROUTINE SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, DT, XIS, SWTSDA, INOCNV, 
 !     A test point keeps the two computations, because each of them
 !     writes test output.
 
-   SL_SAME_LEVELS = PROPSL.EQ.3 .AND. NSTATC.GT.0 .AND. prop_cache_valid .AND. &
+   FULL_SPROXY = TESTFL .OR. (ICOND.NE.4 .AND. ITER.EQ.1 .AND. NSTATC.EQ.0)
+   OLD_DEP_SAME = .NOT.DYNDEP .AND. IMUD.NE.1 .AND. prop_cache_valid
+   SL_SAME_LEVELS = PROPSL.EQ.3 .AND. NSTATC.GT.0 .AND. OLD_DEP_SAME .AND. &
       ICUR.EQ.0 .AND. .NOT.TESTFL
+   DIRECT_ADV = .NOT.FULL_SPROXY .AND. KSPHER.EQ.0 .AND. IDIFFR.EQ.0 .AND. &
+      MDC.LE.256 .AND. .NOT.BUDGET_AT(st_kc(1)) .AND. &
+      (PROPSL.EQ.3 .OR. (PROPSL.EQ.2 .AND. ICUR.EQ.0) .OR. &
+      (PROPSL.EQ.1 .AND. NUMOBS.EQ.0))
+   NEED_OLD_CGO = PROPSL.EQ.3 .AND. NSTATC.GT.0 .AND. .NOT.SL_SAME_LEVELS .AND. &
+      (.NOT.OLD_DEP_SAME .OR. TESTFL)
 
-   IF (PROPSL.EQ.3 .AND. NSTATC.GT.0 .AND. .NOT.SL_SAME_LEVELS) THEN
-
-!         calculate propagation velocities for old time level             40.13
-!         (needed for S&L scheme nonstationary)                           40.13
-!
-!         COMPDA(1,JDP2) is dep2 ;change to..dep1 which is COMPDA(1,JDP1) 33.08
-!         COMPDA(1,JVX2) is ux2  ;change to..ux1 which is COMPDA(1,JVX1)  33.08
-!         COMPDA(1,JVY2) is uy2  ;change to..uy1 which is COMPDA(1,JVY1)  33.08
-!
-!         we could save CPU time by calculating the CAX values only once  33.08
-!         when CAX is constant, but this would require SWAN to            33.08
-!         save CAX over the entire grid (more memory).                    33.08
-!
-!         if nonstationary, then CAX1 is not necessarily equal to CAX     33.08
-!         also, if we are using the BSBT scheme only,                     33.08
-!         then CAX1, CAY1 are not needed.                                 33.08
-!
+   IF (NEED_OLD_CGO) THEN
       IF (timing_enabled) CALL SWTSTA(110)
       CALL SWAPAR ( COMPDA(1,JDP1), COMPDA(1,JMUDL1), &
-         KWAVE, CGO, DMW, SPCSIG, st_kc, st_nm, TESTFL )
+         KWAVE, CGO1, DMW, SPCSIG, st_kc, st_nm, TESTFL, USE_OLD=.TRUE. )
       IF (timing_enabled) CALL SWTSTO(110)
-!
-!         *** compute the propagation velocities CAX1 and CAY1       ***
-!         *** for all directions for the gridpoints IC = 1 to ICMAX  ***
-!
+   END IF
+
+   IF (PROPSL.EQ.3 .AND. NSTATC.GT.0 .AND. .NOT.SL_SAME_LEVELS .AND. TESTFL) THEN
       IF (timing_enabled) CALL SWTSTA(111)
       CALL SPROXY (CAX1            , &
-         CAY1           ,CGO            ,SPCDIR(1,2)    , &
+         CAY1           ,CGO1           ,SPCDIR(1,2)    , &
          SPCDIR(1,3)    ,COMPDA(1,JVX1) ,COMPDA(1,JVY1) , &
          SWPDIR         ,DIFFR &
          ,st_kc,st_nm,.TRUE. &
          , TESTFL)
       IF (timing_enabled) CALL SWTSTO(111)
-
    END IF
 
 !     calculate propagation velocities for new time level                 40.13
@@ -3732,18 +3709,6 @@ SUBROUTINE SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, DT, XIS, SWTSDA, INOCNV, 
 !     *** compute the propagation velocities CAX and CAY        ***
 !     *** for all directions for the gridpoints IC = 1 to ICMAX ***
 !
-!     At the grid point itself (IC = 1) the velocities are worked out for
-!     all bins: SWPSEL chooses the directions of the sweep from them, and
-!     SPROSD, DSPHER, STRSSB and the obstacles read them outside the sweep
-!     as well. At the other points of the stencil only the propagation
-!     scheme (STRSXY, SORDUP, SANDL) reads them, and only for the bins of
-!     the sweep. So those are filled after SWPSEL, for the sweep alone:
-!     a quarter of the directions. Two readers want more, and for them all
-!     bins are filled at once as before: the first guess of a stationary
-!     run (SPREDT on a curvilinear grid reads all bins of a quadrant), and
-!     the test output of a test point.
-!
-   FULL_SPROXY = TESTFL .OR. (ICOND.NE.4 .AND. ITER.EQ.1 .AND. NSTATC.EQ.0)
    IF (timing_enabled) CALL SWTSTA(111)
    IF (FULL_SPROXY) THEN
       CALL SPROXY (CAX            , &
@@ -3752,7 +3717,7 @@ SUBROUTINE SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, DT, XIS, SWTSDA, INOCNV, 
          SWPDIR         ,DIFFR &
          ,st_kc,st_nm,SL_SAME_LEVELS &
          , TESTFL)
-   ELSE IF (ICUR.EQ.0 .AND. KSPHER.EQ.0 .AND. .NOT.DYNDEP) THEN
+   ELSE IF (ICUR.EQ.0 .AND. KSPHER.EQ.0) THEN
       CALL SPROXY (CAX            , &
          CAY            ,CGO            ,SPCDIR(1,2)    , &
          SPCDIR(1,3)    ,COMPDA(1,JVX2) ,COMPDA(1,JVY2) , &
@@ -3796,12 +3761,13 @@ SUBROUTINE SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, DT, XIS, SWTSDA, INOCNV, 
 !
    IF (.NOT.FULL_SPROXY .AND. IDTOT.GT.0) THEN
       IF (timing_enabled) CALL SWTSTA(111)
-      IF (ICUR.EQ.0 .AND. IDIFFR.EQ.0 .AND. KSPHER.EQ.0 .AND. .NOT.DYNDEP .AND. &
-         PROPSL.EQ.2 .AND. MDC.LE.256) THEN
-!        SORDUP computes spatial advection directly from CGO and SPCDIR;
-!        CAX/CAY(:,:,1) are only needed by SPROSD if a Courant limiter is on.
-         IF ((INT(PNUMS(PNUMS_LCSON)).EQ.1 .OR. INT(PNUMS(PNUMS_LCTCON)).EQ.1) .AND. &
-            WINDOW%ISSTOP.GE.2) THEN
+      NEED_CAX_IS2 = INT(PNUMS(PNUMS_LCSON)).EQ.1 .OR. INT(PNUMS(PNUMS_LCTCON)).EQ.1 .OR. &
+         ((DYNDEP .OR. ICUR.EQ.1) .AND. ITFRE.NE.0 .AND. INT(PNUMS(PNUMS_SCHEMEFR)).EQ.2)
+      IF (DIRECT_ADV) THEN
+!        SORDUP, STRSXY and SANDL compute Cartesian advection directly from
+!        CGO, SPCDIR and UX/UY; CAX/CAY(:,:,1) for IS>=2 are only needed by
+!        SPROSD Courant limiters or explicit frequency shifting (STRSSB).
+         IF (ICUR.EQ.0 .AND. NEED_CAX_IS2 .AND. WINDOW%ISSTOP.GE.2) THEN
             CALL SPROXY (CAX            , &
                CAY            ,CGO            ,SPCDIR(1,2)    , &
                SPCDIR(1,3)    ,COMPDA(1,JVX2) ,COMPDA(1,JVY2) , &
@@ -3811,7 +3777,7 @@ SUBROUTINE SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, DT, XIS, SWTSDA, INOCNV, 
                ID_LO=WINDOW%IDDLOW-1, ID_HI=WINDOW%IDDTOP+1)
          END IF
       ELSE
-         IF (ICUR.EQ.0 .AND. KSPHER.EQ.0 .AND. .NOT.DYNDEP .AND. WINDOW%ISSTOP.GE.2) THEN
+         IF (ICUR.EQ.0 .AND. KSPHER.EQ.0 .AND. WINDOW%ISSTOP.GE.2) THEN
             CALL SPROXY (CAX            , &
                CAY            ,CGO            ,SPCDIR(1,2)    , &
                SPCDIR(1,3)    ,COMPDA(1,JVX2) ,COMPDA(1,JVY2) , &
@@ -3827,6 +3793,17 @@ SUBROUTINE SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, DT, XIS, SWTSDA, INOCNV, 
                SWPDIR         ,DIFFR &
                ,st_kc,st_nm,SL_SAME_LEVELS &
                , TESTFL, IC_FIRST=2, WINDOW=WINDOW)
+         END IF
+         IF (PROPSL.EQ.3 .AND. NSTATC.GT.0 .AND. .NOT.SL_SAME_LEVELS) THEN
+            IF (NEED_OLD_CGO) THEN
+               CALL SPROXY (CAX1, CAY1, CGO1, SPCDIR(1,2), SPCDIR(1,3), &
+                  COMPDA(1,JVX1), COMPDA(1,JVY1), SWPDIR, DIFFR, &
+                  st_kc, st_nm, .TRUE., TESTFL, IC_FIRST=2, IC_LAST=5, WINDOW=WINDOW)
+            ELSE
+               CALL SPROXY (CAX1, CAY1, CGO, SPCDIR(1,2), SPCDIR(1,3), &
+                  COMPDA(1,JVX1), COMPDA(1,JVY1), SWPDIR, DIFFR, &
+                  st_kc, st_nm, .TRUE., TESTFL, IC_FIRST=2, IC_LAST=5, WINDOW=WINDOW)
+            END IF
          END IF
       END IF
       IF (timing_enabled) CALL SWTSTO(111)
@@ -3876,30 +3853,30 @@ SUBROUTINE SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, DT, XIS, SWTSDA, INOCNV, 
 !         *** minimum and maximum counters for active wind input  ***
 !
          IF (timing_enabled) CALL SWTSTA(115)
-!        With a wind that is the same everywhere, no current and a drag
-!        that does not depend on the spectrum (not DRAG 3 or 6), WINDP1
-!        gives the same answer at every grid point. It is then worked out
-!        at the first point that this thread visits and kept, for as long
-!        as the wind physics is the same (the first iteration uses
-!        second-generation wind).
+!        With no current and a drag that does not depend on the spectrum
+!        (not DRAG 3 or 6), WINDP1 depends only on the local wind vector
+!        (WX, WY) and the wind physics (IWIND, IDRAG). Reuse the previous
+!        point's result whenever those match — including spatially uniform
+!        time-varying wind grids (VARWI=.TRUE. on a 1x1 grid). ANYWND is
+!        thread-private and already holds the matching mask on a cache hit.
          IF (ITERATION_CACHE%wind_valid .AND. ITERATION_CACHE%iwind.EQ.IWIND .AND. &
-            ITERATION_CACHE%idrag.EQ.IDRAG) THEN
+            ITERATION_CACHE%idrag.EQ.IDRAG .AND. &
+            COMPDA(st_kc(1),JWX2).EQ.ITERATION_CACHE%wx .AND. &
+            COMPDA(st_kc(1),JWY2).EQ.ITERATION_CACHE%wy) THEN
             POINT_INTEGRALS%wind10 = ITERATION_CACHE%wind10
             THETAW = ITERATION_CACHE%thetaw
             POINT_INTEGRALS%fpm = ITERATION_CACHE%fpm
             UFRIC = ITERATION_CACHE%ufric
             WINDOW%IDWMIN = ITERATION_CACHE%idwmin
             WINDOW%IDWMAX = ITERATION_CACHE%idwmax
-            ANYWND(:) = .FALSE.
-            DO IDDUM = WINDOW%IDWMIN, WINDOW%IDWMAX
-               ANYWND(MOD(IDDUM - 1 + MDC, MDC) + 1) = .TRUE.
-            END DO
          ELSE
             CALL WINDP1 (POINT_INTEGRALS%wind10, THETAW, WINDOW, POINT_INTEGRALS%fpm, UFRIC, COMPDA(1, &
                   JWX2), COMPDA(1,JWY2), ANYWND, SPCDIR, COMPDA(1,JVX2), COMPDA(1,JVY2), SPCSIG, AC2, &
                   SWMATR(1,1,JGEN0), KWAVE, st_kc(1), st_nm, TESTFL, RDFSIN)
-            IF (.NOT.VARWI .AND. ICUR.EQ.0 .AND. IDRAG.NE.3 .AND. IDRAG.NE.6 .AND. &
+            IF (ICUR.EQ.0 .AND. IDRAG.NE.3 .AND. IDRAG.NE.6 .AND. &
                .NOT.TESTFL .AND. NPTST.EQ.0) THEN
+               ITERATION_CACHE%wx = COMPDA(st_kc(1),JWX2)
+               ITERATION_CACHE%wy = COMPDA(st_kc(1),JWY2)
                ITERATION_CACHE%wind10 = POINT_INTEGRALS%wind10
                ITERATION_CACHE%thetaw = THETAW
                ITERATION_CACHE%fpm = POINT_INTEGRALS%fpm
@@ -4009,7 +3986,7 @@ SUBROUTINE SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, DT, XIS, SWTSDA, INOCNV, 
 
                IF (LINK(1) .NE. 0 .OR. LINK(2) .NE. 0) THEN
                   OBST_DIRTY = .TRUE.
-                  IF (.NOT.FULL_SPROXY .AND. ICUR.EQ.0 .AND. KSPHER.EQ.0 .AND. .NOT.DYNDEP) THEN
+                  IF (.NOT.FULL_SPROXY .AND. ICUR.EQ.0 .AND. KSPHER.EQ.0) THEN
                      CALL SPROXY (CAX, CAY, CGO, SPCDIR(1,2), SPCDIR(1,3), COMPDA(1,JVX2), &
                         COMPDA(1,JVY2), SWPDIR, DIFFR, st_kc, st_nm, SL_SAME_LEVELS, TESTFL, &
                         IC_FIRST=1, IC_LAST=1)
@@ -4064,12 +4041,20 @@ SUBROUTINE SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, DT, XIS, SWTSDA, INOCNV, 
 !          the velocities of the old time level are those of the new one
          CALL ACTION (WINDOW, SPCSIG, AC2, CAX, CAY, CAS, CAD, SYSTEM_MATRIX, LSWMAT(1,1,JABLK), &
                LSWMAT(1,1,JABIN), SWMATR(1,1,JLEK1), AC1, DYNDEP, RDX, RDY, SWPDIR, IX, IY, KSX, KSY, &
-               XCGRID, YCGRID, ITER, KGRPNT, OBREDF, CAX, CAY, SPCDIR, CGO, SWMATR(1,1,JTRA0), &
+               XCGRID, YCGRID, ITER, KGRPNT, OBREDF, CAX, CAY, SPCDIR, CGO, CGO, &
+               COMPDA(1,JVX1), COMPDA(1,JVY1), COMPDA(1,JVX2), COMPDA(1,JVY2), SWMATR(1,1,JTRA0), &
+               SWMATR(1,1,JTRA1), st_kc(1), st_kc, st_co, st_nm, TESTFL, PROPSL)
+      ELSE IF (NEED_OLD_CGO) THEN
+         CALL ACTION (WINDOW, SPCSIG, AC2, CAX, CAY, CAS, CAD, SYSTEM_MATRIX, LSWMAT(1,1,JABLK), &
+               LSWMAT(1,1,JABIN), SWMATR(1,1,JLEK1), AC1, DYNDEP, RDX, RDY, SWPDIR, IX, IY, KSX, KSY, &
+               XCGRID, YCGRID, ITER, KGRPNT, OBREDF, CAX1, CAY1, SPCDIR, CGO, CGO1, &
+               COMPDA(1,JVX1), COMPDA(1,JVY1), COMPDA(1,JVX2), COMPDA(1,JVY2), SWMATR(1,1,JTRA0), &
                SWMATR(1,1,JTRA1), st_kc(1), st_kc, st_co, st_nm, TESTFL, PROPSL)
       ELSE
          CALL ACTION (WINDOW, SPCSIG, AC2, CAX, CAY, CAS, CAD, SYSTEM_MATRIX, LSWMAT(1,1,JABLK), &
                LSWMAT(1,1,JABIN), SWMATR(1,1,JLEK1), AC1, DYNDEP, RDX, RDY, SWPDIR, IX, IY, KSX, KSY, &
-               XCGRID, YCGRID, ITER, KGRPNT, OBREDF, CAX1, CAY1, SPCDIR, CGO, SWMATR(1,1,JTRA0), &
+               XCGRID, YCGRID, ITER, KGRPNT, OBREDF, CAX1, CAY1, SPCDIR, CGO, CGO, &
+               COMPDA(1,JVX1), COMPDA(1,JVY1), COMPDA(1,JVX2), COMPDA(1,JVY2), SWMATR(1,1,JTRA0), &
                SWMATR(1,1,JTRA1), st_kc(1), st_kc, st_co, st_nm, TESTFL, PROPSL)
       ENDIF
       IF (timing_enabled) CALL SWTSTO(118)
@@ -4095,7 +4080,7 @@ SUBROUTINE SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, DT, XIS, SWTSDA, INOCNV, 
          IF (timing_enabled) CALL SWTSTA(119)
          CALL SOLPRE(AC2, SWMATR(1,1,JAOLD), SYSTEM_MATRIX, WINDOW, LSWMAT(1,1,JABIN), IDTOT, ISTOT, &
                SPCSIG, st_kc(1), TESTFL, &
-               SECTOR_ONLY=(ICUR.EQ.0 .AND. .NOT.DYNDEP .AND. WINDOW%exact_sector))
+               SECTOR_ONLY=(WINDOW%exact_sector .AND. FULCIR))
          IF (timing_enabled) CALL SWTSTO(119)
 
          IF ( IREFR.EQ.0 .AND. ITFRE.EQ.0 ) THEN
@@ -5404,7 +5389,8 @@ end subroutine INSAC
 
 SUBROUTINE ACTION (WINDOW, SPCSIG, AC2, CAX, CAY, CAS, CAD, SYSTEM_MATRIX, ANYBLK, ANYBIN, LEAKC1, &
       AC1, DYNDEP, RDX, RDY, SWPDIR, IX, IY, KSX, KSY, XCGRID, YCGRID, ITER, KGRPNT, OBREDF, CAX1, &
-      CAY1, SPCDIR, CGO, TRAC0, TRAC1, IGP, st_kc, st_cos, st_n, TESTFL, PROPSL)
+      CAY1, SPCDIR, CGO, CGO1, UX1, UY1, UX2, UY2, TRAC0, TRAC1, IGP, st_kc, st_cos, st_n, TESTFL, &
+      PROPSL)
 
 !****************************************************************
 
@@ -5648,7 +5634,8 @@ SUBROUTINE ACTION (WINDOW, SPCSIG, AC2, CAX, CAY, CAS, CAD, SYSTEM_MATRIX, ANYBL
    REAL  :: AC2(MDC,MSC,MCGRD)  ,AC1(MDC,MSC,MCGRD)
    REAL  :: CAX(MDC,MSC,MICMAX)  ,CAY(MDC,MSC,MICMAX)
    REAL  :: CAX1(MDC,MSC,MICMAX) ,CAY1(MDC,MSC,MICMAX)
-   REAL  :: CGO(MSC,MICMAX)
+   REAL  :: CGO(MSC,MICMAX), CGO1(MSC,MICMAX)
+   REAL  :: UX1(MCGRD), UY1(MCGRD), UX2(MCGRD), UY2(MCGRD)
    REAL  :: CAS(MDC,MSC,MICMAX) ,CAD(MDC,MSC,MICMAX)
    REAL :: LEAKC1(MDC,MSC)
    REAL  :: RDX(MICMAX)         ,RDY(MICMAX)         , &
@@ -5662,38 +5649,12 @@ SUBROUTINE ACTION (WINDOW, SPCSIG, AC2, CAX, CAY, CAS, CAD, SYSTEM_MATRIX, ANYBL
 !     which parts of the budget ADDDIS reads (see BUDGET_USE)
    INTEGER :: NDISP
    LOGICAL :: WANT_GENR, WANT_REDS, WANT_TRAN, WANT_RADS
+   LOGICAL :: OVERWRITE_D, OVERWRITE_S
 
    INTEGER, SAVE :: IENT = 0
 
    IF (LTRACE) CALL STRACE (IENT,'ACTION')
 
-!     *** set the coefficients in the arrays 0 ***
-!
-!     Each array is cleared as one block (see CLEAR_BUDGET). The four are
-!     pointer components, so in a loop over the bins the compiler must
-!     assume that they overlap and writes them element by element.
-!     IMATLA and IMATUA stay at the zero from SWCOMP when refraction is
-!     off; IMAT5L and IMAT6U stay at zero when implicit frequency shifting
-!     is not active, because nothing else writes non-zero values to them.
-
-   IF (IREFR.NE.0) THEN
-      CALL CLEAR_BUDGET(SYSTEM_MATRIX%imatla, SIZE(SYSTEM_MATRIX%imatla))
-      CALL CLEAR_BUDGET(SYSTEM_MATRIX%imatua, SIZE(SYSTEM_MATRIX%imatua))
-   END IF
-   IF ((DYNDEP .OR. ICUR.EQ.1) .AND. ITFRE.NE.0 .AND. &
-      INT(PNUMS(PNUMS_SCHEMEFR)).EQ.1) THEN
-      CALL CLEAR_BUDGET(SYSTEM_MATRIX%imat5l, SIZE(SYSTEM_MATRIX%imat5l))
-      CALL CLEAR_BUDGET(SYSTEM_MATRIX%imat6u, SIZE(SYSTEM_MATRIX%imat6u))
-   END IF
-
-!     set leak coefficient at 0
-!
-!     The leak and the transport coefficients are cleared as one block
-!     each as well: written as a loop or as an array section, the compiler
-!     makes one call of memset for every frequency, some 270 calls at each
-!     point visit.
-
-!
 !     Only ADDDIS reads the leak and the transport coefficients, and it
 !     runs only when an output quantity asks for it (LADDS); the transport
 !     coefficients it reads only for an output quantity that needs them or
@@ -5716,6 +5677,30 @@ SUBROUTINE ACTION (WINDOW, SPCSIG, AC2, CAX, CAY, CAS, CAD, SYSTEM_MATRIX, ANYBL
       END IF
    END IF
 
+!     *** set the coefficients in the arrays 0 ***
+!
+!     When STRSD or STRSSI overwrites every bin of the active sector
+!     directly (zero current, exact sector, no budget output), skip
+!     clearing the full (MDC, MSC) arrays beforehand.
+
+   OVERWRITE_D = IREFR.NE.0 .AND. PROPFL.EQ.0 .AND. FULCIR .AND. WINDOW%exact_sector .AND. &
+      .NOT.WANT_TRAN .AND. .NOT.BUDGET_AT(IGP) .AND. ICUR.EQ.0 .AND. MDC.LE.256
+   OVERWRITE_S = (DYNDEP .OR. ICUR.EQ.1) .AND. ITFRE.NE.0 .AND. &
+      INT(PNUMS(PNUMS_SCHEMEFR)).EQ.1 .AND. ICUR.EQ.0 .AND. &
+      INT(PNUMS(PNUMS_LCSON)).NE.1 .AND. WINDOW%exact_sector .AND. &
+      .NOT.WANT_TRAN .AND. .NOT.BUDGET_AT(IGP) .AND. WINDOW%ISSTOP.EQ.MSC .AND. &
+      MSC.GE.2 .AND. WINDOW%IDCMIN(1).LE.WINDOW%IDCMAX(1)
+
+   IF (IREFR.NE.0 .AND. .NOT.OVERWRITE_D) THEN
+      CALL CLEAR_BUDGET(SYSTEM_MATRIX%imatla, SIZE(SYSTEM_MATRIX%imatla))
+      CALL CLEAR_BUDGET(SYSTEM_MATRIX%imatua, SIZE(SYSTEM_MATRIX%imatua))
+   END IF
+   IF ((DYNDEP .OR. ICUR.EQ.1) .AND. ITFRE.NE.0 .AND. &
+      INT(PNUMS(PNUMS_SCHEMEFR)).EQ.1 .AND. .NOT.OVERWRITE_S) THEN
+      CALL CLEAR_BUDGET(SYSTEM_MATRIX%imat5l, SIZE(SYSTEM_MATRIX%imat5l))
+      CALL CLEAR_BUDGET(SYSTEM_MATRIX%imat6u, SIZE(SYSTEM_MATRIX%imat6u))
+   END IF
+
    IF (timing_enabled) CALL SWTSTA(140)
 !
 !     *** Call propagation module in X-Y space  ***
@@ -5725,7 +5710,8 @@ SUBROUTINE ACTION (WINDOW, SPCSIG, AC2, CAX, CAY, CAS, CAD, SYSTEM_MATRIX, ANYBL
       CALL SANDL(WINDOW   ,CGO     ,CAX    , &
          CAY      ,AC2      ,AC1      ,SYSTEM_MATRIX%imatra  ,SYSTEM_MATRIX%imatda , &
          RDX      ,RDY      ,CAX1     ,CAY1    ,SPCDIR , &
-         TRAC0    ,TRAC1    ,st_kc    ,st_cos, TESTFL  )
+         TRAC0    ,TRAC1    ,st_kc    ,st_cos, TESTFL, STORE_TRAN=WANT_TRAN, &
+         CGO1=CGO1, UX1=UX1, UY1=UY1, UX2=UX2, UY2=UY2)
    ELSE IF (PROPSL.EQ.2) THEN ! use SORDUP scheme
       CALL SORDUP(WINDOW   ,CAX      , &
          CAY      ,AC2      ,SYSTEM_MATRIX%imatra   ,SYSTEM_MATRIX%imatda   , &
@@ -5735,7 +5721,8 @@ SUBROUTINE ACTION (WINDOW, SPCSIG, AC2, CAX, CAY, CAS, CAD, SYSTEM_MATRIX, ANYBL
       CALL STRSXY(WINDOW   ,CAX      , &
          CAY      ,AC2      ,AC1      ,SYSTEM_MATRIX%imatra   ,SYSTEM_MATRIX%imatda   , &
          RDX      ,RDY      , &
-         OBREDF   ,TRAC0    ,TRAC1    ,st_kc    ,st_cos, TESTFL, STORE_TRAN=WANT_TRAN  )
+         OBREDF   ,TRAC0    ,TRAC1    ,st_kc    ,st_cos, TESTFL, STORE_TRAN=WANT_TRAN, &
+         CGO=CGO, ECOS=SPCDIR(1,2), ESIN=SPCDIR(1,3), UX2=UX2, UY2=UY2)
 
    END IF
    IF (timing_enabled) CALL SWTSTO(140)
@@ -5775,7 +5762,7 @@ SUBROUTINE ACTION (WINDOW, SPCSIG, AC2, CAX, CAY, CAS, CAD, SYSTEM_MATRIX, ANYBL
          CALL STRSSI (SPCSIG  , &
             CAS     ,SYSTEM_MATRIX%imat5l  ,SYSTEM_MATRIX%imatda  ,SYSTEM_MATRIX%imat6u  ,ANYBIN  , &
             SYSTEM_MATRIX%imatra  ,AC2     ,WINDOW  , &
-            TRAC0   ,TRAC1   ,st_kc(1),st_n, TESTFL    )
+            TRAC0   ,TRAC1   ,st_kc(1),st_n, TESTFL, STORE_TRAN=WANT_TRAN, OVERWRITE=OVERWRITE_S)
 
       ELSE IF ( INT(PNUMS(PNUMS_SCHEMEFR)) .EQ. 2 ) THEN
 
@@ -5800,7 +5787,8 @@ SUBROUTINE ACTION (WINDOW, SPCSIG, AC2, CAX, CAY, CAS, CAD, SYSTEM_MATRIX, ANYBL
          CALL STRSD (DDIR    ,WINDOW  , &
             CAD     ,SYSTEM_MATRIX%imatla  ,SYSTEM_MATRIX%imatda  ,SYSTEM_MATRIX%imatua  , &
             SYSTEM_MATRIX%imatra  ,AC2     , &
-            ANYBIN  ,LEAKC1  ,TRAC0   ,TRAC1   ,st_kc(1),st_n, TESTFL, STORE_TRAN=WANT_TRAN)
+            ANYBIN  ,LEAKC1  ,TRAC0   ,TRAC1   ,st_kc(1),st_n, TESTFL, STORE_TRAN=WANT_TRAN, &
+            OVERWRITE=OVERWRITE_D)
       ELSE IF ( PROPFL.EQ.1 ) THEN
          CALL SWFLXD (CAD, SYSTEM_MATRIX%imatla, SYSTEM_MATRIX%imatda, SYSTEM_MATRIX%imatua, SYSTEM_MATRIX%imatra, &
             AC2, DDIR, ANYBIN, LEAKC1, WINDOW, &
@@ -6648,7 +6636,7 @@ SUBROUTINE SOLPRE (AC2, AC2OLD, SYSTEM_MATRIX, WINDOW, ANYBIN, IDTOT, ISTOT, SPC
    INTEGER, SAVE :: IENT = 0
    INTEGER :: IS, ID, IDDUM, ID_MIN, ID_MAX, IDTOT, ISTOT
    INTEGER :: NSEG, ISEG, IDFIRST(2), IDLAST(2)
-   LOGICAL :: COPY_SECTOR
+   LOGICAL :: COPY_SECTOR, NEED_OUTSIDE
    REAL     ALFA
 
    IF (LTRACE) CALL STRACE (IENT,'SOLPRE')
@@ -6679,7 +6667,21 @@ SUBROUTINE SOLPRE (AC2, AC2OLD, SYSTEM_MATRIX, WINDOW, ANYBIN, IDTOT, ISTOT, SPC
 !         to 1, the off-diagonals are set to 0 and the righ-hand side is
 !         set to AC2.
 
-   IF ( ICUR.EQ.1 .OR. .NOT.FULCIR ) THEN
+   NEED_OUTSIDE = .NOT.FULCIR
+   IF (.NOT.NEED_OUTSIDE .AND. ICUR.EQ.1) THEN
+      IF (.NOT.WINDOW%exact_sector .OR. WINDOW%ISSTOP.LT.MSC) THEN
+         NEED_OUTSIDE = .TRUE.
+      ELSE
+         DO IS = 1, MSC
+            IF (WINDOW%IDCMIN(IS).NE.WINDOW%IDDLOW .OR. &
+                WINDOW%IDCMAX(IS).NE.WINDOW%IDDTOP) THEN
+               NEED_OUTSIDE = .TRUE.
+               EXIT
+            END IF
+         END DO
+      END IF
+   END IF
+   IF (NEED_OUTSIDE) THEN
       CALL SOLPRE_OUTSIDE (MDC*MSC, ANYBIN, AC2(1,1,IGP), SYSTEM_MATRIX%imatla, SYSTEM_MATRIX%imatda, &
          SYSTEM_MATRIX%imatua, SYSTEM_MATRIX%imatra, SYSTEM_MATRIX%imat5l, SYSTEM_MATRIX%imat6u)
    END IF
@@ -6687,7 +6689,7 @@ SUBROUTINE SOLPRE (AC2, AC2OLD, SYSTEM_MATRIX, WINDOW, ANYBIN, IDTOT, ISTOT, SPC
 !     *** the action density is stored in an auxiliary array AC2OLD ***
 
    COPY_SECTOR = .FALSE.
-   IF (PRESENT(SECTOR_ONLY)) COPY_SECTOR = SECTOR_ONLY
+   IF (PRESENT(SECTOR_ONLY)) COPY_SECTOR = SECTOR_ONLY .AND. .NOT.NEED_OUTSIDE
    IF (COPY_SECTOR) THEN
       DO IS = 1, MSC
          ID_MIN = WINDOW%IDCMIN(IS)
@@ -9044,26 +9046,31 @@ SUBROUTINE SWSIP_WORKSPACE
 
 !  Makes the work arrays of SWSIP, one set for every OpenMP thread, once
 !  for the run. SWSIP solves a system at every visit of a grid point that
-!  has a current; with arrays of its own (automatic arrays) every visit
-!  takes them from the heap, and under Windows all threads of a program
-!  wait for one lock there. SWCOMP and SwanCompUnstruc call this before
-!  their parallel region.
+!  has a current or a time-varying depth; with arrays of its own (automatic
+!  arrays) every visit takes them from the heap, and under Windows all
+!  threads of a program wait for one lock there. SWCOMP and SwanCompUnstruc
+!  call this before their parallel region.
 
    USE swan_spectral_grid
 
    IMPLICIT NONE(TYPE, EXTERNAL)
 
-   INTEGER :: NT
+   INTEGER :: NT, PACK_LEN
    !$ INTEGER, EXTERNAL :: OMP_GET_MAX_THREADS
 
    NT = 1
    !$ NT = OMP_GET_MAX_THREADS()
+   PACK_LEN = 11 * (MDC + 2) * (MSC + 2)
    IF (ALLOCATED(SIP_WORK)) THEN
       IF (SIZE(SIP_WORK,1).EQ.MDC .AND. SIZE(SIP_WORK,2).EQ.MSC .AND. &
-         SIZE(SIP_WORK,4).GE.NT) RETURN
+         SIZE(SIP_WORK,4).GE.NT .AND. ALLOCATED(SIP_PACK)) THEN
+         IF (SIZE(SIP_PACK,1).GE.PACK_LEN .AND. SIZE(SIP_PACK,2).GE.NT) RETURN
+      END IF
       DEALLOCATE(SIP_WORK, SIP_ROWS, SIP_BOUNDS)
+      IF (ALLOCATED(SIP_PACK)) DEALLOCATE(SIP_PACK)
    END IF
-   ALLOCATE(SIP_WORK(MDC,MSC,6,NT), SIP_ROWS(MSC,2,NT), SIP_BOUNDS(MSC,2,NT))
+   ALLOCATE(SIP_WORK(MDC,MSC,4,NT), SIP_ROWS(MSC,2,NT), SIP_BOUNDS(MSC,2,NT), &
+      SIP_PACK(PACK_LEN,NT))
 
 end subroutine SWSIP_WORKSPACE
 
@@ -9079,6 +9086,7 @@ SUBROUTINE CLEAR_SWSIP_WORKSPACE
    IF (ALLOCATED(SIP_WORK)) DEALLOCATE(SIP_WORK)
    IF (ALLOCATED(SIP_ROWS)) DEALLOCATE(SIP_ROWS)
    IF (ALLOCATED(SIP_BOUNDS)) DEALLOCATE(SIP_BOUNDS)
+   IF (ALLOCATED(SIP_PACK)) DEALLOCATE(SIP_PACK)
 
 end subroutine CLEAR_SWSIP_WORKSPACE
 
@@ -9091,7 +9099,7 @@ LOGICAL FUNCTION SWSIP_WORKSPACE_IS_CLEAR ()
    IMPLICIT NONE(TYPE, EXTERNAL)
 
    SWSIP_WORKSPACE_IS_CLEAR = .NOT.ALLOCATED(SIP_WORK) .AND. .NOT.ALLOCATED(SIP_ROWS) .AND. &
-      .NOT.ALLOCATED(SIP_BOUNDS)
+      .NOT.ALLOCATED(SIP_BOUNDS) .AND. .NOT.ALLOCATED(SIP_PACK)
 
 end function SWSIP_WORKSPACE_IS_CLEAR
 
@@ -9099,9 +9107,9 @@ end function SWSIP_WORKSPACE_IS_CLEAR
 
 SUBROUTINE SWSIP (AC2, SYSTEM_MATRIX, AC2OLD, REPS, MAXIT, IAMOUT, INOCNV, WINDOW, IGP, st_ix1, st_iy1, TESTFL)
 
-!  Hands SWSIP_SOLVE, the SIP solver, the work arrays of the calling
-!  thread (SWSIP_WORKSPACE). Without them, it gives it arrays of its own,
-!  as before.
+!  Hands SWSIP_SOLVE, the SIP solver, explicit-shape views of the six
+!  matrix arrays (avoiding pointer-descriptor aliasing and reloads, as in
+!  SOLMAT_KERNEL) and the work arrays of the calling thread.
 
    USE swan_computational_grid
    USE swan_spectral_grid
@@ -9121,29 +9129,448 @@ SUBROUTINE SWSIP (AC2, SYSTEM_MATRIX, AC2OLD, REPS, MAXIT, IAMOUT, INOCNV, WINDO
 
    T = 1
    !$ T = OMP_GET_THREAD_NUM() + 1
-   IF (ALLOCATED(SIP_WORK)) THEN
+   IF (ALLOCATED(SIP_WORK) .AND. ALLOCATED(SIP_PACK)) THEN
       IF (T.LE.SIZE(SIP_WORK,4) .AND. SIZE(SIP_WORK,1).EQ.MDC .AND. SIZE(SIP_WORK,2).EQ.MSC) THEN
-         CALL SWSIP_SOLVE (AC2, SYSTEM_MATRIX, AC2OLD, REPS, MAXIT, IAMOUT, INOCNV, WINDOW, IGP, &
-            st_ix1, st_iy1, TESTFL, SIP_WORK(:,:,1,T), SIP_WORK(:,:,2,T), SIP_WORK(:,:,3,T), &
-            SIP_WORK(:,:,4,T), SIP_WORK(:,:,5,T), SIP_WORK(:,:,6,T), SIP_ROWS(:,1,T), &
-            SIP_ROWS(:,2,T), SIP_BOUNDS(:,1,T), SIP_BOUNDS(:,2,T))
+         CALL SWSIP_SOLVE (AC2, SYSTEM_MATRIX%imatla, SYSTEM_MATRIX%imatda, &
+            SYSTEM_MATRIX%imatua, SYSTEM_MATRIX%imatra, SYSTEM_MATRIX%imat5l, &
+            SYSTEM_MATRIX%imat6u, AC2OLD, REPS, MAXIT, IAMOUT, INOCNV, WINDOW, IGP, &
+            st_ix1, st_iy1, TESTFL, SIP_WORK(:,:,1,T), SIP_WORK(:,:,2,T), &
+            SIP_WORK(:,:,3,T), SIP_WORK(:,:,4,T), SIP_ROWS(:,1,T), SIP_ROWS(:,2,T), &
+            SIP_BOUNDS(:,1,T), SIP_BOUNDS(:,2,T), SIP_PACK(:,T))
          RETURN
       END IF
    END IF
    BLOCK
-      REAL :: W(MDC,MSC,6), R(MSC,2)
+      REAL :: W(MDC,MSC,4), R(MSC,2), P(11*(MDC+2)*(MSC+2))
       INTEGER :: B(MSC,2)
-      CALL SWSIP_SOLVE (AC2, SYSTEM_MATRIX, AC2OLD, REPS, MAXIT, IAMOUT, INOCNV, WINDOW, IGP, &
-         st_ix1, st_iy1, TESTFL, W(:,:,1), W(:,:,2), W(:,:,3), W(:,:,4), W(:,:,5), W(:,:,6), &
-         R(:,1), R(:,2), B(:,1), B(:,2))
+      CALL SWSIP_SOLVE (AC2, SYSTEM_MATRIX%imatla, SYSTEM_MATRIX%imatda, &
+         SYSTEM_MATRIX%imatua, SYSTEM_MATRIX%imatra, SYSTEM_MATRIX%imat5l, &
+         SYSTEM_MATRIX%imat6u, AC2OLD, REPS, MAXIT, IAMOUT, INOCNV, WINDOW, IGP, &
+         st_ix1, st_iy1, TESTFL, W(:,:,1), W(:,:,2), W(:,:,3), W(:,:,4), &
+         R(:,1), R(:,2), B(:,1), B(:,2), P)
    END BLOCK
 
 end subroutine SWSIP
 
 !************************************************************************
 
-SUBROUTINE SWSIP_SOLVE (AC2, SYSTEM_MATRIX, AC2OLD, REPS, MAXIT, IAMOUT, INOCNV, WINDOW, IGP, st_ix1, &
-      st_iy1, TESTFL, RES, CMATDA, CMAT5L, CMAT6U, CMATLA, CMATUA, LOPERI, UPPERI, IDMIN, IDMAX)
+SUBROUTINE SWSIP_SAME_RANGE (ND, NS, ID_MIN, ID_MAX, AC2, IMATLA, IMATDA, IMATUA, IMATRA, &
+      IMAT5L, IMAT6U, REPS, MAXIT, INOCNV, IGP, &
+      DA, LA, UA, L5, U6, RA, X, CD, CU, C6, R)
+
+!  Fast path of SWSIP for a rectangular non-periodic spectral window
+!  (every frequency 1..NS has the same range ID_MIN..ID_MAX, which holds
+!  at every grid point without a current and at most points with one).
+!
+!  Packs the active ND x NS sector transposed into (0:NS+1, 0:ND+1) arrays
+!  so that the frequency index S is stride-1 (length 20-35, SIMD-friendly)
+!  with a one-element zero halo that eliminates all boundary branches.
+!
+!  First tries a fully SIMD-vectorized line-Jacobi solver (exact Thomas
+!  factorization and solves across theta, vectorized across all frequencies
+!  S = 1..NS), checking the exact 5-point residual against the same EPSLIN
+!  criterion as SIP. When frequency coupling is zero this is exact in one
+!  sweep; when frequency coupling is weak (e.g. tide-driven DYNDEP) it
+!  converges in 1-2 vectorized sweeps with zero scalar divisions. Whenever
+!  convergence is slow (strong frequency shift from a current), it falls
+!  back to the exact ALFA=0 ILU(0) SIP solver on the same packed buffers.
+
+   USE swan_computational_grid, ONLY: MCGRD
+   USE swan_spectral_grid, ONLY: MDC, MSC, direction_segments
+
+   IMPLICIT NONE(TYPE, EXTERNAL)
+
+   INTEGER, INTENT(IN) :: ND, NS, ID_MIN, ID_MAX, MAXIT, IGP
+   REAL, INTENT(IN) :: REPS
+   INTEGER, INTENT(INOUT) :: INOCNV
+   REAL, INTENT(INOUT) :: AC2(MDC,MSC,MCGRD)
+   REAL, INTENT(IN) :: IMATLA(MDC,MSC), IMATDA(MDC,MSC), IMATUA(MDC,MSC), &
+      IMATRA(MDC,MSC), IMAT5L(MDC,MSC), IMAT6U(MDC,MSC)
+   REAL, INTENT(OUT) :: DA(0:NS+1,0:ND+1), LA(0:NS+1,0:ND+1), UA(0:NS+1,0:ND+1), &
+      L5(0:NS+1,0:ND+1), U6(0:NS+1,0:ND+1), RA(0:NS+1,0:ND+1), &
+      X(0:NS+1,0:ND+1), CD(0:NS+1,0:ND+1), CU(0:NS+1,0:ND+1), &
+      C6(0:NS+1,0:ND+1), R(0:NS+1,0:ND+1)
+
+   REAL, PARAMETER :: SMALL = 1.E-15, UNDFLW = 1.E-15
+   INTEGER :: NSEG, ISEG, IDFIRST(2), IDLAST(2), OFF(2), SEG_LEN(2)
+   INTEGER :: S, K, K1, K2, W, IT, ICONV, ID
+   REAL :: BNORM, EPSLIN, UEPS, RNORM, RNORM_PREV, P3, CD_VAL, RV, SIG_MAX
+   LOGICAL :: LINE_OK, ABORTED, CONVERGED
+
+   CALL direction_segments(ID_MIN, ID_MAX, NSEG, IDFIRST, IDLAST)
+   OFF(1) = 0
+   SEG_LEN(1) = IDLAST(1) - IDFIRST(1) + 1
+   IF (NSEG.EQ.2) THEN
+      OFF(2) = SEG_LEN(1)
+      SEG_LEN(2) = IDLAST(2) - IDFIRST(2) + 1
+   END IF
+
+!     Zero only the one-element boundary halos that stencils read.
+   X(0, 1:ND)    = 0.
+   X(NS+1, 1:ND) = 0.
+   X(1:NS, 0)    = 0.
+   X(1:NS, ND+1) = 0.
+   R(0, 1:ND)    = 0.
+   R(NS+1, 1:ND) = 0.
+   R(1:NS, 0)    = 0.
+   R(1:NS, ND+1) = 0.
+
+   BNORM = 0.
+   SIG_MAX = 0.
+   IF (NSEG.EQ.1) THEN
+      ID = IDFIRST(1) - 1
+      DO S = 1, NS
+         DO K = 1, ND
+            DA(S,K) = IMATDA(ID+K,S)
+            LA(S,K) = IMATLA(ID+K,S)
+            UA(S,K) = IMATUA(ID+K,S)
+            L5(S,K) = IMAT5L(ID+K,S)
+            U6(S,K) = IMAT6U(ID+K,S)
+            RV      = IMATRA(ID+K,S)
+            RA(S,K) = RV
+            X(S,K)  = AC2(ID+K,S,IGP)
+            BNORM   = BNORM + RV*RV
+            SIG_MAX = MAX(SIG_MAX, ABS(L5(S,K)), ABS(U6(S,K)))
+         END DO
+      END DO
+   ELSE
+      DO S = 1, NS
+         DO ISEG = 1, NSEG
+            ID = IDFIRST(ISEG) - 1
+            DO K = 1, SEG_LEN(ISEG)
+               DA(S,OFF(ISEG)+K) = IMATDA(ID+K,S)
+               LA(S,OFF(ISEG)+K) = IMATLA(ID+K,S)
+               UA(S,OFF(ISEG)+K) = IMATUA(ID+K,S)
+               L5(S,OFF(ISEG)+K) = IMAT5L(ID+K,S)
+               U6(S,OFF(ISEG)+K) = IMAT6U(ID+K,S)
+               RV                = IMATRA(ID+K,S)
+               RA(S,OFF(ISEG)+K) = RV
+               X(S,OFF(ISEG)+K)  = AC2(ID+K,S,IGP)
+               BNORM             = BNORM + RV*RV
+               SIG_MAX = MAX(SIG_MAX, ABS(L5(S,OFF(ISEG)+K)), ABS(U6(S,OFF(ISEG)+K)))
+            END DO
+         END DO
+      END DO
+   END IF
+
+!     Boundary off-diagonals are outside the non-periodic sector.
+   LA(1:NS, 1)  = 0.
+   UA(1:NS, ND) = 0.
+   L5(1, 1:ND)  = 0.
+   U6(NS, 1:ND) = 0.
+
+   BNORM = SQRT(BNORM)
+   EPSLIN = REPS * BNORM
+   UEPS   = 1000. * UNDFLW * BNORM
+   IF (EPSLIN.LT.UEPS .AND. BNORM.GT.0.) EPSLIN = UEPS
+
+!     1D Thomas factorization along theta, vectorized across all S = 1..NS.
+   !$OMP SIMD PRIVATE(CD_VAL)
+   DO S = 1, NS
+      CD_VAL  = 1. / (DA(S,1) + SMALL)
+      CD(S,1) = CD_VAL
+      CU(S,1) = UA(S,1) * CD_VAL
+   END DO
+   DO K = 2, ND
+      !$OMP SIMD PRIVATE(CD_VAL)
+      DO S = 1, NS
+         CD_VAL  = 1. / (DA(S,K) - LA(S,K)*CU(S,K-1) + SMALL)
+         CD(S,K) = CD_VAL
+         CU(S,K) = UA(S,K) * CD_VAL
+      END DO
+   END DO
+
+   ICONV = 0
+   IF (SIG_MAX.EQ.0.) THEN
+!     Purely tridiagonal in theta: check the initial residual first (as SIP
+!     does on iteration 1), solve for the correction in one SIMD pass, then
+!     verify that the updated iterate is finite, below the 1E8 blow-up
+!     ceiling and within EPSLIN. If either residual exceeds 1E8 or is
+!     non-finite (for example a near-zero pivot or an exploded RHS), reject
+!     immediately and leave AC2 untouched; if the post-solve residual is
+!     finite and <= 1E8 but still above EPSLIN, fall back to iterative SIP.
+      RNORM = 0.
+      DO K = 1, ND
+         !$OMP SIMD PRIVATE(RV) REDUCTION(+:RNORM)
+         DO S = 1, NS
+            RV = RA(S,K) - DA(S,K)*X(S,K) - LA(S,K)*X(S,K-1) - UA(S,K)*X(S,K+1)
+            R(S,K) = RV
+            RNORM = RNORM + RV*RV
+         END DO
+      END DO
+      IF (.NOT.(RNORM.LE.1.E8)) THEN
+         ICONV = 0
+         LINE_OK = .TRUE.
+      ELSE
+         !$OMP SIMD
+         DO S = 1, NS
+            R(S,1) = R(S,1) * CD(S,1)
+         END DO
+         DO K = 2, ND
+            !$OMP SIMD
+            DO S = 1, NS
+               R(S,K) = (R(S,K) - LA(S,K)*R(S,K-1)) * CD(S,K)
+            END DO
+         END DO
+         !$OMP SIMD
+         DO S = 1, NS
+            X(S,ND) = X(S,ND) + R(S,ND)
+         END DO
+         DO K = ND - 1, 1, -1
+            !$OMP SIMD
+            DO S = 1, NS
+               R(S,K) = R(S,K) - CU(S,K)*R(S,K+1)
+               X(S,K) = X(S,K) + R(S,K)
+            END DO
+         END DO
+
+         RNORM = 0.
+         DO K = 1, ND
+            !$OMP SIMD PRIVATE(RV) REDUCTION(+:RNORM)
+            DO S = 1, NS
+               RV = RA(S,K) - DA(S,K)*X(S,K) - LA(S,K)*X(S,K-1) - UA(S,K)*X(S,K+1)
+               RNORM = RNORM + RV*RV
+            END DO
+         END DO
+         IF (.NOT.(RNORM.LE.1.E8)) THEN
+            ICONV = 0
+            LINE_OK = .TRUE.
+         ELSE
+            RNORM = SQRT(RNORM)
+            IF (RNORM.LE.UNDFLW**2 .OR. RNORM.LE.EPSLIN) THEN
+               ICONV = 1
+               LINE_OK = .TRUE.
+            ELSE
+               LINE_OK = .FALSE.
+            END IF
+         END IF
+      END IF
+   ELSE
+!     Try SIMD line-Jacobi sweeps (solving exact theta lines for all S
+!     simultaneously). As in SIP, an iterate whose residual is within
+!     EPSLIN gets one more correction before it is accepted; accepting it
+!     without that correction is a sweep faster, but leaves the solution
+!     about a hundred times further from the converged one. Fall back to
+!     exact 2D ILU(0) SIP if frequency coupling is too strong for rapid
+!     line-Jacobi convergence.
+      RNORM_PREV = HUGE(1.)
+      LINE_OK = .TRUE.
+      ABORTED = .FALSE.
+      DO IT = 1, MIN(MAXIT, 6)
+         RNORM = 0.
+         DO K = 1, ND
+            !$OMP SIMD PRIVATE(RV) REDUCTION(+:RNORM)
+            DO S = 1, NS
+               RV = RA(S,K) &
+                  - DA(S,K)*X(S,K) &
+                  - L5(S,K)*X(S-1,K) &
+                  - U6(S,K)*X(S+1,K) &
+                  - LA(S,K)*X(S,K-1) &
+                  - UA(S,K)*X(S,K+1)
+               R(S,K) = RV
+               RNORM = RNORM + RV*RV
+            END DO
+         END DO
+
+         IF (.NOT.(RNORM.LE.1.E8)) THEN
+            IF (IT.EQ.1) THEN
+               ABORTED = .TRUE.
+               ICONV = 0
+               LINE_OK = .TRUE.
+            ELSE
+               LINE_OK = .FALSE.
+            END IF
+            EXIT
+         END IF
+         RNORM = SQRT(RNORM)
+         CONVERGED = RNORM.LE.UNDFLW**2 .OR. RNORM.LE.EPSLIN
+
+         IF (.NOT.CONVERGED .AND. IT.GE.2 .AND. RNORM.GT.0.25*RNORM_PREV) THEN
+            LINE_OK = .FALSE.
+            EXIT
+         END IF
+         RNORM_PREV = RNORM
+
+         !$OMP SIMD
+         DO S = 1, NS
+            R(S,1) = R(S,1) * CD(S,1)
+         END DO
+         DO K = 2, ND
+            !$OMP SIMD
+            DO S = 1, NS
+               R(S,K) = (R(S,K) - LA(S,K)*R(S,K-1)) * CD(S,K)
+            END DO
+         END DO
+         !$OMP SIMD
+         DO S = 1, NS
+            X(S,ND) = X(S,ND) + R(S,ND)
+         END DO
+         DO K = ND - 1, 1, -1
+            !$OMP SIMD
+            DO S = 1, NS
+               R(S,K) = R(S,K) - CU(S,K)*R(S,K+1)
+               X(S,K) = X(S,K) + R(S,K)
+            END DO
+         END DO
+
+         IF (CONVERGED) THEN
+            ICONV = 1
+            EXIT
+         END IF
+      END DO
+      IF (.NOT.ABORTED .AND. ICONV.EQ.0) LINE_OK = .FALSE.
+!     The last correction is applied without a test, as in SIP; near a
+!     singular direction block it can still blow up. A result whose
+!     residual has a sum of squares above 1E8 (or is NaN) goes to SIP.
+      IF (ICONV.EQ.1) THEN
+         CALL SAME_RANGE_RESIDUAL(RNORM)
+         IF (.NOT.(RNORM.LE.1.E8)) THEN
+            ICONV = 0
+            LINE_OK = .FALSE.
+         END IF
+      END IF
+   END IF
+
+   IF (.NOT.LINE_OK) THEN
+!     Restore initial X and run exact 2D ILU(0) SIP (ALFA = 0) along
+!     anti-diagonals on the same packed (S, K) buffers.
+      IF (NSEG.EQ.1) THEN
+         ID = IDFIRST(1) - 1
+         DO S = 1, NS
+            DO K = 1, ND
+               X(S,K) = AC2(ID+K,S,IGP)
+            END DO
+         END DO
+      ELSE
+         DO S = 1, NS
+            DO ISEG = 1, NSEG
+               ID = IDFIRST(ISEG) - 1
+               DO K = 1, SEG_LEN(ISEG)
+                  X(S,OFF(ISEG)+K) = AC2(ID+K,S,IGP)
+               END DO
+            END DO
+         END DO
+      END IF
+      CU(1:NS, 0) = 0.
+      C6(0, 1:ND) = 0.
+      DO W = 2, ND + NS
+         K1 = MAX(1, W - NS)
+         K2 = MIN(ND, W - 1)
+         DO K = K1, K2
+            S = W - K
+            P3 = DA(S,K) - L5(S,K)*C6(S-1,K) - LA(S,K)*CU(S,K-1) + SMALL
+            CD_VAL = 1. / P3
+            CD(S,K) = CD_VAL
+            C6(S,K) = U6(S,K) * CD_VAL
+            CU(S,K) = UA(S,K) * CD_VAL
+         END DO
+      END DO
+
+      IT = 0
+      ICONV = 0
+      DO WHILE (ICONV.EQ.0 .AND. IT.LT.MAXIT)
+         IT = IT + 1
+         ICONV = 1
+         RNORM = 0.
+         DO K = 1, ND
+            !$OMP SIMD PRIVATE(RV) REDUCTION(+:RNORM)
+            DO S = 1, NS
+               RV = RA(S,K) &
+                  - DA(S,K)*X(S,K) &
+                  - L5(S,K)*X(S-1,K) &
+                  - U6(S,K)*X(S+1,K) &
+                  - LA(S,K)*X(S,K-1) &
+                  - UA(S,K)*X(S,K+1)
+               R(S,K) = RV
+               RNORM = RNORM + RV*RV
+            END DO
+         END DO
+
+         IF (.NOT.(RNORM.LE.1.E8)) THEN
+            IT = MAXIT + 1
+            ICONV = 0
+            EXIT
+         END IF
+         RNORM = SQRT(RNORM)
+
+         DO W = 2, ND + NS
+            K1 = MAX(1, W - NS)
+            K2 = MIN(ND, W - 1)
+            DO K = K1, K2
+               S = W - K
+               R(S,K) = (R(S,K) - L5(S,K)*R(S-1,K) - LA(S,K)*R(S,K-1)) * CD(S,K)
+            END DO
+         END DO
+
+         DO W = ND + NS, 2, -1
+            K1 = MAX(1, W - NS)
+            K2 = MIN(ND, W - 1)
+            DO K = K1, K2
+               S = W - K
+               R(S,K) = R(S,K) - C6(S,K)*R(S+1,K) - CU(S,K)*R(S,K+1)
+               X(S,K) = X(S,K) + R(S,K)
+            END DO
+         END DO
+
+         IF (.NOT.(RNORM.LE.UNDFLW**2 .OR. RNORM.LE.EPSLIN)) ICONV = 0
+      END DO
+!     The same check on the last correction of SIP: a blown-up result
+!     keeps the old action density.
+      IF (ICONV.EQ.1) THEN
+         CALL SAME_RANGE_RESIDUAL(RNORM)
+         IF (.NOT.(RNORM.LE.1.E8)) ICONV = 0
+      END IF
+   END IF
+
+   IF (ICONV.EQ.0) THEN
+      INOCNV = INOCNV + 1
+   ELSE IF (NSEG.EQ.1) THEN
+      ID = IDFIRST(1) - 1
+      DO S = 1, NS
+         DO K = 1, ND
+            AC2(ID+K,S,IGP) = X(S,K)
+         END DO
+      END DO
+   ELSE
+      DO S = 1, NS
+         DO ISEG = 1, NSEG
+            ID = IDFIRST(ISEG) - 1
+            DO K = 1, SEG_LEN(ISEG)
+               AC2(ID+K,S,IGP) = X(S,OFF(ISEG)+K)
+            END DO
+         END DO
+      END DO
+   END IF
+
+contains
+
+!  Sum of squares of the residual of the five-point system for X.
+subroutine SAME_RANGE_RESIDUAL(SUMSQ)
+   REAL, INTENT(OUT) :: SUMSQ
+   INTEGER :: S_, K_
+   REAL :: RV_
+   SUMSQ = 0.
+   DO K_ = 1, ND
+      !$OMP SIMD PRIVATE(RV_) REDUCTION(+:SUMSQ)
+      DO S_ = 1, NS
+         RV_ = RA(S_,K_) &
+            - DA(S_,K_)*X(S_,K_) &
+            - L5(S_,K_)*X(S_-1,K_) &
+            - U6(S_,K_)*X(S_+1,K_) &
+            - LA(S_,K_)*X(S_,K_-1) &
+            - UA(S_,K_)*X(S_,K_+1)
+         SUMSQ = SUMSQ + RV_*RV_
+      END DO
+   END DO
+end subroutine SAME_RANGE_RESIDUAL
+
+end subroutine SWSIP_SAME_RANGE
+
+!************************************************************************
+
+SUBROUTINE SWSIP_SOLVE (AC2, IMATLA, IMATDA, IMATUA, IMATRA, IMAT5L, IMAT6U, AC2OLD, REPS, MAXIT, &
+      IAMOUT, INOCNV, WINDOW, IGP, st_ix1, st_iy1, TESTFL, RES, CMATDA, CMAT6U, CMATUA, LOPERI, &
+      UPPERI, IDMIN, IDMAX, PACK_BUF)
 
 !****************************************************************
 
@@ -9238,34 +9665,31 @@ SUBROUTINE SWSIP_SOLVE (AC2, SYSTEM_MATRIX, AC2OLD, REPS, MAXIT, IAMOUT, INOCNV,
 
 !     TESTFL : whether the grid point is a test point
    LOGICAL, INTENT(IN) :: TESTFL
-   TYPE(system_matrix_t) :: SYSTEM_MATRIX
+   REAL, INTENT(IN) :: IMATLA(MDC,MSC), IMATDA(MDC,MSC), IMATUA(MDC,MSC), &
+      IMATRA(MDC,MSC), IMAT5L(MDC,MSC), IMAT6U(MDC,MSC)
    TYPE(spectral_window_t) :: WINDOW
    INTEGER, INTENT(IN) :: IGP
    INTEGER, INTENT(IN) :: st_ix1, st_iy1
    INTEGER :: IAMOUT, INOCNV, MAXIT
    REAL    REPS
    REAL :: AC2(MDC,MSC,MCGRD), AC2OLD(MDC,MSC)
+   REAL :: PACK_BUF(:)
 
 !  5. Parameter variables
 !
-!     ALFA        relaxation parameter used in the SIP solver
 !     SMALL :     a small number
 !     UNDFLW :    smallest number the accuracy test may rely on
 
-   REAL, PARAMETER :: ALFA=0.0, SMALL=1.E-15
+   REAL, PARAMETER :: SMALL=1.E-15
    REAL, PARAMETER :: UNDFLW=1.E-15
 
 !  6. Local variables
 !
 !     BNORM :     2-norm of right-hand side vector
-!     CMAT5L:     coefficients of lower diagonal in sigma-space
-!                 obtained by an incomplete lower-upper factorization
 !     CMAT6U:     coefficients of upper diagonal in sigma-space
 !                 obtained by an incomplete lower-upper factorization
 !     CMATDA:     coefficients of main diagonal obtained by an
 !                 incomplete lower-upper factorization
-!     CMATLA:     coefficients of lower diagonal in theta-space
-!                 obtained by an incomplete lower-upper factorization
 !     CMATUA:     coefficients of upper diagonal in theta-space
 !                 obtained by an incomplete lower-upper factorization
 !     EPSLIN:     required accuracy in the linear solver
@@ -9285,8 +9709,6 @@ SUBROUTINE SWSIP_SOLVE (AC2, SYSTEM_MATRIX, AC2OLD, REPS, MAXIT, IAMOUT, INOCNV,
 !     IT    :     iteration count
 !     LOPERI:     auxiliary vector meant for computation in
 !                 periodic theta-space
-!     P1    :     auxiliary factor
-!     P2    :     auxiliary factor
 !     P3    :     auxiliary factor
 !     RES   :     the residual vector
 !     RNORM :     2-norm of residual vector
@@ -9297,14 +9719,14 @@ SUBROUTINE SWSIP_SOLVE (AC2, SYSTEM_MATRIX, AC2OLD, REPS, MAXIT, IAMOUT, INOCNV,
 
    INTEGER, SAVE :: IENT = 0
    INTEGER ICONV, ID, IDDL, IDDT, IDDUM, IDM, IDP, &
-      IS, ISM, ISP, IT
-!     IDMIN, IDMAX, RES, CMATDA, CMAT5L, CMAT6U, CMATLA, CMATUA, LOPERI
-!     and UPPERI are work arrays of the calling thread (see SWSIP)
+      IS, ISM, ISP, IT, NS, ND, ID_MIN, ID_MAX, STRIDE
+   LOGICAL :: ANY_PERIODIC, SAME_RANGE
+!     IDMIN, IDMAX, RES, CMATDA, CMAT6U, CMATUA, LOPERI and UPPERI are
+!     work arrays of the calling thread (see SWSIP)
    INTEGER IDMIN(MSC), IDMAX(MSC)
-   REAL    BNORM, EPSLIN, P1, P2, P3, RNORM, RNRM0, UEPS
+   REAL    BNORM, EPSLIN, P3, RNORM, RNRM0, UEPS, CD_VAL
    REAL    RES(MDC,MSC)   , CMATDA(MDC,MSC), &
-      CMAT5L(MDC,MSC), CMAT6U(MDC,MSC), &
-      CMATLA(MDC,MSC), CMATUA(MDC,MSC), &
+      CMAT6U(MDC,MSC), CMATUA(MDC,MSC), &
       LOPERI(MSC)    , UPPERI(MSC)
 
 !  7. Common blocks used
@@ -9331,8 +9753,8 @@ SUBROUTINE SWSIP_SOLVE (AC2, SYSTEM_MATRIX, AC2OLD, REPS, MAXIT, IAMOUT, INOCNV,
 !
 !     This method constructs an incomplete lower-upper factorization
 !     that has the same sparsity as the original matrix. Hereby, a
-!     parameter alfa is used, which should be 0.0 in case of SWAN         40.41
-!     (when alfa > 0.95, the method may diverge).
+!     parameter alfa is used, which is 0.0 in SWAN (40.41), so the
+!     lower factors equal IMAT5L and IMATLA directly.
 !
 !     Afterward, the resulting system is solved in an iterative manner
 !     by forward and backward substitutions.
@@ -9341,34 +9763,17 @@ SUBROUTINE SWSIP_SOLVE (AC2, SYSTEM_MATRIX, AC2OLD, REPS, MAXIT, IAMOUT, INOCNV,
 
    IF (LTRACE) CALL STRACE (IENT,'SWSIP')
 
-!     --- initialize arrays
-
-   RES    = 0.
-   CMATDA = 0.
-   CMATLA = 0.
-   CMATUA = 0.
-   CMAT5L = 0.
-   CMAT6U = 0.
-   LOPERI = 0.
-   UPPERI = 0.
-
-!     --- in case of periodicity in theta-space, store values
-!         of matrix coefficients corresponding to left bottom and
-!         right top
-
-   DO IS = 1, WINDOW%ISSTOP
+   NS = WINDOW%ISSTOP
+   ANY_PERIODIC = .FALSE.
+   DO IS = 1, NS
       IF ( WINDOW%IDCMIN(IS).EQ.1 .AND. WINDOW%IDCMAX(IS).EQ.MDC ) THEN
-         UPPERI(IS) = SYSTEM_MATRIX%imatla(  1,IS)
-         LOPERI(IS) = SYSTEM_MATRIX%imatua(MDC,IS)
+         UPPERI(IS) = IMATLA(  1,IS)
+         LOPERI(IS) = IMATUA(MDC,IS)
+         ANY_PERIODIC = .TRUE.
+      ELSE
+         UPPERI(IS) = 0.
+         LOPERI(IS) = 0.
       END IF
-   END DO
-
-!     --- when no bins fall within the sweep, i.e. SECTOR = 0,
-!         reset the bounds of sector as 1..MDC (routine SOLPRE
-!         has clear the rows in the matrix that do not belong
-!         to the sweep)
-
-   DO IS = 1, WINDOW%ISSTOP
       IF ( WINDOW%IDCMIN(IS).LE.WINDOW%IDCMAX(IS) ) THEN
          IDMIN(IS) = WINDOW%IDCMIN(IS)
          IDMAX(IS) = WINDOW%IDCMAX(IS)
@@ -9378,78 +9783,97 @@ SUBROUTINE SWSIP_SOLVE (AC2, SYSTEM_MATRIX, AC2OLD, REPS, MAXIT, IAMOUT, INOCNV,
       END IF
    END DO
 
+   ID_MIN = IDMIN(1)
+   ID_MAX = IDMAX(1)
+   ND = ID_MAX - ID_MIN + 1
+   SAME_RANGE = (.NOT.ANY_PERIODIC) .AND. ND.GE.2 .AND. NS.GE.2 .AND. MAXIT.GE.1 .AND. &
+      IAMOUT.EQ.0 .AND. .NOT.(TESTFL .AND. ITEST.GE.120)
+   IF (SAME_RANGE) THEN
+      DO IS = 2, NS
+         IF (IDMIN(IS).NE.ID_MIN .OR. IDMAX(IS).NE.ID_MAX) THEN
+            SAME_RANGE = .FALSE.
+            EXIT
+         END IF
+      END DO
+   END IF
+
+   IF (SAME_RANGE) THEN
+      STRIDE = (ND + 2) * (NS + 2)
+      CALL SWSIP_SAME_RANGE (ND, NS, ID_MIN, ID_MAX, AC2, IMATLA, IMATDA, IMATUA, IMATRA, &
+         IMAT5L, IMAT6U, REPS, MAXIT, INOCNV, IGP, &
+         PACK_BUF(1           :  STRIDE), &
+         PACK_BUF(STRIDE+1    :2*STRIDE), &
+         PACK_BUF(2*STRIDE+1  :3*STRIDE), &
+         PACK_BUF(3*STRIDE+1  :4*STRIDE), &
+         PACK_BUF(4*STRIDE+1  :5*STRIDE), &
+         PACK_BUF(5*STRIDE+1  :6*STRIDE), &
+         PACK_BUF(6*STRIDE+1  :7*STRIDE), &
+         PACK_BUF(7*STRIDE+1  :8*STRIDE), &
+         PACK_BUF(8*STRIDE+1  :9*STRIDE), &
+         PACK_BUF(9*STRIDE+1  :10*STRIDE), &
+         PACK_BUF(10*STRIDE+1 :11*STRIDE))
+      RETURN
+   END IF
+
+!     --- general path (varying direction range per frequency, periodic
+!         circle, diagnostic printout, or tiny 1-bin dimension).
+!         Only RES and CMAT6U can be read across adjacent frequencies
+!         outside the other frequency's range, so only those two need zeroing.
+
+   RES(:,1:NS)    = 0.
+   CMAT6U(:,1:NS) = 0.
+
    IT    = 0
    ICONV = 0
 
-!     --- construct L and U matrices (stored in CMAT[xx])
+!     --- construct L and U matrices (ALFA = 0: L uses IMAT5L, IMATLA directly)
 
    BNORM = 0.
 
-   IS    = 1
-   IDDUM = IDMIN(IS)
-   ID    = MOD ( IDDUM - 1 + MDC , MDC ) + 1
-
-   CMAT5L(ID,IS) = SYSTEM_MATRIX%imat5l(ID,IS)
-   CMATLA(ID,IS) = SYSTEM_MATRIX%imatla(ID,IS)
-   CMATDA(ID,IS) = 1./(SYSTEM_MATRIX%imatda(ID,IS)+SMALL)
-   CMAT6U(ID,IS) = SYSTEM_MATRIX%imat6u(ID,IS)*CMATDA(ID,IS)
-   CMATUA(ID,IS) = SYSTEM_MATRIX%imatua(ID,IS)*CMATDA(ID,IS)
-   BNORM = BNORM + SYSTEM_MATRIX%imatra(ID,IS)*SYSTEM_MATRIX%imatra(ID,IS)
+   IS = 1
+   ID = MOD ( IDMIN(IS) - 1 + MDC , MDC ) + 1
+   CD_VAL = 1. / (IMATDA(ID,IS) + SMALL)
+   CMATDA(ID,IS) = CD_VAL
+   CMAT6U(ID,IS) = IMAT6U(ID,IS) * CD_VAL
+   CMATUA(ID,IS) = IMATUA(ID,IS) * CD_VAL
+   BNORM = BNORM + IMATRA(ID,IS) * IMATRA(ID,IS)
 
    DO IDDUM = IDMIN(IS)+1, IDMAX(IS)
-      ID  = MOD ( IDDUM - 1 + MDC , MDC ) + 1
-      IDM = MOD ( IDDUM - 2 + MDC , MDC ) + 1
+      IDM = ID
+      ID  = ID + 1
+      IF (ID.GT.MDC) ID = 1
 
-      P2 = ALFA*CMAT6U(IDM,IS)
-      CMAT5L(ID,IS) = SYSTEM_MATRIX%imat5l(ID,IS)
-      CMATLA(ID,IS) = SYSTEM_MATRIX%imatla(ID,IS)/(1.+P2)
-
-      P2 = P2*CMATLA(ID,IS)
-      P3 = SYSTEM_MATRIX%imatda(ID,IS) + P2 &
-         -CMATLA(ID,IS)*CMATUA(IDM,IS ) &
-         +SMALL
-      CMATDA(ID,IS) = 1./P3
-      CMAT6U(ID,IS) = (SYSTEM_MATRIX%imat6u(ID,IS)-P2)*CMATDA(ID,IS)
-      CMATUA(ID,IS) =      SYSTEM_MATRIX%imatua(ID,IS)*CMATDA(ID,IS)
-      BNORM = BNORM + SYSTEM_MATRIX%imatra(ID,IS)*SYSTEM_MATRIX%imatra(ID,IS)
+      P3 = IMATDA(ID,IS) - IMATLA(ID,IS)*CMATUA(IDM,IS) + SMALL
+      CD_VAL = 1. / P3
+      CMATDA(ID,IS) = CD_VAL
+      CMAT6U(ID,IS) = IMAT6U(ID,IS) * CD_VAL
+      CMATUA(ID,IS) = IMATUA(ID,IS) * CD_VAL
+      BNORM = BNORM + IMATRA(ID,IS) * IMATRA(ID,IS)
    END DO
 
-   DO IS = 2, WINDOW%ISSTOP
+   DO IS = 2, NS
       ISM = IS - 1
 
-      IDDUM = IDMIN(IS)
-      ID  = MOD ( IDDUM - 1 + MDC , MDC ) + 1
-
-      P1 = ALFA*CMATUA(ID,ISM)
-      CMAT5L(ID,IS) = SYSTEM_MATRIX%imat5l(ID,IS)/(1.+P1)
-      CMATLA(ID,IS) = SYSTEM_MATRIX%imatla(ID,IS)
-      P1 = P1*CMAT5L(ID,IS)
-      P3 = SYSTEM_MATRIX%imatda(ID,IS) + P1 &
-         -CMAT5L(ID,IS)*CMAT6U(ID,ISM) &
-         +SMALL
-      CMATDA(ID,IS) = 1./P3
-      CMAT6U(ID,IS) =      SYSTEM_MATRIX%imat6u(ID,IS)*CMATDA(ID,IS)
-      CMATUA(ID,IS) = (SYSTEM_MATRIX%imatua(ID,IS)-P1)*CMATDA(ID,IS)
-      BNORM = BNORM + SYSTEM_MATRIX%imatra(ID,IS)*SYSTEM_MATRIX%imatra(ID,IS)
+      ID = MOD ( IDMIN(IS) - 1 + MDC , MDC ) + 1
+      P3 = IMATDA(ID,IS) - IMAT5L(ID,IS)*CMAT6U(ID,ISM) + SMALL
+      CD_VAL = 1. / P3
+      CMATDA(ID,IS) = CD_VAL
+      CMAT6U(ID,IS) = IMAT6U(ID,IS) * CD_VAL
+      CMATUA(ID,IS) = IMATUA(ID,IS) * CD_VAL
+      BNORM = BNORM + IMATRA(ID,IS) * IMATRA(ID,IS)
 
       DO IDDUM = IDMIN(IS)+1, IDMAX(IS)
-         ID  = MOD ( IDDUM - 1 + MDC , MDC ) + 1
-         IDM = MOD ( IDDUM - 2 + MDC , MDC ) + 1
+         IDM = ID
+         ID  = ID + 1
+         IF (ID.GT.MDC) ID = 1
 
-         P1 = ALFA*CMATUA(ID ,ISM)
-         P2 = ALFA*CMAT6U(IDM,IS )
-         CMAT5L(ID,IS) = SYSTEM_MATRIX%imat5l(ID,IS)/(1.+P1)
-         CMATLA(ID,IS) = SYSTEM_MATRIX%imatla(ID,IS)/(1.+P2)
-         P1 = P1*CMAT5L(ID,IS)
-         P2 = P2*CMATLA(ID,IS)
-         P3 = SYSTEM_MATRIX%imatda(ID,IS) + P1 + P2 &
-            -CMAT5L(ID,IS)*CMAT6U(ID ,ISM) &
-            -CMATLA(ID,IS)*CMATUA(IDM,IS ) &
-            +SMALL
-         CMATDA(ID,IS) = 1./P3
-         CMAT6U(ID,IS) = (SYSTEM_MATRIX%imat6u(ID,IS)-P2)*CMATDA(ID,IS)
-         CMATUA(ID,IS) = (SYSTEM_MATRIX%imatua(ID,IS)-P1)*CMATDA(ID,IS)
-         BNORM = BNORM + SYSTEM_MATRIX%imatra(ID,IS)*SYSTEM_MATRIX%imatra(ID,IS)
+         P3 = IMATDA(ID,IS) - IMAT5L(ID,IS)*CMAT6U(ID,ISM) &
+            - IMATLA(ID,IS)*CMATUA(IDM,IS) + SMALL
+         CD_VAL = 1. / P3
+         CMATDA(ID,IS) = CD_VAL
+         CMAT6U(ID,IS) = IMAT6U(ID,IS) * CD_VAL
+         CMATUA(ID,IS) = IMATUA(ID,IS) * CD_VAL
+         BNORM = BNORM + IMATRA(ID,IS) * IMATRA(ID,IS)
       END DO
    END DO
    BNORM = SQRT(BNORM)
@@ -9480,151 +9904,149 @@ SUBROUTINE SWSIP_SOLVE (AC2, SYSTEM_MATRIX, AC2OLD, REPS, MAXIT, IAMOUT, INOCNV,
       IS  = 1
       ISP = IS + 1
 
-      IDDUM = IDMIN(IS)
-      ID    = MOD ( IDDUM - 1 + MDC , MDC ) + 1
-      IDP   = MOD ( IDDUM     + MDC , MDC ) + 1
-      IDDT  = MOD ( IDMAX(IS) - 1 + MDC , MDC ) + 1
+      IDDL = MOD ( IDMIN(IS) - 1 + MDC , MDC ) + 1
+      IDDT = MOD ( IDMAX(IS) - 1 + MDC , MDC ) + 1
+      ID   = IDDL
+      IDP  = ID + 1
+      IF (IDP.GT.MDC) IDP = 1
 
-      RES(ID,IS) = SYSTEM_MATRIX%imatra(ID,IS) &
-         -SYSTEM_MATRIX%imatda(ID,IS)*AC2(ID ,IS ,IGP) &
-         -SYSTEM_MATRIX%imat6u(ID,IS)*AC2(ID ,ISP,IGP) &
-         -SYSTEM_MATRIX%imatua(ID,IS)*AC2(IDP,IS ,IGP) &
-         -UPPERI(IS)*AC2(IDDT,IS,IGP)
+      RES(ID,IS) = IMATRA(ID,IS) &
+         - IMATDA(ID,IS)*AC2(ID ,IS ,IGP) &
+         - IMAT6U(ID,IS)*AC2(ID ,ISP,IGP) &
+         - IMATUA(ID,IS)*AC2(IDP,IS ,IGP) &
+         - UPPERI(IS)*AC2(IDDT,IS,IGP)
       RNORM = RNORM + RES(ID,IS)*RES(ID,IS)
       RES(ID,IS) = RES(ID,IS)*CMATDA(ID,IS)
 
       DO IDDUM = IDMIN(IS)+1, IDMAX(IS)-1
-         ID  = MOD ( IDDUM - 1 + MDC , MDC ) + 1
-         IDM = MOD ( IDDUM - 2 + MDC , MDC ) + 1
-         IDP = MOD ( IDDUM     + MDC , MDC ) + 1
+         IDM = ID
+         ID  = IDP
+         IDP = ID + 1
+         IF (IDP.GT.MDC) IDP = 1
 
-         RES(ID,IS) = SYSTEM_MATRIX%imatra(ID,IS) &
-            -SYSTEM_MATRIX%imatda(ID,IS)*AC2(ID ,IS ,IGP) &
-            -SYSTEM_MATRIX%imat6u(ID,IS)*AC2(ID ,ISP,IGP) &
-            -SYSTEM_MATRIX%imatla(ID,IS)*AC2(IDM,IS ,IGP) &
-            -SYSTEM_MATRIX%imatua(ID,IS)*AC2(IDP,IS ,IGP)
+         RES(ID,IS) = IMATRA(ID,IS) &
+            - IMATDA(ID,IS)*AC2(ID ,IS ,IGP) &
+            - IMAT6U(ID,IS)*AC2(ID ,ISP,IGP) &
+            - IMATLA(ID,IS)*AC2(IDM,IS ,IGP) &
+            - IMATUA(ID,IS)*AC2(IDP,IS ,IGP)
          RNORM = RNORM + RES(ID,IS)*RES(ID,IS)
-         RES(ID,IS) = (RES(ID,IS) - CMATLA(ID,IS)*RES(IDM,IS))* &
-            CMATDA(ID,IS)
+         RES(ID,IS) = (RES(ID,IS) - IMATLA(ID,IS)*RES(IDM,IS))*CMATDA(ID,IS)
       END DO
 
-      IDDUM = IDMAX(IS)
-      ID    = MOD ( IDDUM - 1 + MDC , MDC ) + 1
-      IDM   = MOD ( IDDUM - 2 + MDC , MDC ) + 1
-      IDDL  = MOD ( IDMIN(IS) - 1 + MDC , MDC ) + 1
-
-      RES(ID,IS) = SYSTEM_MATRIX%imatra(ID,IS) &
-         -SYSTEM_MATRIX%imatda(ID,IS)*AC2(ID ,IS ,IGP) &
-         -SYSTEM_MATRIX%imat6u(ID,IS)*AC2(ID ,ISP,IGP) &
-         -SYSTEM_MATRIX%imatla(ID,IS)*AC2(IDM,IS ,IGP) &
-         -LOPERI(IS)*AC2(IDDL,IS,IGP)
+      IDM = ID
+!        A row of one bin: upstream works it out again here, with the bin
+!        below it as lower neighbour, and counts its residual twice.
+      IF (IDMAX(IS).EQ.IDMIN(IS)) IDM = MOD ( ID - 2 + MDC , MDC ) + 1
+      ID  = IDDT
+      RES(ID,IS) = IMATRA(ID,IS) &
+         - IMATDA(ID,IS)*AC2(ID ,IS ,IGP) &
+         - IMAT6U(ID,IS)*AC2(ID ,ISP,IGP) &
+         - IMATLA(ID,IS)*AC2(IDM,IS ,IGP) &
+         - LOPERI(IS)*AC2(IDDL,IS,IGP)
       RNORM = RNORM + RES(ID,IS)*RES(ID,IS)
-      RES(ID,IS) = (RES(ID,IS) - CMATLA(ID,IS)*RES(IDM,IS))* &
-         CMATDA(ID,IS)
+      RES(ID,IS) = (RES(ID,IS) - IMATLA(ID,IS)*RES(IDM,IS))*CMATDA(ID,IS)
 
-      DO IS = 2, WINDOW%ISSTOP-1
+      DO IS = 2, NS-1
          ISM = IS - 1
          ISP = IS + 1
 
-         IDDUM = IDMIN(IS)
-         ID    = MOD ( IDDUM - 1 + MDC , MDC ) + 1
-         IDP   = MOD ( IDDUM     + MDC , MDC ) + 1
-         IDDT  = MOD ( IDMAX(IS) - 1 + MDC , MDC ) + 1
+         IDDL = MOD ( IDMIN(IS) - 1 + MDC , MDC ) + 1
+         IDDT = MOD ( IDMAX(IS) - 1 + MDC , MDC ) + 1
+         ID   = IDDL
+         IDP  = ID + 1
+         IF (IDP.GT.MDC) IDP = 1
 
-         RES(ID,IS) = SYSTEM_MATRIX%imatra(ID,IS) &
-            -SYSTEM_MATRIX%imatda(ID,IS)*AC2(ID ,IS ,IGP) &
-            -SYSTEM_MATRIX%imat5l(ID,IS)*AC2(ID ,ISM,IGP) &
-            -SYSTEM_MATRIX%imat6u(ID,IS)*AC2(ID ,ISP,IGP) &
-            -SYSTEM_MATRIX%imatua(ID,IS)*AC2(IDP,IS ,IGP) &
-            -UPPERI(IS)*AC2(IDDT,IS,IGP)
+         RES(ID,IS) = IMATRA(ID,IS) &
+            - IMATDA(ID,IS)*AC2(ID ,IS ,IGP) &
+            - IMAT5L(ID,IS)*AC2(ID ,ISM,IGP) &
+            - IMAT6U(ID,IS)*AC2(ID ,ISP,IGP) &
+            - IMATUA(ID,IS)*AC2(IDP,IS ,IGP) &
+            - UPPERI(IS)*AC2(IDDT,IS,IGP)
          RNORM = RNORM + RES(ID,IS)*RES(ID,IS)
-         RES(ID,IS) = (RES(ID,IS) - CMAT5L(ID,IS)*RES(ID,ISM))* &
-            CMATDA(ID,IS)
+         RES(ID,IS) = (RES(ID,IS) - IMAT5L(ID,IS)*RES(ID,ISM))*CMATDA(ID,IS)
 
          DO IDDUM = IDMIN(IS)+1, IDMAX(IS)-1
-            ID  = MOD ( IDDUM - 1 + MDC , MDC ) + 1
-            IDM = MOD ( IDDUM - 2 + MDC , MDC ) + 1
-            IDP = MOD ( IDDUM     + MDC , MDC ) + 1
+            IDM = ID
+            ID  = IDP
+            IDP = ID + 1
+            IF (IDP.GT.MDC) IDP = 1
 
-            RES(ID,IS) = SYSTEM_MATRIX%imatra(ID,IS) &
-               -SYSTEM_MATRIX%imatda(ID,IS)*AC2(ID ,IS ,IGP) &
-               -SYSTEM_MATRIX%imat5l(ID,IS)*AC2(ID ,ISM,IGP) &
-               -SYSTEM_MATRIX%imat6u(ID,IS)*AC2(ID ,ISP,IGP) &
-               -SYSTEM_MATRIX%imatla(ID,IS)*AC2(IDM,IS ,IGP) &
-               -SYSTEM_MATRIX%imatua(ID,IS)*AC2(IDP,IS ,IGP)
+            RES(ID,IS) = IMATRA(ID,IS) &
+               - IMATDA(ID,IS)*AC2(ID ,IS ,IGP) &
+               - IMAT5L(ID,IS)*AC2(ID ,ISM,IGP) &
+               - IMAT6U(ID,IS)*AC2(ID ,ISP,IGP) &
+               - IMATLA(ID,IS)*AC2(IDM,IS ,IGP) &
+               - IMATUA(ID,IS)*AC2(IDP,IS ,IGP)
             RNORM = RNORM + RES(ID,IS)*RES(ID,IS)
-            RES(ID,IS) = (RES(ID,IS) - CMAT5L(ID,IS)*RES(ID ,ISM) &
-               - CMATLA(ID,IS)*RES(IDM,IS ))* &
-               CMATDA(ID,IS)
+            RES(ID,IS) = (RES(ID,IS) - IMAT5L(ID,IS)*RES(ID ,ISM) &
+               - IMATLA(ID,IS)*RES(IDM,IS ))*CMATDA(ID,IS)
          END DO
 
-         IDDUM = IDMAX(IS)
-         ID    = MOD ( IDDUM - 1 + MDC , MDC ) + 1
-         IDM   = MOD ( IDDUM - 2 + MDC , MDC ) + 1
-         IDDL  = MOD ( IDMIN(IS) - 1 + MDC , MDC ) + 1
-
-         RES(ID,IS) = SYSTEM_MATRIX%imatra(ID,IS) &
-            -SYSTEM_MATRIX%imatda(ID,IS)*AC2(ID ,IS ,IGP) &
-            -SYSTEM_MATRIX%imat5l(ID,IS)*AC2(ID ,ISM,IGP) &
-            -SYSTEM_MATRIX%imat6u(ID,IS)*AC2(ID ,ISP,IGP) &
-            -SYSTEM_MATRIX%imatla(ID,IS)*AC2(IDM,IS ,IGP) &
-            -LOPERI(IS)*AC2(IDDL,IS,IGP)
+         IDM = ID
+!        A row of one bin: upstream works it out again here, with the bin
+!        below it as lower neighbour, and counts its residual twice.
+         IF (IDMAX(IS).EQ.IDMIN(IS)) IDM = MOD ( ID - 2 + MDC , MDC ) + 1
+         ID  = IDDT
+         RES(ID,IS) = IMATRA(ID,IS) &
+            - IMATDA(ID,IS)*AC2(ID ,IS ,IGP) &
+            - IMAT5L(ID,IS)*AC2(ID ,ISM,IGP) &
+            - IMAT6U(ID,IS)*AC2(ID ,ISP,IGP) &
+            - IMATLA(ID,IS)*AC2(IDM,IS ,IGP) &
+            - LOPERI(IS)*AC2(IDDL,IS,IGP)
          RNORM = RNORM + RES(ID,IS)*RES(ID,IS)
-         RES(ID,IS) = (RES(ID,IS) - CMAT5L(ID,IS)*RES(ID ,ISM) &
-            - CMATLA(ID,IS)*RES(IDM,IS ))* &
-            CMATDA(ID,IS)
+         RES(ID,IS) = (RES(ID,IS) - IMAT5L(ID,IS)*RES(ID ,ISM) &
+            - IMATLA(ID,IS)*RES(IDM,IS ))*CMATDA(ID,IS)
 
       END DO
 
-      IS  = WINDOW%ISSTOP
+      IS  = NS
       ISM = IS - 1
 
-      IDDUM = IDMIN(IS)
-      ID    = MOD ( IDDUM - 1 + MDC , MDC ) + 1
-      IDP   = MOD ( IDDUM     + MDC , MDC ) + 1
-      IDDT  = MOD ( IDMAX(IS) - 1 + MDC , MDC ) + 1
+      IDDL = MOD ( IDMIN(IS) - 1 + MDC , MDC ) + 1
+      IDDT = MOD ( IDMAX(IS) - 1 + MDC , MDC ) + 1
+      ID   = IDDL
+      IDP  = ID + 1
+      IF (IDP.GT.MDC) IDP = 1
 
-      RES(ID,IS) = SYSTEM_MATRIX%imatra(ID,IS) &
-         -SYSTEM_MATRIX%imatda(ID,IS)*AC2(ID ,IS ,IGP) &
-         -SYSTEM_MATRIX%imat5l(ID,IS)*AC2(ID ,ISM,IGP) &
-         -SYSTEM_MATRIX%imatua(ID,IS)*AC2(IDP,IS ,IGP) &
-         -UPPERI(IS)*AC2(IDDT,IS,IGP)
+      RES(ID,IS) = IMATRA(ID,IS) &
+         - IMATDA(ID,IS)*AC2(ID ,IS ,IGP) &
+         - IMAT5L(ID,IS)*AC2(ID ,ISM,IGP) &
+         - IMATUA(ID,IS)*AC2(IDP,IS ,IGP) &
+         - UPPERI(IS)*AC2(IDDT,IS,IGP)
       RNORM = RNORM + RES(ID,IS)*RES(ID,IS)
-      RES(ID,IS) = (RES(ID,IS) - CMAT5L(ID,IS)*RES(ID,ISM))* &
-         CMATDA(ID,IS)
+      RES(ID,IS) = (RES(ID,IS) - IMAT5L(ID,IS)*RES(ID,ISM))*CMATDA(ID,IS)
 
       DO IDDUM = IDMIN(IS)+1, IDMAX(IS)-1
-         ID  = MOD ( IDDUM - 1 + MDC , MDC ) + 1
-         IDM = MOD ( IDDUM - 2 + MDC , MDC ) + 1
-         IDP = MOD ( IDDUM     + MDC , MDC ) + 1
+         IDM = ID
+         ID  = IDP
+         IDP = ID + 1
+         IF (IDP.GT.MDC) IDP = 1
 
-         RES(ID,IS) = SYSTEM_MATRIX%imatra(ID,IS) &
-            -SYSTEM_MATRIX%imatda(ID,IS)*AC2(ID ,IS ,IGP) &
-            -SYSTEM_MATRIX%imat5l(ID,IS)*AC2(ID ,ISM,IGP) &
-            -SYSTEM_MATRIX%imatla(ID,IS)*AC2(IDM,IS ,IGP) &
-            -SYSTEM_MATRIX%imatua(ID,IS)*AC2(IDP,IS ,IGP)
+         RES(ID,IS) = IMATRA(ID,IS) &
+            - IMATDA(ID,IS)*AC2(ID ,IS ,IGP) &
+            - IMAT5L(ID,IS)*AC2(ID ,ISM,IGP) &
+            - IMATLA(ID,IS)*AC2(IDM,IS ,IGP) &
+            - IMATUA(ID,IS)*AC2(IDP,IS ,IGP)
          RNORM = RNORM + RES(ID,IS)*RES(ID,IS)
-         RES(ID,IS) = (RES(ID,IS) - CMAT5L(ID,IS)*RES(ID ,ISM) &
-            - CMATLA(ID,IS)*RES(IDM,IS ))* &
-            CMATDA(ID,IS)
+         RES(ID,IS) = (RES(ID,IS) - IMAT5L(ID,IS)*RES(ID ,ISM) &
+            - IMATLA(ID,IS)*RES(IDM,IS ))*CMATDA(ID,IS)
       END DO
 
-      IDDUM = IDMAX(IS)
-      ID    = MOD ( IDDUM - 1 + MDC , MDC ) + 1
-      IDM   = MOD ( IDDUM - 2 + MDC , MDC ) + 1
-      IDDL  = MOD ( IDMIN(IS) - 1 + MDC , MDC ) + 1
-
-      RES(ID,IS) = SYSTEM_MATRIX%imatra(ID,IS) &
-         -SYSTEM_MATRIX%imatda(ID,IS)*AC2(ID ,IS ,IGP) &
-         -SYSTEM_MATRIX%imat5l(ID,IS)*AC2(ID ,ISM,IGP) &
-         -SYSTEM_MATRIX%imatla(ID,IS)*AC2(IDM,IS ,IGP) &
-         -LOPERI(IS)*AC2(IDDL,IS,IGP)
+      IDM = ID
+!        A row of one bin: upstream works it out again here, with the bin
+!        below it as lower neighbour, and counts its residual twice.
+      IF (IDMAX(IS).EQ.IDMIN(IS)) IDM = MOD ( ID - 2 + MDC , MDC ) + 1
+      ID  = IDDT
+      RES(ID,IS) = IMATRA(ID,IS) &
+         - IMATDA(ID,IS)*AC2(ID ,IS ,IGP) &
+         - IMAT5L(ID,IS)*AC2(ID ,ISM,IGP) &
+         - IMATLA(ID,IS)*AC2(IDM,IS ,IGP) &
+         - LOPERI(IS)*AC2(IDDL,IS,IGP)
       RNORM = RNORM + RES(ID,IS)*RES(ID,IS)
-      RES(ID,IS) = (RES(ID,IS) - CMAT5L(ID,IS)*RES(ID ,ISM) &
-         - CMATLA(ID,IS)*RES(IDM,IS ))* &
-         CMATDA(ID,IS)
+      RES(ID,IS) = (RES(ID,IS) - IMAT5L(ID,IS)*RES(ID ,ISM) &
+         - IMATLA(ID,IS)*RES(IDM,IS ))*CMATDA(ID,IS)
 
-      IF ( RNORM.GT.1.E8 ) THEN
+      IF ( .NOT.(RNORM.LE.1.E8) ) THEN
          IT = MAXIT + 1
          ICONV = 0
          CYCLE sip_iterations
@@ -9637,32 +10059,30 @@ SUBROUTINE SWSIP_SOLVE (AC2, SYSTEM_MATRIX, AC2OLD, REPS, MAXIT, IAMOUT, INOCNV,
             ' ++ SWSIP: iter = ',IT,'    res = ',RNORM
       END IF
 
-      IS    = WINDOW%ISSTOP
-      IDDUM = IDMAX(IS)
-      ID    = MOD ( IDDUM - 1 + MDC , MDC ) + 1
-
+      IS = NS
+      ID = MOD ( IDMAX(IS) - 1 + MDC , MDC ) + 1
       AC2(ID,IS,IGP) = AC2(ID,IS,IGP) + RES(ID,IS)
 
       DO IDDUM = IDMAX(IS)-1, IDMIN(IS), -1
-         ID  = MOD ( IDDUM - 1 + MDC , MDC ) + 1
-         IDP = MOD ( IDDUM     + MDC , MDC ) + 1
+         IDP = ID
+         ID  = ID - 1
+         IF (ID.LT.1) ID = MDC
 
          RES(ID,IS) = RES(ID,IS) - CMATUA(ID,IS)*RES(IDP,IS)
          AC2(ID,IS,IGP) = AC2(ID,IS,IGP) + RES(ID,IS)
       END DO
 
-      DO IS = WINDOW%ISSTOP-1, 1, -1
+      DO IS = NS-1, 1, -1
          ISP = IS + 1
 
-         IDDUM = IDMAX(IS)
-         ID  = MOD ( IDDUM - 1 + MDC , MDC ) + 1
-
+         ID = MOD ( IDMAX(IS) - 1 + MDC , MDC ) + 1
          RES(ID,IS) = RES(ID,IS) - CMAT6U(ID,IS)*RES(ID,ISP)
          AC2(ID,IS,IGP) = AC2(ID,IS,IGP) + RES(ID,IS)
 
          DO IDDUM = IDMAX(IS)-1, IDMIN(IS), -1
-            ID  = MOD ( IDDUM - 1 + MDC , MDC ) + 1
-            IDP = MOD ( IDDUM     + MDC , MDC ) + 1
+            IDP = ID
+            ID  = ID - 1
+            IF (ID.LT.1) ID = MDC
 
             RES(ID,IS) = RES(ID,IS) - CMAT6U(ID,IS)*RES(ID ,ISP) &
                - CMATUA(ID,IS)*RES(IDP,IS )
@@ -9670,13 +10090,18 @@ SUBROUTINE SWSIP_SOLVE (AC2, SYSTEM_MATRIX, AC2OLD, REPS, MAXIT, IAMOUT, INOCNV,
          END DO
       END DO
 
-      IF ( RNORM.GT.UNDFLW**2 .AND. RNORM.GT.EPSLIN ) ICONV = 0
+      IF ( .NOT.(RNORM.LE.UNDFLW**2 .OR. RNORM.LE.EPSLIN) ) ICONV = 0
    END DO sip_iterations
 
 !     --- investigate the reason to stop
 
    IF ( ICONV.EQ.0 ) THEN
-      AC2(:,:,IGP) = AC2OLD(:,:)
+      DO IS = 1, NS
+         DO IDDUM = IDMIN(IS), IDMAX(IS)
+            ID = MOD ( IDDUM - 1 + MDC , MDC ) + 1
+            AC2(ID,IS,IGP) = AC2OLD(ID,IS)
+         END DO
+      END DO
       INOCNV = INOCNV + 1
    END IF
    IF ( ICONV.EQ.0 .AND. IAMOUT.GE.1 ) THEN
@@ -9722,9 +10147,9 @@ SUBROUTINE SWSIP_SOLVE (AC2, SYSTEM_MATRIX, AC2OLD, REPS, MAXIT, IAMOUT, INOCNV,
          IF (ID.GT.MDC) ID = ID - MDC
          DO IS = 1, WINDOW%ISSTOP
             WRITE(PRTEST,"(2I3,7E15.7)") IS, ID, &
-               SYSTEM_MATRIX%imatla(ID,IS), SYSTEM_MATRIX%imatda(ID,IS), &
-               SYSTEM_MATRIX%imatua(ID,IS), SYSTEM_MATRIX%imatra(ID,IS), &
-               SYSTEM_MATRIX%imat5l(ID,IS), SYSTEM_MATRIX%imat6u(ID,IS), &
+               IMATLA(ID,IS), IMATDA(ID,IS), &
+               IMATUA(ID,IS), IMATRA(ID,IS), &
+               IMAT5L(ID,IS), IMAT6U(ID,IS), &
                AC2(ID,IS,IGP)
          END DO
       END DO
@@ -9742,10 +10167,8 @@ SUBROUTINE SWSIP_SOLVE (AC2, SYSTEM_MATRIX, AC2OLD, REPS, MAXIT, IAMOUT, INOCNV,
       END DO
    END IF
 
-!     --- set matrix coefficients to zero
-
-   SYSTEM_MATRIX%imatda = 0.
-   SYSTEM_MATRIX%imatra = 0.
+!     IMATDA and IMATRA are cleared at the start of the next point by
+!     SOURCE, QCSOURCE, or SwanTranspAc (as in SOLMAT).
 
    RETURN
 end subroutine SWSIP_SOLVE

@@ -1252,6 +1252,7 @@ SUBROUTINE SWINIT (INERR, SNL4)
    OFFSRC = .FALSE.
    LADDS  = .FALSE.
    LBOTMO = .FALSE.
+   LDHS   = .FALSE.
    LSPNAR = .FALSE.
    HSRERR = 0.1
 
@@ -8130,6 +8131,7 @@ SUBROUTINE SWCLME ( DIFFR, TRIADS, SNL4, SPECTRAL_POWERS, THREAD_WORKSPACES )
    USE SwanBraggScat, ONLY: CLEAR_BRAGG_STATE
    USE SwanQCM, ONLY: CLEAR_QCM_STATE
    USE swan_computation, ONLY: CLEAR_SWSIP_WORKSPACE
+   USE m_propcache, ONLY: prop_cache_reset
    USE swan_front_scheduling_backend, ONLY: clear_front_schedule
    USE swan_metis_partition_backend, ONLY: metis_release
 
@@ -8216,6 +8218,7 @@ SUBROUTINE SWCLME ( DIFFR, TRIADS, SNL4, SPECTRAL_POWERS, THREAD_WORKSPACES )
 
    CALL CLEAR_QCM_STATE()
    CALL CLEAR_SWSIP_WORKSPACE()
+   CALL prop_cache_reset()
 
    CALL CLEAR_IEM_STATE()
 

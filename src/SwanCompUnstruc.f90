@@ -519,9 +519,10 @@ subroutine SwanCompUnstruc ( ac2, ac1, compda, spcsig, spcdir, xytst, cross, it,
    ! (the same conditions as in SWCOMP). Without this, the dispersion relation
    ! is solved again for every cell around every vertex in every sweep.
 
-   call prop_cache_reset()
-   if ( .not.DYNDEP .and. LSETUP == 0 .and. (NSTATC == 0 .or. IMUD /= 1) ) then
+   if ( LSETUP == 0 ) then
       call SWAPRE ( compda(1,JDP2), compda(1,JMUDL2), spcsig )
+   else
+      call prop_cache_reset()
    endif
 
    ! spawn a parallel region
@@ -1847,7 +1848,6 @@ subroutine SwanCompUnstruc ( ac2, ac1, compda, spcsig, spcdir, xytst, cross, it,
    !
    !$omp end parallel
 
-   call prop_cache_reset()
    !
    ! store the source terms assembled in test points per time step in the files IFPAR, IFS1D and IFS2D
 
