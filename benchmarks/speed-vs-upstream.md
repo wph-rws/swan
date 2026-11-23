@@ -1472,6 +1472,80 @@ that second timing (the S&L deck and `nonstat_regular`, 09:56 to 09:57)
 the other CPUs were busy for 2 to 7 CPUs, so those are not used either.
 All runs are in the results file.
 
+## A nonstationary deck: La Parguera, Puerto Rico, 23 November 2026
+
+Every deck above is stationary, or nonstationary without a changing depth.
+The validation run of Rivera Ramos et al. (La Parguera, Puerto Rico; Zenodo
+record 24170355) is nonstationary on a curvilinear grid of 284 x 450 points
+of 6 m, with wind, an hourly water level, a friction field, TPAR boundaries
+and quadruplets off. Shortened to 12 hours of model time (24 steps of
+30 minutes; the header of `windows/prico_2026_11_23.ps1` says how the deck was made),
+upstream `43e9bbb` at `-O3` and the fork at `14c4d25` (`windows/build_pr1123.cmd`),
+both OpenMP built by MSYS2 gfortran 16.2, ran in turn under Windows on six
+workers, one per performance core (logical CPUs 12, 14, 16, 18, 10, 0),
+three times each, on mains, with other programs using about one of the 22
+logical CPUs:
+
+| program | run 1 | run 2 | run 3 | median |
+|---|---|---|---|---|
+| upstream | 75.76 s | 76.62 s | 75.91 s | 75.91 s |
+| fork | 32.99 s | 33.37 s | 33.10 s | 33.10 s |
+
+The fork is 2.3 times as fast. Each program gave the same output in all
+three runs. Fork and upstream run serially under Linux on the same 12 hours
+differ in 23 of the 639,000 values of the Hs field (every 3 hours) by at
+most 1 mm, and not at all in the table at the sensors.
+
+Run with `-Check`, the same script then ran each program once on 1, 2, 4
+and 6 workers (same CPUs, same machine state, on 23 November 2026 after the
+review of the merge): each program gave byte for byte the same Hs field and
+sensor table at every number of workers, the same as in the speed runs
+above, so the output does not depend on the number of threads. The times of
+that series, one run each:
+
+| workers | upstream | fork | factor |
+|---|---|---|---|
+| 1 | 290.6 s | 153.6 s | 1.9 |
+| 2 | 198.4 s | 83.2 s | 2.4 |
+| 4 | 111.9 s | 46.3 s | 2.4 |
+| 6 | 74.6 s | 32.7 s | 2.3 |
+
+Upstream runs 3.9 times as fast on six workers as on one, the fork 4.7
+times.
+
+The check was then made stricter (-Check as it is now: each program twice
+on 1, 2, 4 and 6 workers, then three runs with six threads on three cores,
+every run required to end normally with both output files). For the fork
+all eleven runs passed with one checksum of the Hs field, the same as
+above. Upstream's eight runs on 1, 2, 4 and 6 workers passed as well, with
+one checksum; the run was stopped on request before upstream's three runs
+with six threads on three cores. The two repetitions, in seconds:
+
+| workers | upstream | fork |
+|---|---|---|
+| 1 | 291.0, 288.5 | 149.4, 152.0 |
+| 2 | 218.3, 192.9 | 83.2, 84.2 |
+| 4 | 116.3, 123.5 | 45.0, 44.9 |
+| 6 | 76.0, 77.7 | 32.7, 32.7 |
+
+The fork repeats within 2%, upstream within 12% (its second run on two
+workers had other programs busy on almost three logical CPUs).
+
+The water level changes every hour, so SWAN solves at every grid point a
+penta-diagonal system with Stone's SIP solver (`SWSIP`), which a stationary
+deck or a constant depth without current does not need. A `perf` profile
+under WSL of 2 model hours on one core puts 50% of upstream's time in it
+and 33% of the fork's, about 56 s against 12 s of a total of 112 s and
+38 s. It stays the largest single part of the fork's time on any
+nonstationary run with a tide or a current.
+
+An earlier single run under WSL on one core, with the deck of the whole
+first 6 hours and other programs busy, gave the fork 201 s against 173 s
+for upstream. It does not hold: under WSL on the same machine an hour later
+the fork took 38 s and upstream 112 s for 2 hours, and a build of the
+fork before `c6a914f` took the same 38.7 s, so it was not that change
+either.
+
 ## Windows against Linux
 
 The Windows build does not give the output of the Linux build bit for bit.
