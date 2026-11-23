@@ -96,7 +96,11 @@ module swan_computation
 !  Entry points used by the driver (SWCOMP) and by the unstructured solver,
 !  which reuses the structured sweep building blocks.
    public :: SWCOMP, SWPRSET, SINTGRL, SOLPRE, SOLMAT, SOLMT1, SOURCE
-   public :: PHILIM, RESCALE, SWSIP, SWDEPCHK
+   public :: PHILIM, RESCALE, SWSIP, SWSIP_WORKSPACE, SWDEPCHK
+   public :: CLEAR_SWSIP_WORKSPACE, SWSIP_WORKSPACE_IS_CLEAR
+!  Work arrays of SWSIP, one set for every OpenMP thread (SWSIP_WORKSPACE)
+   REAL, ALLOCATABLE :: SIP_WORK(:,:,:,:), SIP_ROWS(:,:,:)
+   INTEGER, ALLOCATABLE :: SIP_BOUNDS(:,:,:)
 contains
 
 SUBROUTINE SWCOMP (AC1        ,AC2        , &
@@ -1287,6 +1291,7 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
    END IF
 
 !     *** Lock array and tile wavefront buffers for thread management     40.22
+   CALL SWSIP_WORKSPACE
    !$ ALLOCATE(LLOCK(MXC,MYC))
    !$ ALLOCATE(TILE_DEPS(MAX(1,(MXC+3)/4), MAX(1,(MYC+3)/4)))
    !$ ALLOCATE(READY_TX(MAX(1,(MXC+3)/4)*MAX(1,(MYC+3)/4)))
@@ -1740,6 +1745,7 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
    AC2(:,:,1) = 0.
    COMPDA(1,JHS) = 0.
    !$ NTHR_SWEEP = OMP_GET_NUM_THREADS()
+!
    !$ USE_TILED_SWEEP = NTHR_SWEEP.GT.1 .AND. .NOT.PARLL .AND. .NOT.ONED .AND. &
       !$ KREPTX.EQ.0 .AND. NPTST.EQ.0 .AND. PROPSC.LE.2 .AND. &
       !$ .NOT.(IWIND.EQ.8 .AND. IDRAG.EQ.6) .AND. MXC.GE.10 .AND. MYC.GE.10
@@ -6073,6 +6079,7 @@ SUBROUTINE SINTGRL(SPCDIR, KWAVE, AC2, DEP2, POINT_INTEGRALS, RDX, RDY, AC2TOT, 
    REAL              :: BRCOEF ! variable breaking coefficient (calc. in BRKPAR)
    REAL              :: UT2
    REAL              :: DELL ! delta l for estimating biphase
+   INTEGER           :: IS_SUM ! frequency counter
 
 !     9. STRUCTURE
 !
@@ -6158,8 +6165,12 @@ SUBROUTINE SINTGRL(SPCDIR, KWAVE, AC2, DEP2, POINT_INTEGRALS, RDX, RDY, AC2TOT, 
 !     directions. The integrals further down need the same sum, and it
 !     is made again only when the spectrum is reduced in between.
       ACTOT_DSIG(:) = SUM(AC2(:,:,IGP),DIM=1)
-      ETOT_DSIG(:)  = ACTOT_DSIG(:) * SIGPOW(:,2) * &
-         FRINTF_X_DDIR
+!     One frequency at a time: the two are pointers, and in an array
+!     expression gfortran cannot tell that they do not overlap, so it would
+!     take a temporary array from the heap at every visit of a grid point.
+      DO IS_SUM = 1, MSC
+         ETOT_DSIG(IS_SUM) = ACTOT_DSIG(IS_SUM) * SIGPOW(IS_SUM,2) * FRINTF_X_DDIR
+      END DO
       POINT_INTEGRALS%etot          = SUM(ETOT_DSIG)
 
 !     --- add high frequency tail
@@ -9019,7 +9030,110 @@ SUBROUTINE RESCALE (AC2, WINDOW, NRSCAL, IGP, TESTFL)
 end subroutine RESCALE
 !****************************************************************
 
+SUBROUTINE SWSIP_WORKSPACE
+
+!  Makes the work arrays of SWSIP, one set for every OpenMP thread, once
+!  for the run. SWSIP solves a system at every visit of a grid point that
+!  has a current; with arrays of its own (automatic arrays) every visit
+!  takes them from the heap, and under Windows all threads of a program
+!  wait for one lock there. SWCOMP and SwanCompUnstruc call this before
+!  their parallel region.
+
+   USE swan_spectral_grid
+
+   IMPLICIT NONE(TYPE, EXTERNAL)
+
+   INTEGER :: NT
+   !$ INTEGER, EXTERNAL :: OMP_GET_MAX_THREADS
+
+   NT = 1
+   !$ NT = OMP_GET_MAX_THREADS()
+   IF (ALLOCATED(SIP_WORK)) THEN
+      IF (SIZE(SIP_WORK,1).EQ.MDC .AND. SIZE(SIP_WORK,2).EQ.MSC .AND. &
+         SIZE(SIP_WORK,4).GE.NT) RETURN
+      DEALLOCATE(SIP_WORK, SIP_ROWS, SIP_BOUNDS)
+   END IF
+   ALLOCATE(SIP_WORK(MDC,MSC,6,NT), SIP_ROWS(MSC,2,NT), SIP_BOUNDS(MSC,2,NT))
+
+end subroutine SWSIP_WORKSPACE
+
+!************************************************************************
+
+SUBROUTINE CLEAR_SWSIP_WORKSPACE
+
+!  Releases the work arrays of SWSIP with the rest of the run state
+!  (SWCLME), so that a second run in the same program starts clean.
+
+   IMPLICIT NONE(TYPE, EXTERNAL)
+
+   IF (ALLOCATED(SIP_WORK)) DEALLOCATE(SIP_WORK)
+   IF (ALLOCATED(SIP_ROWS)) DEALLOCATE(SIP_ROWS)
+   IF (ALLOCATED(SIP_BOUNDS)) DEALLOCATE(SIP_BOUNDS)
+
+end subroutine CLEAR_SWSIP_WORKSPACE
+
+!************************************************************************
+
+LOGICAL FUNCTION SWSIP_WORKSPACE_IS_CLEAR ()
+
+!  Whether the work arrays of SWSIP are released (see CLEAR_SWSIP_WORKSPACE)
+
+   IMPLICIT NONE(TYPE, EXTERNAL)
+
+   SWSIP_WORKSPACE_IS_CLEAR = .NOT.ALLOCATED(SIP_WORK) .AND. .NOT.ALLOCATED(SIP_ROWS) .AND. &
+      .NOT.ALLOCATED(SIP_BOUNDS)
+
+end function SWSIP_WORKSPACE_IS_CLEAR
+
+!************************************************************************
+
 SUBROUTINE SWSIP (AC2, SYSTEM_MATRIX, AC2OLD, REPS, MAXIT, IAMOUT, INOCNV, WINDOW, IGP, st_ix1, st_iy1, TESTFL)
+
+!  Hands SWSIP_SOLVE, the SIP solver, the work arrays of the calling
+!  thread (SWSIP_WORKSPACE). Without them, it gives it arrays of its own,
+!  as before.
+
+   USE swan_computational_grid
+   USE swan_spectral_grid
+
+   IMPLICIT NONE(TYPE, EXTERNAL)
+
+   LOGICAL, INTENT(IN) :: TESTFL
+   TYPE(system_matrix_t) :: SYSTEM_MATRIX
+   TYPE(spectral_window_t) :: WINDOW
+   INTEGER, INTENT(IN) :: IGP
+   INTEGER, INTENT(IN) :: st_ix1, st_iy1
+   INTEGER :: IAMOUT, INOCNV, MAXIT
+   REAL    REPS
+   REAL :: AC2(MDC,MSC,MCGRD), AC2OLD(MDC,MSC)
+   INTEGER :: T
+   !$ INTEGER, EXTERNAL :: OMP_GET_THREAD_NUM
+
+   T = 1
+   !$ T = OMP_GET_THREAD_NUM() + 1
+   IF (ALLOCATED(SIP_WORK)) THEN
+      IF (T.LE.SIZE(SIP_WORK,4) .AND. SIZE(SIP_WORK,1).EQ.MDC .AND. SIZE(SIP_WORK,2).EQ.MSC) THEN
+         CALL SWSIP_SOLVE (AC2, SYSTEM_MATRIX, AC2OLD, REPS, MAXIT, IAMOUT, INOCNV, WINDOW, IGP, &
+            st_ix1, st_iy1, TESTFL, SIP_WORK(:,:,1,T), SIP_WORK(:,:,2,T), SIP_WORK(:,:,3,T), &
+            SIP_WORK(:,:,4,T), SIP_WORK(:,:,5,T), SIP_WORK(:,:,6,T), SIP_ROWS(:,1,T), &
+            SIP_ROWS(:,2,T), SIP_BOUNDS(:,1,T), SIP_BOUNDS(:,2,T))
+         RETURN
+      END IF
+   END IF
+   BLOCK
+      REAL :: W(MDC,MSC,6), R(MSC,2)
+      INTEGER :: B(MSC,2)
+      CALL SWSIP_SOLVE (AC2, SYSTEM_MATRIX, AC2OLD, REPS, MAXIT, IAMOUT, INOCNV, WINDOW, IGP, &
+         st_ix1, st_iy1, TESTFL, W(:,:,1), W(:,:,2), W(:,:,3), W(:,:,4), W(:,:,5), W(:,:,6), &
+         R(:,1), R(:,2), B(:,1), B(:,2))
+   END BLOCK
+
+end subroutine SWSIP
+
+!************************************************************************
+
+SUBROUTINE SWSIP_SOLVE (AC2, SYSTEM_MATRIX, AC2OLD, REPS, MAXIT, IAMOUT, INOCNV, WINDOW, IGP, st_ix1, &
+      st_iy1, TESTFL, RES, CMATDA, CMAT5L, CMAT6U, CMATLA, CMATUA, LOPERI, UPPERI, IDMIN, IDMAX)
 
 !****************************************************************
 
@@ -9174,6 +9288,8 @@ SUBROUTINE SWSIP (AC2, SYSTEM_MATRIX, AC2OLD, REPS, MAXIT, IAMOUT, INOCNV, WINDO
    INTEGER, SAVE :: IENT = 0
    INTEGER ICONV, ID, IDDL, IDDT, IDDUM, IDM, IDP, &
       IS, ISM, ISP, IT
+!     IDMIN, IDMAX, RES, CMATDA, CMAT5L, CMAT6U, CMATLA, CMATUA, LOPERI
+!     and UPPERI are work arrays of the calling thread (see SWSIP)
    INTEGER IDMIN(MSC), IDMAX(MSC)
    REAL    BNORM, EPSLIN, P1, P2, P3, RNORM, RNRM0, UEPS
    REAL    RES(MDC,MSC)   , CMATDA(MDC,MSC), &
@@ -9622,7 +9738,7 @@ SUBROUTINE SWSIP (AC2, SYSTEM_MATRIX, AC2OLD, REPS, MAXIT, IAMOUT, INOCNV, WINDO
    SYSTEM_MATRIX%imatra = 0.
 
    RETURN
-end subroutine SWSIP
+end subroutine SWSIP_SOLVE
 
 SUBROUTINE SWMTLB ( N1, N2, M1, M2 )
 

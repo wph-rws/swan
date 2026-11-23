@@ -31,7 +31,8 @@ subroutine SwanCompUnstruc ( ac2, ac1, compda, spcsig, spcdir, xytst, cross, it,
                              diffr, triads, snl4, spectral_powers, thread_workspaces )
    USE swan_service_interfaces, ONLY: MSGERR, STRACE, SWTSTA, SWTSTO, internal_error
    use swan_diffraction_state, only: diffraction_state_t
-   use swan_computation, only: SWPRSET, SINTGRL, SOLPRE, SOLMAT, SOLMT1, SOURCE, PHILIM, RESCALE, SWSIP
+   use swan_computation, only: SWPRSET, SINTGRL, SOLPRE, SOLMAT, SOLMT1, SOURCE, PHILIM, RESCALE, SWSIP, &
+      SWSIP_WORKSPACE
    use swan_services, only: SWTRCF, SWACC
 
 !   --|-----------------------------------------------------------|--
@@ -387,6 +388,7 @@ subroutine SwanCompUnstruc ( ac2, ac1, compda, spcsig, spcdir, xytst, cross, it,
    thread_count = 1
    !$ thread_count = omp_get_max_threads()
    call thread_workspaces%ensure_unstructured(thread_count)
+   call SWSIP_WORKSPACE
    ! every thread of the parallel region below needs its own timers
    if (timing_enabled) call prepare_thread_timers()
 

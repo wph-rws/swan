@@ -32,6 +32,7 @@ module swan_library
    use SwanIEM, only: IEM_STATE_IS_CLEAR
    use SwanBraggScat, only: BRAGG_STATE_IS_CLEAR
    use SwanQCM, only: QCM_STATE_IS_CLEAR
+   use swan_computation, only: SWSIP_WORKSPACE_IS_CLEAR
    implicit none(type, external)
    private
 
@@ -238,6 +239,10 @@ function verify_owners_clear() result(res)
    end if
    if (.not. QCM_STATE_IS_CLEAR()) then
       res = swan_result_error("ownership survives run: QCM state")
+      return
+   end if
+   if (.not. SWSIP_WORKSPACE_IS_CLEAR()) then
+      res = swan_result_error("ownership survives run: SWSIP work arrays")
       return
    end if
    res = swan_result_ok()

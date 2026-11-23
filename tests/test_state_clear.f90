@@ -22,6 +22,7 @@ program test_state_clear
    call check_iem_state()
    call check_bragg_state()
    call check_qcm_state()
+   call check_swsip_workspace()
 
 contains
 
@@ -328,4 +329,26 @@ subroutine require(condition, message)
 
    if (.not.condition) error stop message
 end subroutine require
+subroutine check_swsip_workspace()
+   use swan_computation, only: SWSIP_WORKSPACE, CLEAR_SWSIP_WORKSPACE, &
+      SWSIP_WORKSPACE_IS_CLEAR
+   use swan_spectral_grid, only: MDC, MSC
+
+   call CLEAR_SWSIP_WORKSPACE()
+   call require(SWSIP_WORKSPACE_IS_CLEAR(), 'initial state is not clear')
+
+   MDC = 4
+   MSC = 3
+   call SWSIP_WORKSPACE()
+   call require(.not.SWSIP_WORKSPACE_IS_CLEAR(), &
+      'filled state was reported as clear')
+   call CLEAR_SWSIP_WORKSPACE()
+   call require(SWSIP_WORKSPACE_IS_CLEAR(), 'clear left SWSIP work arrays behind')
+
+   call CLEAR_SWSIP_WORKSPACE()
+   call require(SWSIP_WORKSPACE_IS_CLEAR(), 'second clear changed empty state')
+
+   print *, 'SWSIP work arrays clear contract passes'
+end subroutine check_swsip_workspace
+
 end program test_state_clear

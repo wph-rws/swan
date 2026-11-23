@@ -121,6 +121,15 @@
       "allocation_sources": ["src/swanpre1.f90"],
       "target_cleanup": "CLEAR_OBSTACLE_STATE",
       "test": "obstacle_state,two_cases"
+    },
+    {
+      "owner": "swan_computation",
+      "module": "swan_computation",
+      "symbols": ["SIP_WORK", "SIP_ROWS", "SIP_BOUNDS"],
+      "legacy_cleanup": "owner_call",
+      "allocation_sources": ["src/swancom1.f90"],
+      "target_cleanup": "CLEAR_SWSIP_WORKSPACE",
+      "test": "swsip_workspace,two_cases"
     }
   ],
   "owner_calls": [
@@ -143,6 +152,7 @@
     "CLEAR_COMPUTATION_DATA",
     "CLEAR_IEM_STATE",
     "CLEAR_BRAGG_STATE",
-    "CLEAR_QCM_STATE"
+    "CLEAR_QCM_STATE",
+    "CLEAR_SWSIP_WORKSPACE"
   ]
 }

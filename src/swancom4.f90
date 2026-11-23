@@ -1919,7 +1919,7 @@ SUBROUTINE SWSNL2 (WINDOW, WWINT, WWAWG, UE, SA1, SA2, SPCSIG, SNLC1, DAL1, DAL2
       IF (.NOT.TESTFL .AND. .NOT.KEEP_REDS) THEN
          BLOCK
             INTEGER :: NSEG, ISEG, IDFIRST(2), IDLAST(2), DLO, DHI
-            REAL :: SF_V
+            REAL :: SF_V, GAIN, LOSS
             DO I = 1, WINDOW%ISSTOP
                SIGPI = SPCSIG(I) * JACOBI
                INV_SIGPI = 1. / SIGPI
@@ -1938,12 +1938,15 @@ SUBROUTINE SWSNL2 (WINDOW, WWINT, WWAWG, UE, SA1, SA2, SPCSIG, SNLC1, DAL1, DAL2
                   CALL direction_segments(DLO, DHI, NSEG, IDFIRST, IDLAST)
                END IF
                DO ISEG = 1, NSEG
-                  !$OMP SIMD PRIVATE(SF_V)
+!                 Compute both values before selecting the update, so that
+!                 gfortran can use SIMD for the same bins.
+                  !$OMP SIMD PRIVATE(SF_V, GAIN, LOSS)
                   DO ID = IDFIRST(ISEG), IDLAST(ISEG)
                      SF_V = SFNL(I,ID)
-                     IMATRA(ID,I) = MERGE(IMATRA(ID,I) + SF_V * INV_SIGPI, IMATRA(ID,I), SF_V.GT.0.)
-                     IMATDA(ID,I) = MERGE(IMATDA(ID,I), &
-                        IMATDA(ID,I) - SF_V / MAX(1.E-18, AC2(ID,I,IGP)*SIGPI), SF_V.GT.0.)
+                     GAIN = IMATRA(ID,I) + SF_V * INV_SIGPI
+                     LOSS = IMATDA(ID,I) - SF_V / MAX(1.E-18, AC2(ID,I,IGP)*SIGPI)
+                     IMATRA(ID,I) = MERGE(GAIN, IMATRA(ID,I), SF_V.GT.0.)
+                     IMATDA(ID,I) = MERGE(IMATDA(ID,I), LOSS, SF_V.GT.0.)
                   END DO
                END DO
             END DO
@@ -4223,7 +4226,7 @@ SUBROUTINE SWLTA (AC2, DEP2, CGO, SPCSIG, IMATRA, IMATDA, REDC0, REDC1, WINDOW, 
 !     STRI  :     total triad contribution
 
    INTEGER, SAVE :: IENT = 0
-   INTEGER ID, ID1, ID2, IDD, IDDUM, IDW, II, IS, ISMAX
+   INTEGER ID, ID1, ID2, IDD, IDDUM, IDW, II, IS, ISMAX, BAND, FIRST, LAST, FIRST_FULL
    REAL    BIPH, CG, DEP, E0, ED0, EDM, EDPM, EE1, EE2, EE3, EM, EPM, &
       FT, PWDTH, SIGPI, SINBPH, STRI
 
@@ -4309,6 +4312,9 @@ SUBROUTINE SWLTA (AC2, DEP2, CGO, SPCSIG, IMATRA, IMATDA, REDC0, REDC1, WINDOW, 
                ED(:) = SUM(AC2(:,:,IGP),DIM=1) * 2.*PI*SPCSIG(:) *DDIR
             ENDIF
 
+!           All lower harmonics are in range from this frequency onward.
+!           gfortran can vectorize that band once it sees the fixed bounds.
+            FIRST_FULL = MAX(1, 1 - MIN(ISM1(2,1), ISM1(3,1), ISM1(3,2)))
             DO II = WINDOW%IDDLOW, WINDOW%IDDTOP
                ID = MOD ( II - 1 + MDC , MDC ) + 1
 
@@ -4336,66 +4342,76 @@ SUBROUTINE SWLTA (AC2, DEP2, CGO, SPCSIG, IMATRA, IMATDA, REDC0, REDC1, WINDOW, 
 
 !           --- compute LTA contribution
 
-               DO IS = 1, ISMAX
+               DO BAND = 1, 2
+                  IF (BAND.EQ.1) THEN
+                     FIRST = 1
+                     LAST = MIN(ISMAX, FIRST_FULL-1)
+                  ELSE
+                     FIRST = FIRST_FULL
+                     LAST = ISMAX
+                  END IF
+                  !$OMP SIMD PRIVATE(E0, ED0, EM, EDM, EPM, EDPM, FT, EE1, EE2, EE3)
+                  DO IS = FIRST, LAST
 
 !              --- bound super harmonic
-                  E0  = E (IS)
-                  ED0 = ED(IS)
+                     E0  = E (IS)
+                     ED0 = ED(IS)
 
 !              --- primary wave (self interaction)
-                  IF ( IS.GT.-ISM1(2,1) ) THEN
-                     EM  = WISM (2,1) * E (IS+ISM1(2,1)) + &
-                        WISM1(2,1) * E (IS+ISM (2,1))
-                     EDM = WISM (2,1) * ED(IS+ISM1(2,1)) + &
-                        WISM1(2,1) * ED(IS+ISM (2,1))
-                  ELSE
-                     EM  = 0.
-                     EDM = 0.
-                  END IF
+                     IF ( BAND.EQ.2 .OR. IS.GT.-ISM1(2,1) ) THEN
+                        EM  = WISM (2,1) * E (IS+ISM1(2,1)) + &
+                           WISM1(2,1) * E (IS+ISM (2,1))
+                        EDM = WISM (2,1) * ED(IS+ISM1(2,1)) + &
+                           WISM1(2,1) * ED(IS+ISM (2,1))
+                     ELSE
+                        EM  = 0.
+                        EDM = 0.
+                     END IF
 
 !              --- compute contribution
 !                  (improved collinear approximation)
 
-                  FT = TRIADS%scaling(IS,IGP,1) * SINBPH
+                     FT = TRIADS%scaling(IS,IGP,1) * SINBPH
 
-                  SA(ID,IS) = MAX(0., FT * ( EDM * (EM - E0) - ED0 * EM ))
+                     SA(ID,IS) = MAX(0., FT * ( EDM * (EM - E0) - ED0 * EM ))
 
 !              --- primary wave (sum interaction)
-                  IF ( IS.GT.-ISM1(3,1) ) THEN
-                     EPM  = WISM (3,1) * E (IS+ISM1(3,1)) + &
-                        WISM1(3,1) * E (IS+ISM (3,1))
-                     EDPM = WISM (3,1) * ED(IS+ISM1(3,1)) + &
-                        WISM1(3,1) * ED(IS+ISM (3,1))
-                  ELSE
-                     EPM  = 0.
-                     EDPM = 0.
-                  END IF
+                     IF ( BAND.EQ.2 .OR. IS.GT.-ISM1(3,1) ) THEN
+                        EPM  = WISM (3,1) * E (IS+ISM1(3,1)) + &
+                           WISM1(3,1) * E (IS+ISM (3,1))
+                        EDPM = WISM (3,1) * ED(IS+ISM1(3,1)) + &
+                           WISM1(3,1) * ED(IS+ISM (3,1))
+                     ELSE
+                        EPM  = 0.
+                        EDPM = 0.
+                     END IF
 
 !              --- secondary wave (sum interaction)
-                  IF ( IS.GT.-ISM1(3,2) ) THEN
-                     EM  = WISM (3,2) * E (IS+ISM1(3,2)) + &
-                        WISM1(3,2) * E (IS+ISM (3,2))
-                     EDM = WISM (3,2) * ED(IS+ISM1(3,2)) + &
-                        WISM1(3,2) * ED(IS+ISM (3,2))
-                  ELSE
-                     EM  = 0.
-                     EDM = 0.
-                  END IF
+                     IF ( BAND.EQ.2 .OR. IS.GT.-ISM1(3,2) ) THEN
+                        EM  = WISM (3,2) * E (IS+ISM1(3,2)) + &
+                           WISM1(3,2) * E (IS+ISM (3,2))
+                        EDM = WISM (3,2) * ED(IS+ISM1(3,2)) + &
+                           WISM1(3,2) * ED(IS+ISM (3,2))
+                     ELSE
+                        EM  = 0.
+                        EDM = 0.
+                     END IF
 
 !              --- compute quadratic products of energy density
 !                  (improved collinear approximation)
 
-                  EE1 = 0.5 * ( EM*EDPM + EDM*EPM )
-                  EE2 = 0.5 * ( E0*EDPM + ED0*EPM )
-                  EE3 = 0.5 * ( EM*ED0  + EDM*E0  )
+                     EE1 = 0.5 * ( EM*EDPM + EDM*EPM )
+                     EE2 = 0.5 * ( E0*EDPM + ED0*EPM )
+                     EE3 = 0.5 * ( EM*ED0  + EDM*E0  )
 
 !              --- compute contribution
 
-                  FT = TRIADS%scaling(IS,IGP,2) * SINBPH
-                  IF (ITRIAD.EQ.11) FT = 0.
+                     FT = TRIADS%scaling(IS,IGP,2) * SINBPH
+                     IF (ITRIAD.EQ.11) FT = 0.
 
-                  SA3(ID,IS) = MAX(0., FT * ( EE1 - EE2 - EE3 ))
+                     SA3(ID,IS) = MAX(0., FT * ( EE1 - EE2 - EE3 ))
 
+                  END DO
                END DO
             END DO
 
