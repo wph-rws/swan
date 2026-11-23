@@ -651,6 +651,14 @@ if( BUILD_TESTING )
             ${CMAKE_SOURCE_DIR}/tests/test_breaking_off.py -q
   )
 
+  # BF-72: a dry point gave the DCTA triads a NaN that wave set-up can wake.
+  add_test(
+    NAME dcta_dry_points
+    COMMAND ${CMAKE_COMMAND} -E env ${SWAN_PYTEST_ENVIRONMENT}
+            ${Python3_EXECUTABLE} -m pytest
+            ${CMAKE_SOURCE_DIR}/tests/test_dcta_dry_points.py -q
+  )
+
   add_test(
     NAME dia_newton
     COMMAND ${CMAKE_COMMAND} -E env ${SWAN_PYTEST_ENVIRONMENT}

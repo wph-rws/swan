@@ -3938,8 +3938,12 @@ SUBROUTINE FAC3WW ( DEP, SPCSIG, TRIADS )
             IF ( DEPLOC.GT.DEPMIN ) THEN
                CALL KSCIP1 (MSC, SPCSIG, DEPLOC, K, CG)
             ELSE
-               K  = -1.
-               CG =  0.
+!              A dry point gets no triad coupling. Upstream goes on with
+!              K = -1, and (-1)**P is NaN: when wave set-up makes the point
+!              wet later in the iteration, the NaN reaches the action density,
+!              the set-up and the water depth.
+               QTRI2(:,IP,:) = 0.
+               CYCLE
             ENDIF
 
 !           Each wave number occurs in many pairs at this depth.
