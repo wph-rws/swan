@@ -66,8 +66,12 @@ program HotConcat
          print *, 'or, without arguments, a namelist arg_nml in hcat.nml'
          stop 1
       end if
-      open (10, file='hcat.nml', status='OLD')
-      read (10, nml=arg_nml)
+      open (10, file='hcat.nml', status='OLD', iostat=ios)
+      if (ios == 0) read (10, nml=arg_nml, iostat=ios)
+      if (ios /= 0) then
+         print *, 'Cannot read the namelist arg_nml in hcat.nml'
+         stop 1
+      end if
       close (10)
    end if
 
@@ -114,11 +118,13 @@ program HotConcat
    end do
 
    if (haloflag) error stop 'Missing halo size after -h'
+!     the same check for a halo size from hcat.nml
+   if (halo < 0) error stop 'Invalid halo size'
 
 !.....Error trap
-   IF(basefile=='NULL') THEN
+   IF(basefile=='NULL' .OR. LEN_TRIM(basefile)==0) THEN
       PRINT *,'Invalid basefile or basefile argument missing'
-      STOP
+      STOP 1
    ENDIF
 
 !.....Report halo size
@@ -142,7 +148,7 @@ program HotConcat
    ENDIF
    IF ( ios /= 0 ) then
       PRINT*,'Could not open ',trim(basefile),' or it already exists'
-      STOP
+      STOP 1
    ENDIF
 
 !.....Identify subdomain files
@@ -161,7 +167,7 @@ program HotConcat
 !.....Error trap
    IF(numfiles<2) THEN
       PRINT *,'Unable to find more than 1 file'
-      STOP
+      STOP 1
    ENDIF
 
 !.....Report number of files
@@ -198,14 +204,14 @@ program HotConcat
             WRITE(tmp(LEN_TRIM(tmp)+1:LEN_TRIM(tmp)+4),"('-',I3.3,A)") i
             PRINT *,trim(tmp), &
                'is not a proper hotfile missing header SWAN'
-            STOP
+            STOP 1
          ENDIF
          IF (version /= 1) THEN
             tmp = trim(basefile)
             WRITE(tmp(LEN_TRIM(tmp)+1:LEN_TRIM(tmp)+4),"('-',I3.3,A)") i
             PRINT *,trim(tmp),'is verion',version, &
                'only version 1 is supported'
-            STOP
+            STOP 1
          ENDIF
          DO
             READ (10+i,"(A)") RLINE
@@ -323,7 +329,7 @@ program HotConcat
                index(i)=index(i)+halo
             ELSE
                PRINT *,'Error'
-               STOP
+               STOP 1
             ENDIF
          ENDDO
 !........IF divided along X
@@ -505,9 +511,11 @@ program HotConcat
                   IF (free) THEN
                      DO k=1,halo
                         READ (10+j,"(A)",IOSTAT=ios) RLINE
+                        IF (ios /= 0) CALL read_failed(ios)
                         IF (RLINE(1:6).EQ.'FACTOR' .and. ios==0) THEN
                            DO l=1,freq+1
                               READ (10+j,"(A)",IOSTAT=ios) RLINE
+                              IF (ios /= 0) CALL read_failed(ios)
                            ENDDO
                            index(j)=index(j)+1
                         ELSE IF(RLINE(1:4).EQ.'ZERO'.and.ios==0) THEN
@@ -517,7 +525,7 @@ program HotConcat
                         ELSE
                            PRINT *,'Unable to process'
                            PRINT *,RLINE
-                           EXIT
+                           STOP 1
                         ENDIF
                      ENDDO
                   ELSE
@@ -527,11 +535,12 @@ program HotConcat
                            index(j)=index(j)+1
                         ELSE IF (INDX.GT.1 .and. ios==0) THEN
                            READ (10+j,IOSTAT=ios) ac2(:,:)
+                           IF (ios /= 0) CALL read_failed(ios)
                            index(j)=index(j)+1
                         ELSE
                            PRINT *,'Unable to process'
                            PRINT *,INDX
-                           EXIT
+                           STOP 1
                         ENDIF
                      ENDDO
                   ENDIF
@@ -540,10 +549,12 @@ program HotConcat
                DO WHILE(source(index(0))==j)
                   IF (free) THEN
                      READ (10+j,"(A)",IOSTAT=ios) RLINE
+                     IF (ios /= 0) CALL read_failed(ios)
                      IF (RLINE(1:6).EQ.'FACTOR' .and. ios==0) THEN
                         WRITE(10,"(A)") TRIM(RLINE)
                         DO l=1,freq+1
                            READ (10+j,"(A)",IOSTAT=ios) RLINE
+                           IF (ios /= 0) CALL read_failed(ios)
                            WRITE(10,"(A)") TRIM(RLINE)
                         ENDDO
                         index(j)=index(j)+1
@@ -559,7 +570,7 @@ program HotConcat
                      ELSE
                         PRINT *,'Unable to process'
                         PRINT *,RLINE
-                        EXIT
+                        STOP 1
                      ENDIF
                   ELSE
                      READ (10+j,IOSTAT=ios) INDX
@@ -570,13 +581,14 @@ program HotConcat
                      ELSE IF (INDX.GT.1 .and. ios==0) THEN
                         WRITE(10) INDX
                         READ (10+j,IOSTAT=ios) ac2(:,:)
+                        IF (ios /= 0) CALL read_failed(ios)
                         WRITE(10) ac2(:,:)
                         index(j)=index(j)+1
                         index(0)=index(0)+1
                      ELSE
                         PRINT *,'Unable to process'
                         PRINT *,INDX
-                        EXIT
+                        STOP 1
                      ENDIF
                   ENDIF
                   prevsource=j
@@ -586,9 +598,11 @@ program HotConcat
                   IF (free) THEN
                      DO k=1,halo
                         READ (10+j,"(A)",IOSTAT=ios) RLINE
+                        IF (ios /= 0) CALL read_failed(ios)
                         IF (RLINE(1:6).EQ.'FACTOR'.and.ios==0) THEN
                            DO l=1,freq+1
                               READ (10+j,"(A)",IOSTAT=ios) RLINE
+                              IF (ios /= 0) CALL read_failed(ios)
                            ENDDO
                            index(j)=index(j)+1
                         ELSE IF(RLINE(1:4).EQ.'ZERO'.and.ios==0) THEN
@@ -598,7 +612,7 @@ program HotConcat
                         ELSE
                            PRINT *,'Unable to process'
                            PRINT *,RLINE
-                           EXIT
+                           STOP 1
                         ENDIF
                      ENDDO
                   ELSE
@@ -608,11 +622,12 @@ program HotConcat
                            index(j)=index(j)+1
                         ELSE IF (INDX.GT.1 .and. ios==0) THEN
                            READ (10+j,IOSTAT=ios) ac2(:,:)
+                           IF (ios /= 0) CALL read_failed(ios)
                            index(j)=index(j)+1
                         ELSE
                            PRINT *,'Unable to process'
                            PRINT *,INDX
-                           EXIT
+                           STOP 1
                         ENDIF
                      ENDDO
                   ENDIF
@@ -627,9 +642,11 @@ program HotConcat
                   DO WHILE (index(j-1)<=locations(j-1))
                      IF (free) THEN
                         READ (10+j,"(A)",IOSTAT=ios) RLINE
+                        IF (ios /= 0) CALL read_failed(ios)
                         IF (RLINE(1:6).EQ.'FACTOR' .and. ios==0)THEN
                            DO l=1,freq+1
                               READ (10+j,"(A)",IOSTAT=ios) RLINE
+                              IF (ios /= 0) CALL read_failed(ios)
                            ENDDO
                            index(j-1)=index(j-1)+1
                            index(j)=index(j)+1
@@ -642,11 +659,11 @@ program HotConcat
                         ELSE IF (ios/=0) THEN
                            PRINT *,'End of file error'
                            PRINT *,'ios:',ios
-                           STOP
+                           STOP 1
                         ELSE
                            PRINT *,'Unable to process'
                            PRINT *,'RLINE: ',RLINE
-                           STOP
+                           STOP 1
                         ENDIF
                      ELSE
                         READ (10+j,IOSTAT=ios) INDX
@@ -655,16 +672,17 @@ program HotConcat
                            index(j)=index(j)+1
                         ELSE IF (INDX.GT.1 .and. ios==0) THEN
                            READ (10+j,IOSTAT=ios) ac2(:,:)
+                           IF (ios /= 0) CALL read_failed(ios)
                            index(j-1)=index(j-1)+1
                            index(j)=index(j)+1
                         ELSE IF (ios/=0) THEN
                            PRINT *,'End of file error'
                            PRINT *,'ios:',ios
-                           STOP
+                           STOP 1
                         ELSE
                            PRINT *,'Unable to process'
                            PRINT *,'INDX: ',INDX
-                           STOP
+                           STOP 1
                         ENDIF
                      ENDIF
                   ENDDO
@@ -673,10 +691,12 @@ program HotConcat
                DO WHILE(source(index(0))==j)
                   IF (free) THEN
                      READ (10+j,"(A)",IOSTAT=ios) RLINE
+                     IF (ios /= 0) CALL read_failed(ios)
                      IF (RLINE(1:6).EQ.'FACTOR' .and. ios==0) THEN
                         WRITE(10,"(A)") TRIM(RLINE)
                         DO l=1,freq+1
                            READ (10+j,"(A)",IOSTAT=ios) RLINE
+                           IF (ios /= 0) CALL read_failed(ios)
                            WRITE(10,"(A)") TRIM(RLINE)
                         ENDDO
                         index(j)=index(j)+1
@@ -692,11 +712,11 @@ program HotConcat
                      ELSE IF (ios/=0) THEN
                         PRINT *,'End of file error'
                         PRINT *,'ios:',ios
-                        STOP
+                        STOP 1
                      ELSE
                         PRINT *,'Unable to process'
                         PRINT *,'RLINE: ',RLINE
-                        STOP
+                        STOP 1
                      ENDIF
                   ELSE
                      READ (10+j,IOSTAT=ios) INDX
@@ -707,17 +727,18 @@ program HotConcat
                      ELSE IF (INDX.GT.1 .and. ios==0) THEN
                         WRITE(10) INDX
                         READ (10+j,IOSTAT=ios) ac2(:,:)
+                        IF (ios /= 0) CALL read_failed(ios)
                         WRITE(10) ac2(:,:)
                         index(j)=index(j)+1
                         index(0)=index(0)+1
                      ELSE IF (ios/=0) THEN
                         PRINT *,'End of file error'
                         PRINT *,'ios:',ios
-                        STOP
+                        STOP 1
                      ELSE
                         PRINT *,'Unable to process'
                         PRINT *,'INDX: ',INDX
-                        STOP
+                        STOP 1
                      ENDIF
                   ENDIF
                   prevsource=j
@@ -732,5 +753,15 @@ program HotConcat
    DO i=1,numfiles
       CLOSE (unit=10+i)
    ENDDO
+
+contains
+
+!.....A part ended, or could not be read, in the middle of a grid point
+subroutine read_failed(ios)
+   integer, intent(in) :: ios
+   PRINT *,'End of file error'
+   PRINT *,'ios:',ios
+   STOP 1
+end subroutine read_failed
 
 end program HotConcat
