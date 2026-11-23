@@ -1,0 +1,91 @@
+{
+  "measured": {
+    "date": "2026-11-23",
+    "commit": "14c4d25",
+    "command": "python3 scripts/validate.py --swan fork=build-fix/bin/swan.exe --swan upstream=.upstream/build_O3_gfortran16.2.0/bin/swan.exe --swan rws4131=so-rp_swan/swan41.31A.1/swan_4131A_1_del_l64_i18_omp.exe --jobs 6 --work-directory build-validation/baseline-runs --data-directory build-validation/data --update-baseline"
+  },
+  "subject": "fork",
+  "versions": {
+    "fork": {
+      "build": {
+        "path": "build-fix/bin/swan.exe",
+        "sha256": "04e027db2eeb8dc8",
+        "compiler": "GCC: (Ubuntu 16.2.0-3ubuntu1) 16.2.0"
+      },
+      "scores": {
+        "Hm0": {
+          "n": 72,
+          "bias": 0.00454405538141945,
+          "rmse": 0.006346498999401566,
+          "si": 0.07009387857402398
+        },
+        "Tm01": {
+          "n": 72,
+          "bias": 0.007775433866171628,
+          "rmse": 0.03895353812961909,
+          "si": 0.029903080139584308
+        },
+        "Tm-1,0": {
+          "n": 72,
+          "bias": 0.005059368325761741,
+          "rmse": 0.029408172695451536,
+          "si": 0.020572396739468573
+        }
+      }
+    },
+    "upstream": {
+      "build": {
+        "path": ".upstream/build_O3_gfortran16.2.0/bin/swan.exe",
+        "sha256": "21d474b62e9326d6",
+        "compiler": "GCC: (Ubuntu 16.2.0-3ubuntu1) 16.2.0"
+      },
+      "scores": {
+        "Hm0": {
+          "n": 72,
+          "bias": 0.00456240003545782,
+          "rmse": 0.006358974082326981,
+          "si": 0.0702316595691612
+        },
+        "Tm01": {
+          "n": 72,
+          "bias": 0.004960123608898276,
+          "rmse": 0.03633674143276303,
+          "si": 0.02789426951307059
+        },
+        "Tm-1,0": {
+          "n": 72,
+          "bias": 0.002613551904877933,
+          "rmse": 0.02879315619059422,
+          "si": 0.020142163835497533
+        }
+      }
+    },
+    "rws4131": {
+      "build": {
+        "path": "so-rp_swan/swan41.31A.1/swan_4131A_1_del_l64_i18_omp.exe",
+        "sha256": "c392f287bc3faf87",
+        "compiler": "GCC: (GNU) 4.8.5"
+      },
+      "scores": {
+        "Hm0": {
+          "n": 72,
+          "bias": 0.00505148781871839,
+          "rmse": 0.007240666725111327,
+          "si": 0.07996950984673372
+        },
+        "Tm01": {
+          "n": 72,
+          "bias": -0.02565021351260033,
+          "rmse": 0.05161299139943154,
+          "si": 0.0396212383307829
+        },
+        "Tm-1,0": {
+          "n": 72,
+          "bias": -0.034625524338676814,
+          "rmse": 0.06105063439405412,
+          "si": 0.042707783477651494
+        }
+      }
+    }
+  }
+}

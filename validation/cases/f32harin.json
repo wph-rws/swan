@@ -1,0 +1,233 @@
+{
+  "name": "f32harin",
+  "title": "Haringvliet estuary on an unstructured mesh, 14 October 1982, four stationary cases",
+  "purpose": "The Haringvliet case of haringvliet.json computed on the triangular mesh that TU Delft ships as test case f32harin (5961 vertices), against the same buoys. It checks the unstructured solver against measurements, with the same boundary, wind and water level as the structured case, so the two scores can be read side by side.",
+  "kind": "field",
+  "cost": "a few seconds per run",
+  "source": [
+    {
+      "type": "download",
+      "url": "https://swanmodel.sourceforge.io/download/zip/haringvliet.tar.gz",
+      "sha256": "cf5aabcbf273df1eec4fcc2007a86ffc6d9e30d868d11f7724b248100ba30887",
+      "strip": 1,
+      "licence": "TU Delft SWAN test case; may be used for testing, not redistributed, so it is downloaded at run time and never committed; it holds the decks, boundary spectra and observations"
+    },
+    {
+      "type": "download",
+      "url": "https://swanmodel.sourceforge.io/download/zip/f32harin.tar.gz",
+      "sha256": "ee48900a8ba43cb805228805ba04148ff5ac0eb88b69608313e5d42fcb889e57",
+      "strip": 1,
+      "licence": "TU Delft SWAN test case; adds the triangular mesh f32hari.node and f32hari.ele"
+    }
+  ],
+  "source_note": "f32harin.tar.gz ships one deck (f32har01.swn) and no observations; its f31hari.bot, f31hari.loc and f31har01.bnd are byte-identical to those of haringvliet.tar.gz (checked on 23 November 2026). So both archives are unpacked into one directory and the four structured decks are turned into unstructured ones by deck_edits.",
+  "references": [
+    "Andorka Gal, J.H., 1995: Verification set Haringvliet, October 14-15, 1982. Rep. 95.112x, Rijkswaterstaat.",
+    "Ris, R.C., L.H. Holthuijsen and N. Booij, 1999: A third-generation wave model for coastal regions, 2. Verification. J. Geophys. Res. 104(C4), 7667-7681.",
+    "SWIVT case description f031harin (Deltares, SWIVT 2.2).",
+    "SWAN test case f32harin, https://swanmodel.sourceforge.io/download/download.htm."
+  ],
+  "points_file": "f31hari.loc",
+  "stations_note": "As in haringvliet.json.",
+  "stations": [
+    {
+      "id": "wav",
+      "point": 1,
+      "role": "boundary"
+    },
+    {
+      "id": "wr1",
+      "point": 2,
+      "role": "score"
+    },
+    {
+      "id": "wr2",
+      "point": 3,
+      "role": "score"
+    },
+    {
+      "id": "wr3",
+      "point": 4,
+      "role": "score"
+    },
+    {
+      "id": "wr4",
+      "point": 5,
+      "role": "score"
+    },
+    {
+      "id": "wr5",
+      "point": 6,
+      "role": "score"
+    },
+    {
+      "id": "wr6",
+      "point": 7,
+      "role": "score"
+    },
+    {
+      "id": "e75",
+      "point": 8,
+      "role": "score"
+    }
+  ],
+  "frequency_band": [
+    0.0521,
+    1.0
+  ],
+  "frequency_band_note": "The model band of the decks (0.0521-1 Hz). The observed spectra (0.01-1 Hz) are integrated over the same band, so that both sides lose the same low and high frequencies.",
+  "observation_format": "two-column-1d-spectrum",
+  "observations_note": "As in haringvliet.json: the same records for the same runs.",
+  "runs": [
+    {
+      "id": "01",
+      "deck": "f31har01.swn",
+      "time": "1982-10-14T21:00Z",
+      "observations": {
+        "wav": [
+          "data/wav_2100.dat"
+        ],
+        "wr1": [
+          "data/wr1_2100.dat"
+        ],
+        "wr2": [
+          "data/wr2_2100.dat"
+        ],
+        "wr4": [
+          "data/wr4_2120.dat"
+        ],
+        "wr5": [
+          "data/wr5_2120.dat"
+        ],
+        "wr6": [
+          "data/wr6_2140.dat"
+        ],
+        "e75": [
+          "data/e75_2100.dat"
+        ]
+      }
+    },
+    {
+      "id": "02",
+      "deck": "f31har02.swn",
+      "time": "1982-10-14T22:00Z",
+      "observations": {
+        "wav": [
+          "data/wav_2200.dat"
+        ],
+        "wr2": [
+          "data/wr2_2230.dat"
+        ],
+        "wr4": [
+          "data/wr4_2140.dat"
+        ],
+        "wr5": [
+          "data/wr5_2140.dat"
+        ],
+        "wr6": [
+          "data/wr6_2140.dat"
+        ],
+        "e75": [
+          "data/e75_2200.dat"
+        ]
+      }
+    },
+    {
+      "id": "03",
+      "deck": "f31har03.swn",
+      "time": "1982-10-14T23:00Z",
+      "observations": {
+        "wav": [
+          "data/wav_2300.dat"
+        ],
+        "wr2": [
+          "data/wr2_2230.dat"
+        ],
+        "wr3": [
+          "data/wr3_2250.dat"
+        ],
+        "wr4": [
+          "data/wr4_2250.dat",
+          "data/wr4_2310.dat"
+        ],
+        "wr5": [
+          "data/wr5_2250.dat",
+          "data/wr5_2310.dat"
+        ],
+        "wr6": [
+          "data/wr6_2310.dat"
+        ],
+        "e75": [
+          "data/e75_2300.dat"
+        ]
+      }
+    },
+    {
+      "id": "04",
+      "deck": "f31har04.swn",
+      "time": "1982-10-15T00:00Z",
+      "observations": {
+        "wav": [
+          "data/wav_0000.dat"
+        ],
+        "wr2": [
+          "data/wr2_0000.dat"
+        ],
+        "wr4": [
+          "data/wr4_0020.dat"
+        ],
+        "wr5": [
+          "data/wr5_0000.dat"
+        ],
+        "wr6": [
+          "data/wr6_0040.dat"
+        ],
+        "e75": [
+          "data/e75_0000.dat"
+        ]
+      }
+    }
+  ],
+  "deck_edits": [
+    [
+      "^CGRID 6960\\.2 0\\. 0\\. 14789\\.8 22000\\. 98 88 CIRCLE 36 0\\.0521 1\\. 31\\s*$",
+      "CGRID UNSTRUCTURED CIRCLE 36 0.0521 1. 31\nREAD UNSTRUCTURED TRIANGLE 'f32hari'"
+    ],
+    [
+      "^BOU SIDE W CCW",
+      "BOU SIDE 2 CCW"
+    ]
+  ],
+  "deck_edits_note": "The two differences between f31har01.swn and f32har01.swn that change the computation: the grid, and the boundary, which on the mesh is the side with marker 2 (the western sea boundary). The bottom stays on its regular input grid, as in f32har01.swn. Deck 01 run this way gives byte for byte the spectra of f32har01.swn itself (checked on 23 November 2026).",
+  "deck_translation": {
+    "rws4131": [
+      [
+        "^GEN3 DRAG WU\\s*$",
+        "GEN3"
+      ],
+      [
+        "^WIND 12\\. 8\\.8\\s*$",
+        "WIND 12. 8.8 DRAG WU"
+      ]
+    ]
+  },
+  "deck_translation_note": "SWAN 41.31 has no DRAG option on GEN3; it takes the drag formula on the WIND command. Decks 02-04 leave the physics to the defaults, so each version runs its own defaults there (41.31: Komen, 41.51: Van der Westhuysen), as a user of that version would.",
+  "acceptance": {
+    "Hm0": {
+      "rmse_max": 0.35,
+      "bias_max": 0.25,
+      "regression_tol": 0.02
+    },
+    "Tm01": {
+      "rmse_max": 0.75,
+      "bias_max": 0.2,
+      "regression_tol": 0.05
+    },
+    "Tm-1,0": {
+      "rmse_max": 0.85,
+      "bias_max": 0.4,
+      "regression_tol": 0.05
+    }
+  },
+  "acceptance_note": "rmse_max and bias_max are a coarse floor: a build that misses them is broken, not merely different. They are one and a half times the worst score of the three builds in the baseline (fork, upstream 41.51 and RWS 41.31A.1), rounded up. regression_tol is the real guard: how much the rmse of the build under test may grow against the recorded baseline."
+}

@@ -1,0 +1,91 @@
+{
+  "measured": {
+    "date": "2026-11-23",
+    "commit": "14c4d25",
+    "command": "python3 scripts/validate.py --swan fork=build-fix/bin/swan.exe --swan upstream=.upstream/build_O3_gfortran16.2.0/bin/swan.exe --swan rws4131=so-rp_swan/swan41.31A.1/swan_4131A_1_del_l64_i18_omp.exe --jobs 6 --work-directory build-validation/baseline-runs --data-directory build-validation/data --update-baseline"
+  },
+  "subject": "fork",
+  "versions": {
+    "fork": {
+      "build": {
+        "path": "build-fix/bin/swan.exe",
+        "sha256": "04e027db2eeb8dc8",
+        "compiler": "GCC: (Ubuntu 16.2.0-3ubuntu1) 16.2.0"
+      },
+      "scores": {
+        "Hm0": {
+          "n": 83,
+          "bias": -0.40511882931078924,
+          "rmse": 1.0113270401245193,
+          "si": 0.16773693688605648
+        },
+        "Tm01": {
+          "n": 83,
+          "bias": 0.6837662770509944,
+          "rmse": 0.9006709230609329,
+          "si": 0.08653248527377348
+        },
+        "Tm-1,0": {
+          "n": 83,
+          "bias": 0.35011079614308455,
+          "rmse": 0.740806643163018,
+          "si": 0.062499387206558184
+        }
+      }
+    },
+    "upstream": {
+      "build": {
+        "path": ".upstream/build_O3_gfortran16.2.0/bin/swan.exe",
+        "sha256": "21d474b62e9326d6",
+        "compiler": "GCC: (Ubuntu 16.2.0-3ubuntu1) 16.2.0"
+      },
+      "scores": {
+        "Hm0": {
+          "n": 83,
+          "bias": -0.4050500290231026,
+          "rmse": 1.011480373881806,
+          "si": 0.16776236855528714
+        },
+        "Tm01": {
+          "n": 83,
+          "bias": 0.683791793145523,
+          "rmse": 0.9004232910498436,
+          "si": 0.08650869388359507
+        },
+        "Tm-1,0": {
+          "n": 83,
+          "bias": 0.3500708667119902,
+          "rmse": 0.7403439676974781,
+          "si": 0.06246035281973318
+        }
+      }
+    },
+    "rws4131": {
+      "build": {
+        "path": "so-rp_swan/swan41.31A.1/swan_4131A_1_del_l64_i18_omp.exe",
+        "sha256": "c392f287bc3faf87",
+        "compiler": "GCC: (GNU) 4.8.5"
+      },
+      "scores": {
+        "Hm0": {
+          "n": 83,
+          "bias": -0.45347350232747646,
+          "rmse": 0.9906870780723647,
+          "si": 0.16431362882178618
+        },
+        "Tm01": {
+          "n": 83,
+          "bias": 0.7303816007112868,
+          "rmse": 0.9255907639979983,
+          "si": 0.08892667355464186
+        },
+        "Tm-1,0": {
+          "n": 83,
+          "bias": 0.3776848135310693,
+          "rmse": 0.7453301970388885,
+          "si": 0.06288102436903101
+        }
+      }
+    }
+  }
+}

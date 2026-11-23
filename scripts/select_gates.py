@@ -106,6 +106,11 @@ def _classify(path: str) -> set[str]:
     #  the switch manifest, but that file is CTest data (above).
     if name.startswith(("upstream_map", "test_upstream_map")) or name == "upstream-map.json":
         return {"pytest"}
+    #  The validation suite against measurements (validation/, scripts/validate.py)
+    #  is run on purpose, not as a gate; its manifests and runner are checked by
+    #  tests/test_validation.py in the pytest gate.
+    if p.parts[:1] == ("validation",) or name in ("validate.py", "test_validation.py"):
+        return {"pytest"}
     if p.parts[:1] == ("so-rp_swan",) and suffix == ".py":
         #  The matrix and comparison scripts have their own pytest tests, and
         #  scripts/check_mpi_field_mask.py (a ctest entry point) imports

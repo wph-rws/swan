@@ -1,0 +1,517 @@
+{
+  "name": "globex_a1",
+  "title": "GLOBEX condition A1: irregular waves breaking on a 1:80 laboratory beach",
+  "purpose": "Laboratory case for depth-induced breaking, triads and set-up on a gentle slope, without wind, current or a field boundary to blur the result. Irregular waves (JONSWAP, Hs 0.10 m, Tp 1.58 s) in the 110 m Scheldt flume of Deltares; 181 gauges, of which 36 about 2 m apart are scored, from the horizontal approach to 4 cm of still water. Two runs: the default triads of 41.51 (DCTA) and the LTA of the operational so-rp deck (ITRIAD=1).",
+  "kind": "laboratory",
+  "cost": "a few seconds per run",
+  "source": {
+    "type": "download",
+    "url": "https://zenodo.org/records/4009405/files/A1.zip?download=1",
+    "file": "globex_A1.zip",
+    "sha256": "9e48c7348381c5479366654b845f0e7fd6e8fcd34c2657c98a5930102917131b",
+    "licence": "GLOBEX data base, Zenodo record 4009405, CC BY 4.0; cite Ruessink et al. (2013) and Michallet et al. (2014)"
+  },
+  "source_note": "A1.zip is 498 MB (1.9 GB unpacked); the preparation keeps only the spectra.",
+  "prepare": "validation/prepare/globex.py",
+  "prepare_note": "The script computes the spectra of the gauges and writes the 1D decks on the nominal profile of the flume; its docstring gives the geometry and the spectral analysis.",
+  "references": [
+    "Ruessink, B.G., Michallet, H., Bonneton, P., Mouaze, D., Lara, J.L., Silva, P.A. and Wellens, P., 2013: GLOBEX: wave dynamics on a gently sloping laboratory beach. Proc. Coastal Dynamics 2013, 1351-1362.",
+    "Michallet, H., Ruessink, B.G., et al., 2014: GLOBEX: wave dynamics on a shallow sloping beach. Proc. HYDRALAB IV Joint User Meeting, Lisbon.",
+    "Michallet, H., 2020: GLOBEX data base. Zenodo, doi 10.5281/zenodo.4009405."
+  ],
+  "points_file": "gauges.loc",
+  "stations_note": "Station wg_NNN is column NNN of WG_A1.txt at the position x of xWG_A1.txt (checked by the preparation). wg_001 at x = 6.96 m gives the boundary spectrum and is not scored.",
+  "stations": [
+    {
+      "id": "wg_001",
+      "point": 1,
+      "x": 6.96,
+      "role": "boundary"
+    },
+    {
+      "id": "wg_007",
+      "point": 2,
+      "x": 9.954,
+      "role": "score"
+    },
+    {
+      "id": "wg_011",
+      "point": 3,
+      "x": 11.957,
+      "role": "score"
+    },
+    {
+      "id": "wg_014",
+      "point": 4,
+      "x": 14.083,
+      "role": "score"
+    },
+    {
+      "id": "wg_017",
+      "point": 5,
+      "x": 16.263,
+      "role": "score"
+    },
+    {
+      "id": "wg_019",
+      "point": 6,
+      "x": 17.724,
+      "role": "score"
+    },
+    {
+      "id": "wg_022",
+      "point": 7,
+      "x": 19.924,
+      "role": "score"
+    },
+    {
+      "id": "wg_025",
+      "point": 8,
+      "x": 22.126,
+      "role": "score"
+    },
+    {
+      "id": "wg_028",
+      "point": 9,
+      "x": 24.326,
+      "role": "score"
+    },
+    {
+      "id": "wg_031",
+      "point": 10,
+      "x": 25.967,
+      "role": "score"
+    },
+    {
+      "id": "wg_035",
+      "point": 11,
+      "x": 28.166,
+      "role": "score"
+    },
+    {
+      "id": "wg_038",
+      "point": 12,
+      "x": 29.816,
+      "role": "score"
+    },
+    {
+      "id": "wg_042",
+      "point": 13,
+      "x": 32.007,
+      "role": "score"
+    },
+    {
+      "id": "wg_046",
+      "point": 14,
+      "x": 34.207,
+      "role": "score"
+    },
+    {
+      "id": "wg_049",
+      "point": 15,
+      "x": 35.864,
+      "role": "score"
+    },
+    {
+      "id": "wg_053",
+      "point": 16,
+      "x": 38.056,
+      "role": "score"
+    },
+    {
+      "id": "wg_057",
+      "point": 17,
+      "x": 40.256,
+      "role": "score"
+    },
+    {
+      "id": "wg_060",
+      "point": 18,
+      "x": 41.91,
+      "role": "score"
+    },
+    {
+      "id": "wg_064",
+      "point": 19,
+      "x": 44.11,
+      "role": "score"
+    },
+    {
+      "id": "wg_067",
+      "point": 20,
+      "x": 45.765,
+      "role": "score"
+    },
+    {
+      "id": "wg_073",
+      "point": 21,
+      "x": 47.968,
+      "role": "score"
+    },
+    {
+      "id": "wg_080",
+      "point": 22,
+      "x": 49.88,
+      "role": "score"
+    },
+    {
+      "id": "wg_086",
+      "point": 23,
+      "x": 52.096,
+      "role": "score"
+    },
+    {
+      "id": "wg_091",
+      "point": 24,
+      "x": 53.946,
+      "role": "score"
+    },
+    {
+      "id": "wg_097",
+      "point": 25,
+      "x": 56.176,
+      "role": "score"
+    },
+    {
+      "id": "wg_102",
+      "point": 26,
+      "x": 58.026,
+      "role": "score"
+    },
+    {
+      "id": "wg_107",
+      "point": 27,
+      "x": 59.877,
+      "role": "score"
+    },
+    {
+      "id": "wg_113",
+      "point": 28,
+      "x": 62.097,
+      "role": "score"
+    },
+    {
+      "id": "wg_118",
+      "point": 29,
+      "x": 63.947,
+      "role": "score"
+    },
+    {
+      "id": "wg_124",
+      "point": 30,
+      "x": 66.167,
+      "role": "score"
+    },
+    {
+      "id": "wg_129",
+      "point": 31,
+      "x": 68.009,
+      "role": "score"
+    },
+    {
+      "id": "wg_134",
+      "point": 32,
+      "x": 69.859,
+      "role": "score"
+    },
+    {
+      "id": "wg_140",
+      "point": 33,
+      "x": 72.075,
+      "role": "score"
+    },
+    {
+      "id": "wg_145",
+      "point": 34,
+      "x": 73.925,
+      "role": "score"
+    },
+    {
+      "id": "wg_151",
+      "point": 35,
+      "x": 76.144,
+      "role": "score"
+    },
+    {
+      "id": "wg_156",
+      "point": 36,
+      "x": 77.994,
+      "role": "score"
+    },
+    {
+      "id": "wg_161",
+      "point": 37,
+      "x": 79.846,
+      "role": "score"
+    }
+  ],
+  "frequency_band": [
+    0.3,
+    2.5
+  ],
+  "frequency_band_note": "From about half the peak frequency (0.63 Hz) to 4 times it. Below 0.3 Hz lie the infragravity waves, which grow towards the shore and which SWAN does not model; they are left out on both sides. The model band is 0.15-3 Hz.",
+  "observation_format": "two-column-1d-spectrum",
+  "observations_note": "One spectrum per gauge over the whole 69-minute record (Welch, 32 s Hann windows, half overlap); both runs are compared with the same spectra.",
+  "runs": [
+    {
+      "id": "dcta",
+      "deck": "globex_a1_dcta.swn",
+      "triad": "TRIAD",
+      "observations": {
+        "wg_001": [
+          "obs_wg_001.dat"
+        ],
+        "wg_007": [
+          "obs_wg_007.dat"
+        ],
+        "wg_011": [
+          "obs_wg_011.dat"
+        ],
+        "wg_014": [
+          "obs_wg_014.dat"
+        ],
+        "wg_017": [
+          "obs_wg_017.dat"
+        ],
+        "wg_019": [
+          "obs_wg_019.dat"
+        ],
+        "wg_022": [
+          "obs_wg_022.dat"
+        ],
+        "wg_025": [
+          "obs_wg_025.dat"
+        ],
+        "wg_028": [
+          "obs_wg_028.dat"
+        ],
+        "wg_031": [
+          "obs_wg_031.dat"
+        ],
+        "wg_035": [
+          "obs_wg_035.dat"
+        ],
+        "wg_038": [
+          "obs_wg_038.dat"
+        ],
+        "wg_042": [
+          "obs_wg_042.dat"
+        ],
+        "wg_046": [
+          "obs_wg_046.dat"
+        ],
+        "wg_049": [
+          "obs_wg_049.dat"
+        ],
+        "wg_053": [
+          "obs_wg_053.dat"
+        ],
+        "wg_057": [
+          "obs_wg_057.dat"
+        ],
+        "wg_060": [
+          "obs_wg_060.dat"
+        ],
+        "wg_064": [
+          "obs_wg_064.dat"
+        ],
+        "wg_067": [
+          "obs_wg_067.dat"
+        ],
+        "wg_073": [
+          "obs_wg_073.dat"
+        ],
+        "wg_080": [
+          "obs_wg_080.dat"
+        ],
+        "wg_086": [
+          "obs_wg_086.dat"
+        ],
+        "wg_091": [
+          "obs_wg_091.dat"
+        ],
+        "wg_097": [
+          "obs_wg_097.dat"
+        ],
+        "wg_102": [
+          "obs_wg_102.dat"
+        ],
+        "wg_107": [
+          "obs_wg_107.dat"
+        ],
+        "wg_113": [
+          "obs_wg_113.dat"
+        ],
+        "wg_118": [
+          "obs_wg_118.dat"
+        ],
+        "wg_124": [
+          "obs_wg_124.dat"
+        ],
+        "wg_129": [
+          "obs_wg_129.dat"
+        ],
+        "wg_134": [
+          "obs_wg_134.dat"
+        ],
+        "wg_140": [
+          "obs_wg_140.dat"
+        ],
+        "wg_145": [
+          "obs_wg_145.dat"
+        ],
+        "wg_151": [
+          "obs_wg_151.dat"
+        ],
+        "wg_156": [
+          "obs_wg_156.dat"
+        ],
+        "wg_161": [
+          "obs_wg_161.dat"
+        ]
+      }
+    },
+    {
+      "id": "lta",
+      "deck": "globex_a1_lta.swn",
+      "triad": "TRIAD ITRIAD=1",
+      "observations": {
+        "wg_001": [
+          "obs_wg_001.dat"
+        ],
+        "wg_007": [
+          "obs_wg_007.dat"
+        ],
+        "wg_011": [
+          "obs_wg_011.dat"
+        ],
+        "wg_014": [
+          "obs_wg_014.dat"
+        ],
+        "wg_017": [
+          "obs_wg_017.dat"
+        ],
+        "wg_019": [
+          "obs_wg_019.dat"
+        ],
+        "wg_022": [
+          "obs_wg_022.dat"
+        ],
+        "wg_025": [
+          "obs_wg_025.dat"
+        ],
+        "wg_028": [
+          "obs_wg_028.dat"
+        ],
+        "wg_031": [
+          "obs_wg_031.dat"
+        ],
+        "wg_035": [
+          "obs_wg_035.dat"
+        ],
+        "wg_038": [
+          "obs_wg_038.dat"
+        ],
+        "wg_042": [
+          "obs_wg_042.dat"
+        ],
+        "wg_046": [
+          "obs_wg_046.dat"
+        ],
+        "wg_049": [
+          "obs_wg_049.dat"
+        ],
+        "wg_053": [
+          "obs_wg_053.dat"
+        ],
+        "wg_057": [
+          "obs_wg_057.dat"
+        ],
+        "wg_060": [
+          "obs_wg_060.dat"
+        ],
+        "wg_064": [
+          "obs_wg_064.dat"
+        ],
+        "wg_067": [
+          "obs_wg_067.dat"
+        ],
+        "wg_073": [
+          "obs_wg_073.dat"
+        ],
+        "wg_080": [
+          "obs_wg_080.dat"
+        ],
+        "wg_086": [
+          "obs_wg_086.dat"
+        ],
+        "wg_091": [
+          "obs_wg_091.dat"
+        ],
+        "wg_097": [
+          "obs_wg_097.dat"
+        ],
+        "wg_102": [
+          "obs_wg_102.dat"
+        ],
+        "wg_107": [
+          "obs_wg_107.dat"
+        ],
+        "wg_113": [
+          "obs_wg_113.dat"
+        ],
+        "wg_118": [
+          "obs_wg_118.dat"
+        ],
+        "wg_124": [
+          "obs_wg_124.dat"
+        ],
+        "wg_129": [
+          "obs_wg_129.dat"
+        ],
+        "wg_134": [
+          "obs_wg_134.dat"
+        ],
+        "wg_140": [
+          "obs_wg_140.dat"
+        ],
+        "wg_145": [
+          "obs_wg_145.dat"
+        ],
+        "wg_151": [
+          "obs_wg_151.dat"
+        ],
+        "wg_156": [
+          "obs_wg_156.dat"
+        ],
+        "wg_161": [
+          "obs_wg_161.dat"
+        ]
+      }
+    }
+  ],
+  "acceptance": {
+    "Hm0": {
+      "rmse_max": 0.011,
+      "bias_max": 0.008,
+      "regression_tol": 0.002
+    },
+    "Tm01": {
+      "rmse_max": 0.08,
+      "bias_max": 0.04,
+      "regression_tol": 0.01
+    },
+    "Tm-1,0": {
+      "rmse_max": 0.1,
+      "bias_max": 0.06,
+      "regression_tol": 0.01
+    }
+  },
+  "acceptance_note": "rmse_max and bias_max are a coarse floor: a build that misses them is broken, not merely different. They are one and a half times the worst score of the three builds in the baseline (fork, upstream 41.51 and RWS 41.31A.1), rounded up. regression_tol is the real guard: how much the rmse of the build under test may grow against the recorded baseline.",
+  "requires": [
+    "numpy",
+    "pandas",
+    "scipy"
+  ],
+  "requires_note": "validation/prepare/globex.py reads the gauge records with pandas and makes the spectra with scipy; the runner checks these before it downloads the 498 MB archive."
+}

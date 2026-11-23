@@ -1,0 +1,586 @@
+{
+  "name": "columbia_river",
+  "title": "Columbia River littoral cell, storm of 9-12 December 2015, 21 stationary hours on four nested grids",
+  "purpose": "Field case on the open Pacific coast of Washington and Oregon: swell and wind sea of a winter storm (Hs up to 10 m) from the shelf edge to the inlets of the Columbia River and Grays Harbor, on four nested curvilinear grids (750 m to 80 m). It is the USGS hindcast model of the littoral cell, translated from Delft3D-WAVE into SWAN decks, scored against one NDBC and three CDIP buoys in 26 to 183 m of water.",
+  "kind": "field",
+  "cost": "about N minutes per run (four grids), so about M minutes per build",
+  "source": [
+    {
+      "type": "download",
+      "url": "https://cmgds.marine.usgs.gov/data-releases/media/2024/10.5066-P1R9REKP/045f289f06c042338f954d4e79f0bb2f/crlc_swan_2015.zip",
+      "sha256": "b6cac8591a8265e2841c030d21486b83bc980db5d59cbb62cf2af16a8a3b59ce",
+      "licence": "USGS data release, public domain; cite Stevens, Parker and Vitousek (2024), doi 10.5066/P1R9REKP"
+    },
+    {
+      "type": "download",
+      "url": "https://www.ndbc.noaa.gov/data/historical/swden/46041w2015.txt.gz",
+      "sha256": "5671bd542a75817f6ec8f507dce7b89a026ed87a157e81553c83ace1f63b7775",
+      "licence": "NOAA National Data Buoy Center, public domain"
+    },
+    {
+      "type": "repository",
+      "path": "validation/data/columbia_river_cdip_2015-12.json",
+      "licence": "CDIP data, free to use with the acknowledgement in the file; extracted by validation/prepare/columbia_river_cdip.py"
+    }
+  ],
+  "source_note": "The USGS archive holds the Delft3D-WAVE input for 2015: the mdw file with the physics, numerics, hourly water level and the boundary sides, four RGF grids with their depth files, the hourly boundary parameters (pnw.bcw, from ERA5), the HRRR wind on a 3 km grid (hrrr15_3km.amu/.amv) and the jetties. The CDIP deployment files are 0.3 to 1.5 GB each, so only the spectra of the storm window are committed, as fetched by the script named in the licence.",
+  "prepare": "validation/prepare/columbia_river.py",
+  "prepare_note": "The script writes for every run a chain of four decks from the mdw file and checks every setting of that file it relies on. It writes nothing it has to guess: a setting that differs from what the translation assumes stops it.",
+  "references": [
+    "Stevens, A.W., Parker, K.A. and Vitousek, S., 2024: Modeled nearshore wave parameters along the Columbia River littoral cell, Washington and Oregon, 2010-2023. U.S. Geological Survey data release, doi 10.5066/P1R9REKP.",
+    "Coastal Data Information Program (CDIP), Scripps Institution of Oceanography: stations 179 (Astoria Canyon), 162 (Clatsop Spit), 036 (Grays Harbor).",
+    "NOAA National Data Buoy Center: station 46041 (Cape Elizabeth)."
+  ],
+  "points_file": "buoys.loc",
+  "stations_note": "The four buoys are the first four points of pnw.loc, in the order of the stations in h1_crlc_swan_buoys.nc of the same release (CDIP179, NDBC46041, CDIP162, CDIP036); their UTM coordinates agree with the deployment positions in the CDIP files to within 0.003 degrees.",
+  "stations": [
+    {
+      "id": "cdip179",
+      "point": 1,
+      "role": "score"
+    },
+    {
+      "id": "ndbc46041",
+      "point": 2,
+      "role": "score"
+    },
+    {
+      "id": "cdip162",
+      "point": 3,
+      "role": "score"
+    },
+    {
+      "id": "cdip036",
+      "point": 4,
+      "role": "score"
+    }
+  ],
+  "frequency_band": [
+    0.035,
+    0.48
+  ],
+  "frequency_band_note": "The band that model (0.03-1 Hz) and all buoys (NDBC 0.02-0.485 Hz, CDIP 0.025-0.58 Hz) cover.",
+  "observation_format": "two-column-1d-spectrum",
+  "observations_note": "Each run is compared with the records whose middle lies within 30 minutes of the hour: the two half-hour CDIP records around it (only those with flag 1, good), and the NDBC record of that hour. Two records are averaged.",
+  "runs": [
+    {
+      "id": "2015120912",
+      "time": "2015-12-09T12:00Z",
+      "deck": [
+        "2015120912_pnw.swn",
+        "2015120912_pnw_250.swn",
+        "2015120912_cr_80.swn",
+        "2015120912_gh_80.swn"
+      ],
+      "observations": {
+        "cdip179": [
+          "obs_cdip179_2015120912.dat"
+        ],
+        "ndbc46041": [
+          "obs_ndbc46041_2015120912.dat"
+        ],
+        "cdip162": [
+          "obs_cdip162_2015120912.dat"
+        ],
+        "cdip036": [
+          "obs_cdip036_2015120912.dat"
+        ]
+      }
+    },
+    {
+      "id": "2015120915",
+      "time": "2015-12-09T15:00Z",
+      "deck": [
+        "2015120915_pnw.swn",
+        "2015120915_pnw_250.swn",
+        "2015120915_cr_80.swn",
+        "2015120915_gh_80.swn"
+      ],
+      "observations": {
+        "cdip179": [
+          "obs_cdip179_2015120915.dat"
+        ],
+        "ndbc46041": [
+          "obs_ndbc46041_2015120915.dat"
+        ],
+        "cdip162": [
+          "obs_cdip162_2015120915.dat"
+        ],
+        "cdip036": [
+          "obs_cdip036_2015120915.dat"
+        ]
+      }
+    },
+    {
+      "id": "2015120918",
+      "time": "2015-12-09T18:00Z",
+      "deck": [
+        "2015120918_pnw.swn",
+        "2015120918_pnw_250.swn",
+        "2015120918_cr_80.swn",
+        "2015120918_gh_80.swn"
+      ],
+      "observations": {
+        "cdip179": [
+          "obs_cdip179_2015120918.dat"
+        ],
+        "ndbc46041": [
+          "obs_ndbc46041_2015120918.dat"
+        ],
+        "cdip162": [
+          "obs_cdip162_2015120918.dat"
+        ],
+        "cdip036": [
+          "obs_cdip036_2015120918.dat"
+        ]
+      }
+    },
+    {
+      "id": "2015120921",
+      "time": "2015-12-09T21:00Z",
+      "deck": [
+        "2015120921_pnw.swn",
+        "2015120921_pnw_250.swn",
+        "2015120921_cr_80.swn",
+        "2015120921_gh_80.swn"
+      ],
+      "observations": {
+        "cdip179": [
+          "obs_cdip179_2015120921.dat"
+        ],
+        "ndbc46041": [
+          "obs_ndbc46041_2015120921.dat"
+        ],
+        "cdip162": [
+          "obs_cdip162_2015120921.dat"
+        ],
+        "cdip036": [
+          "obs_cdip036_2015120921.dat"
+        ]
+      }
+    },
+    {
+      "id": "2015121000",
+      "time": "2015-12-10T00:00Z",
+      "deck": [
+        "2015121000_pnw.swn",
+        "2015121000_pnw_250.swn",
+        "2015121000_cr_80.swn",
+        "2015121000_gh_80.swn"
+      ],
+      "observations": {
+        "cdip179": [
+          "obs_cdip179_2015121000.dat"
+        ],
+        "ndbc46041": [
+          "obs_ndbc46041_2015121000.dat"
+        ],
+        "cdip162": [
+          "obs_cdip162_2015121000.dat"
+        ],
+        "cdip036": [
+          "obs_cdip036_2015121000.dat"
+        ]
+      }
+    },
+    {
+      "id": "2015121003",
+      "time": "2015-12-10T03:00Z",
+      "deck": [
+        "2015121003_pnw.swn",
+        "2015121003_pnw_250.swn",
+        "2015121003_cr_80.swn",
+        "2015121003_gh_80.swn"
+      ],
+      "observations": {
+        "cdip179": [
+          "obs_cdip179_2015121003.dat"
+        ],
+        "ndbc46041": [
+          "obs_ndbc46041_2015121003.dat"
+        ],
+        "cdip162": [
+          "obs_cdip162_2015121003.dat"
+        ],
+        "cdip036": [
+          "obs_cdip036_2015121003.dat"
+        ]
+      }
+    },
+    {
+      "id": "2015121006",
+      "time": "2015-12-10T06:00Z",
+      "deck": [
+        "2015121006_pnw.swn",
+        "2015121006_pnw_250.swn",
+        "2015121006_cr_80.swn",
+        "2015121006_gh_80.swn"
+      ],
+      "observations": {
+        "cdip179": [
+          "obs_cdip179_2015121006.dat"
+        ],
+        "ndbc46041": [
+          "obs_ndbc46041_2015121006.dat"
+        ],
+        "cdip162": [
+          "obs_cdip162_2015121006.dat"
+        ],
+        "cdip036": [
+          "obs_cdip036_2015121006.dat"
+        ]
+      }
+    },
+    {
+      "id": "2015121009",
+      "time": "2015-12-10T09:00Z",
+      "deck": [
+        "2015121009_pnw.swn",
+        "2015121009_pnw_250.swn",
+        "2015121009_cr_80.swn",
+        "2015121009_gh_80.swn"
+      ],
+      "observations": {
+        "cdip179": [
+          "obs_cdip179_2015121009.dat"
+        ],
+        "ndbc46041": [
+          "obs_ndbc46041_2015121009.dat"
+        ],
+        "cdip162": [
+          "obs_cdip162_2015121009.dat"
+        ],
+        "cdip036": [
+          "obs_cdip036_2015121009.dat"
+        ]
+      }
+    },
+    {
+      "id": "2015121012",
+      "time": "2015-12-10T12:00Z",
+      "deck": [
+        "2015121012_pnw.swn",
+        "2015121012_pnw_250.swn",
+        "2015121012_cr_80.swn",
+        "2015121012_gh_80.swn"
+      ],
+      "observations": {
+        "cdip179": [
+          "obs_cdip179_2015121012.dat"
+        ],
+        "ndbc46041": [
+          "obs_ndbc46041_2015121012.dat"
+        ],
+        "cdip162": [
+          "obs_cdip162_2015121012.dat"
+        ],
+        "cdip036": [
+          "obs_cdip036_2015121012.dat"
+        ]
+      }
+    },
+    {
+      "id": "2015121015",
+      "time": "2015-12-10T15:00Z",
+      "deck": [
+        "2015121015_pnw.swn",
+        "2015121015_pnw_250.swn",
+        "2015121015_cr_80.swn",
+        "2015121015_gh_80.swn"
+      ],
+      "observations": {
+        "cdip179": [
+          "obs_cdip179_2015121015.dat"
+        ],
+        "ndbc46041": [
+          "obs_ndbc46041_2015121015.dat"
+        ],
+        "cdip162": [
+          "obs_cdip162_2015121015.dat"
+        ],
+        "cdip036": [
+          "obs_cdip036_2015121015.dat"
+        ]
+      }
+    },
+    {
+      "id": "2015121018",
+      "time": "2015-12-10T18:00Z",
+      "deck": [
+        "2015121018_pnw.swn",
+        "2015121018_pnw_250.swn",
+        "2015121018_cr_80.swn",
+        "2015121018_gh_80.swn"
+      ],
+      "observations": {
+        "cdip179": [
+          "obs_cdip179_2015121018.dat"
+        ],
+        "ndbc46041": [
+          "obs_ndbc46041_2015121018.dat"
+        ],
+        "cdip162": [
+          "obs_cdip162_2015121018.dat"
+        ],
+        "cdip036": [
+          "obs_cdip036_2015121018.dat"
+        ]
+      }
+    },
+    {
+      "id": "2015121021",
+      "time": "2015-12-10T21:00Z",
+      "deck": [
+        "2015121021_pnw.swn",
+        "2015121021_pnw_250.swn",
+        "2015121021_cr_80.swn",
+        "2015121021_gh_80.swn"
+      ],
+      "observations": {
+        "cdip179": [
+          "obs_cdip179_2015121021.dat"
+        ],
+        "ndbc46041": [
+          "obs_ndbc46041_2015121021.dat"
+        ],
+        "cdip162": [
+          "obs_cdip162_2015121021.dat"
+        ],
+        "cdip036": [
+          "obs_cdip036_2015121021.dat"
+        ]
+      }
+    },
+    {
+      "id": "2015121100",
+      "time": "2015-12-11T00:00Z",
+      "deck": [
+        "2015121100_pnw.swn",
+        "2015121100_pnw_250.swn",
+        "2015121100_cr_80.swn",
+        "2015121100_gh_80.swn"
+      ],
+      "observations": {
+        "cdip179": [
+          "obs_cdip179_2015121100.dat"
+        ],
+        "ndbc46041": [
+          "obs_ndbc46041_2015121100.dat"
+        ],
+        "cdip036": [
+          "obs_cdip036_2015121100.dat"
+        ]
+      }
+    },
+    {
+      "id": "2015121103",
+      "time": "2015-12-11T03:00Z",
+      "deck": [
+        "2015121103_pnw.swn",
+        "2015121103_pnw_250.swn",
+        "2015121103_cr_80.swn",
+        "2015121103_gh_80.swn"
+      ],
+      "observations": {
+        "cdip179": [
+          "obs_cdip179_2015121103.dat"
+        ],
+        "ndbc46041": [
+          "obs_ndbc46041_2015121103.dat"
+        ],
+        "cdip162": [
+          "obs_cdip162_2015121103.dat"
+        ],
+        "cdip036": [
+          "obs_cdip036_2015121103.dat"
+        ]
+      }
+    },
+    {
+      "id": "2015121106",
+      "time": "2015-12-11T06:00Z",
+      "deck": [
+        "2015121106_pnw.swn",
+        "2015121106_pnw_250.swn",
+        "2015121106_cr_80.swn",
+        "2015121106_gh_80.swn"
+      ],
+      "observations": {
+        "cdip179": [
+          "obs_cdip179_2015121106.dat"
+        ],
+        "ndbc46041": [
+          "obs_ndbc46041_2015121106.dat"
+        ],
+        "cdip162": [
+          "obs_cdip162_2015121106.dat"
+        ],
+        "cdip036": [
+          "obs_cdip036_2015121106.dat"
+        ]
+      }
+    },
+    {
+      "id": "2015121109",
+      "time": "2015-12-11T09:00Z",
+      "deck": [
+        "2015121109_pnw.swn",
+        "2015121109_pnw_250.swn",
+        "2015121109_cr_80.swn",
+        "2015121109_gh_80.swn"
+      ],
+      "observations": {
+        "cdip179": [
+          "obs_cdip179_2015121109.dat"
+        ],
+        "ndbc46041": [
+          "obs_ndbc46041_2015121109.dat"
+        ],
+        "cdip162": [
+          "obs_cdip162_2015121109.dat"
+        ],
+        "cdip036": [
+          "obs_cdip036_2015121109.dat"
+        ]
+      }
+    },
+    {
+      "id": "2015121112",
+      "time": "2015-12-11T12:00Z",
+      "deck": [
+        "2015121112_pnw.swn",
+        "2015121112_pnw_250.swn",
+        "2015121112_cr_80.swn",
+        "2015121112_gh_80.swn"
+      ],
+      "observations": {
+        "cdip179": [
+          "obs_cdip179_2015121112.dat"
+        ],
+        "ndbc46041": [
+          "obs_ndbc46041_2015121112.dat"
+        ],
+        "cdip162": [
+          "obs_cdip162_2015121112.dat"
+        ],
+        "cdip036": [
+          "obs_cdip036_2015121112.dat"
+        ]
+      }
+    },
+    {
+      "id": "2015121115",
+      "time": "2015-12-11T15:00Z",
+      "deck": [
+        "2015121115_pnw.swn",
+        "2015121115_pnw_250.swn",
+        "2015121115_cr_80.swn",
+        "2015121115_gh_80.swn"
+      ],
+      "observations": {
+        "cdip179": [
+          "obs_cdip179_2015121115.dat"
+        ],
+        "ndbc46041": [
+          "obs_ndbc46041_2015121115.dat"
+        ],
+        "cdip162": [
+          "obs_cdip162_2015121115.dat"
+        ],
+        "cdip036": [
+          "obs_cdip036_2015121115.dat"
+        ]
+      }
+    },
+    {
+      "id": "2015121118",
+      "time": "2015-12-11T18:00Z",
+      "deck": [
+        "2015121118_pnw.swn",
+        "2015121118_pnw_250.swn",
+        "2015121118_cr_80.swn",
+        "2015121118_gh_80.swn"
+      ],
+      "observations": {
+        "cdip179": [
+          "obs_cdip179_2015121118.dat"
+        ],
+        "ndbc46041": [
+          "obs_ndbc46041_2015121118.dat"
+        ],
+        "cdip162": [
+          "obs_cdip162_2015121118.dat"
+        ],
+        "cdip036": [
+          "obs_cdip036_2015121118.dat"
+        ]
+      }
+    },
+    {
+      "id": "2015121121",
+      "time": "2015-12-11T21:00Z",
+      "deck": [
+        "2015121121_pnw.swn",
+        "2015121121_pnw_250.swn",
+        "2015121121_cr_80.swn",
+        "2015121121_gh_80.swn"
+      ],
+      "observations": {
+        "cdip179": [
+          "obs_cdip179_2015121121.dat"
+        ],
+        "ndbc46041": [
+          "obs_ndbc46041_2015121121.dat"
+        ],
+        "cdip162": [
+          "obs_cdip162_2015121121.dat"
+        ],
+        "cdip036": [
+          "obs_cdip036_2015121121.dat"
+        ]
+      }
+    },
+    {
+      "id": "2015121200",
+      "time": "2015-12-12T00:00Z",
+      "deck": [
+        "2015121200_pnw.swn",
+        "2015121200_pnw_250.swn",
+        "2015121200_cr_80.swn",
+        "2015121200_gh_80.swn"
+      ],
+      "observations": {
+        "cdip179": [
+          "obs_cdip179_2015121200.dat"
+        ],
+        "ndbc46041": [
+          "obs_ndbc46041_2015121200.dat"
+        ],
+        "cdip162": [
+          "obs_cdip162_2015121200.dat"
+        ],
+        "cdip036": [
+          "obs_cdip036_2015121200.dat"
+        ]
+      }
+    }
+  ],
+  "acceptance": {
+    "Hm0": {
+      "rmse_max": 1.6,
+      "bias_max": 0.7,
+      "regression_tol": 0.05
+    },
+    "Tm01": {
+      "rmse_max": 1.4,
+      "bias_max": 1.1,
+      "regression_tol": 0.05
+    },
+    "Tm-1,0": {
+      "rmse_max": 1.2,
+      "bias_max": 0.6,
+      "regression_tol": 0.05
+    }
+  },
+  "acceptance_note": "rmse_max and bias_max are a coarse floor: a build that misses them is broken, not merely different. They are one and a half times the worst score of the three builds in the baseline (fork, upstream 41.51 and RWS 41.31A.1), rounded up. regression_tol is the real guard: how much the rmse of the build under test may grow against the recorded baseline."
+}

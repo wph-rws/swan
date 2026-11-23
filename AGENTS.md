@@ -323,6 +323,20 @@ Before merging, not every change needs the full breadth (serial + OpenMP + MPI +
 - Unknown paths safely choose everything; never silently nothing.
 - Skipped gates stay at their last green commit. Mention that commit with the change, so the release claim stays traceable.
 
+**Against measurements: the validation suite.** The gates above compare the
+fork with itself, with upstream or with an analytical solution; none says
+whether SWAN comes close to what was measured. `scripts/validate.py` runs the
+cases in `validation/cases/` (field data, downloaded or local) and scores Hm0,
+Tm01 and Tm-1,0 against the buoys, next to a recorded baseline and, if given,
+next to upstream and RWS 41.31A.1 on the same case. It is not a gate and not
+part of the normal test run; run it on purpose for a change that is meant to
+change the physics or the numerics, and before a release
+(`SWAN_VALIDATION=1 python3 -m pytest tests/test_validation.py`, or the
+script itself for the side-by-side report). Only its manifests and runner are
+checked at every commit. [validation/README.md](validation/README.md) says
+what a verdict means, how to add a case, and which cases are waiting for
+their data.
+
 ## Performance measurements: always multicore as well
 
 In practice SWAN almost always runs on several cores. A speed claim on one core

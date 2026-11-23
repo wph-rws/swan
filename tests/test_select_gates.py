@@ -60,6 +60,13 @@ def test_delta_script_requires_the_delta_gate():
     assert set(sel) == {"pytest", "upstream_delta"}
 
 
+def test_validation_suite_requires_only_pytest():
+    """The measured validation is run on purpose; its static check is in pytest."""
+    sel = select_gates(["validation/cases/haringvliet.json", "validation/baselines/haringvliet.json",
+                        "scripts/validate.py", "tests/test_validation.py"])
+    assert set(sel) == {"pytest"}
+
+
 @pytest.mark.parametrize("path", ["doc/upstream-map.json", "scripts/upstream_map.py",
                                   "tests/test_upstream_map.py"])
 def test_upstream_map_requires_only_pytest(path):
