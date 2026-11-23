@@ -168,6 +168,13 @@ All three builds with `-DOPENMP=ON`.
   severe error"): the sweep of 120 sectors on `examples/qcm/qcm.swn`, with
   the fork and with upstream; with `--from-sector-centre` the wind and waves
   come from the middle of each sector.
+- `bf74_daz.sh` (BF-74): a small program that reads integer flags through
+  a `REAL` dummy, built with gfortran-16 and with ifx if it is on the path
+  (`source /opt/intel/oneapi/setvars.sh`), and runs of
+  `examples/diffraction` with a breakwater added, with and without DAZ
+  switched on by a preloaded library, for the upstream build of `43e9bbb`
+  and for the fork. Needs gcc for the library. Run as
+  `doc/measurements/bf74_daz.sh UPSTREAM_BUILD/bin/swan.exe BUILD/bin/swan.exe /tmp/bf74`.
 - `sorp_random_points.py` and `sorp_random_points.pnt` (BF-56 and BF-57):
   4000 random output points on the so-rp grid, and an independent search for
   the cell that holds each point. The comment at the top of the script gives
