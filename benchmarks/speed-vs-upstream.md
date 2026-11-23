@@ -1546,6 +1546,104 @@ the fork took 38 s and upstream 112 s for 2 hours, and a build of the
 fork before `c6a914f` took the same 38.7 s, so it was not that change
 either.
 
+### After the nonstationary speedups (`22fedc8`, 23 November 2026)
+
+Commit `22fedc8` addresses those nonstationary bottlenecks: it keeps the
+dispersion cache active when `DYNDEP` is set (`SWAPRE` fills it in
+parallel and reuses it across time steps), copies `system_matrix_t` into
+contiguous arrays in `SWSIP` and solves the case of one range of
+directions for every frequency (`SWSIP_SAME_RANGE`) with a direct Thomas
+solve or SIMD line-Jacobi sweeps, falling back to the ILU(0) iteration of
+SIP, all with the acceptance tests of SIP. It computes Cartesian advection
+directly in `STRSXY` and `SANDL` without filling `CAX`/`CAY` for the whole
+stencil, vectorises `STRSSI`, `STRSD` and `SWPSEL`, caches `WINDP1` by
+`(WX, WY)`, skips `INSAC`/`SWSTPC` on single-iteration nonstationary steps
+that need neither (no `DHS`/`DTM` output, no test point, no `BKD`
+breaking), and reuses per-thread sweep scratch across time steps.
+
+Measured on 23 November 2026 under Windows on the same six performance
+cores (logical CPUs `12, 14, 16, 18, 10, 0`), OpenMP Release builds with
+MSYS2 gfortran 16.2 (`windows/build_nonstat_opt123.cmd` and
+`windows/bench_nonstat_opt123.ps1`), in turn against upstream `43e9bbb`
+(`-O3` OpenMP) and against the earlier fork build `pr1123` (`14c4d25`).
+
+Puerto Rico 12 hours (`decks-pr/prico12h`, BSBT with hourly water level;
+medians of two runs at 1, 2, 4 and 6 workers, and three runs in a separate
+6-worker series):
+
+| workers | CPUs | upstream `43e9bbb` | fork `14c4d25` | fork `22fedc8` | `22fedc8` vs upstream | `22fedc8` vs `14c4d25` |
+|---:|---|---:|---:|---:|---:|---:|
+| 1 | `12` | 303.02 s | 150.72 s | 65.80 s | 4.61x | 2.29x |
+| 2 | `12 14` | 186.99 s | 83.69 s | 37.53 s | 4.98x | 2.23x |
+| 4 | `12 14 16 18` | 107.61 s | 44.95 s | 20.05 s | 5.37x | 2.24x |
+| 6 | `12 14 16 18 10 0` | 78.93 s | 32.70 s | 14.94 s | 5.28x | 2.19x |
+| 6 (3 reps) | `12 14 16 18 10 0` | 89.57 s | 33.10 s | 16.80 s | 5.33x | 1.97x |
+
+All runs of `22fedc8` on 1, 2, 4 and 6 workers ended normally with one
+`Hs` field and one sensor table. The sensor table is byte for byte that of
+upstream, and so that of `14c4d25`.
+
+Voordelta nonstationary with a current (`voordelta_nonstat_current`, S&L,
+10 steps; medians of three runs in turn against upstream `43e9bbb` and, at
+1 and 6 workers, against `14c4d25`):
+
+| workers | upstream `43e9bbb` | fork `14c4d25` | fork `22fedc8` | `22fedc8` vs upstream | `22fedc8` vs `14c4d25` |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 64.56 s | 24.61 s | 14.44 s (14.52 s) | 4.47x | 1.69x |
+| 2 | 35.92 s | | 8.46 s | 4.25x | |
+| 4 | 20.73 s | | 5.42 s | 3.82x | |
+| 6 | 14.63 s | 5.72 s | 3.62 s (3.50 s) | 4.04x | 1.63x |
+
+Voordelta nonstationary without a current (`voordelta_nonstat`, S&L, 10
+steps; medians of three runs in turn against upstream `43e9bbb` and, at 1
+and 6 workers, against `14c4d25`):
+
+| workers | upstream `43e9bbb` | fork `14c4d25` | fork `22fedc8` | `22fedc8` vs upstream | `22fedc8` vs `14c4d25` |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 52.07 s | 9.88 s | 7.46 s (7.44 s) | 6.98x | 1.33x |
+| 2 | 29.34 s | | 4.44 s | 6.61x | |
+| 4 | 16.80 s | | 2.81 s | 5.97x | |
+| 6 | 11.63 s | 2.75 s | 1.96 s (1.94 s) | 5.93x | 1.42x |
+
+Both Voordelta nonstationary decks give byte for byte the same `Hs` block
+and site table as `14c4d25` at every worker count (`CE186C0483B3CF41` and
+`4F3BA7EDBB11ABB9`). Under Linux on one pinned core (`taskset -c 0`,
+`SWAN_LTO=OFF`), stationary `examples/voordelta` also stays bit-identical
+to `e9a5a59` and drops from 5.45 s to 5.18 s.
+
+#### Time in the spectral solve (24 November 2026)
+
+How much of the gain on Puerto Rico comes from `SWSIP` was measured with
+SWAN's own timers, under Windows on one thread (logical CPU 12, a
+performance core): upstream `43e9bbb` (`-O3` OpenMP, `switch.pl -timg`) and
+the fork at `14c4d25` and at `22fedc8` (OpenMP Release, `-DTIMG=ON`), the
+12-hour deck with `TEST 1,0` so that the PRINT file holds the timing table,
+two rounds in alternating order (`windows/build_timg_1124.cmd` and
+`windows/bench_timg_1124.ps1`). The row "solving system" (timers 119 and
+120) holds `SOLPRE` and the solvers
+(`SWSIP`, `SOLMT1` and the tridiagonal solver), timed at the same place in
+all three programs. Every step makes one iteration (`ITERMX 1`), so the
+three programs solve the same number of systems, and they write the same
+sensor table byte for byte. Wall-clock time, mean of the two runs of each
+fork build; for upstream the second run, because during its first a build
+and test runs under WSL shared the machine (114.8 s and 303.2 s):
+
+| | upstream `43e9bbb` | fork `14c4d25` | fork `22fedc8` |
+|---|---:|---:|---:|
+| solving system | 109.0 s | 59.5 s (59.7, 59.3) | 19.3 s (19.5, 19.1) |
+| whole run, with timers | 289.4 s | 267.3 s | 180.1 s |
+| whole run, without timers (one worker, table above) | 303.02 s | 150.72 s | 65.80 s |
+
+The spectral solve takes 40 s less than at `14c4d25`, 3.1 times less time,
+and 5.6 times less than upstream. Upstream's timers cost nothing
+measurable, but the fork's do: it times many small parts at every grid
+point and also reads the processor time, so its timed runs take 1.8
+(`14c4d25`) and 2.7 (`22fedc8`) times as long as without timers. Part of
+that cost falls inside the timed solve, and it is the same in both fork
+builds, which solve as often. It drops out of the difference of 40 s, which
+is about half of the 85 s that the whole run gains without timers; the
+factors 3.1 and 5.6 are, if anything, too low.
+
 ## Windows against Linux
 
 The Windows build does not give the output of the Linux build bit for bit.
@@ -1613,6 +1711,13 @@ every argument with a hyphen as an option and never ends.
   `windows/build_heap_tiled_sl_2026_11_23.cmd` the trials of the S&L tiles
   and of the heap change (`windows/tiled_sl.patch` on `d596a10`; the heap
   change is commit `c6a914f`).
+- `windows/build_nonstat_opt123.cmd` and `windows/bench_nonstat_opt123.ps1`
+  build and time commit `22fedc8` against upstream `43e9bbb` and `14c4d25`
+  (`pr1123`) on the Puerto Rico 12-hour deck and the two Voordelta
+  nonstationary decks, at 1, 2, 4 and 6 workers.
+- `windows/build_timg_1124.cmd` and `windows/bench_timg_1124.ps1` build
+  upstream `43e9bbb`, `14c4d25` and `22fedc8` with their timers and time
+  the spectral solve on the Puerto Rico 12-hour deck on one thread.
 
 `benchmark_parallel.py` and `residual_cost.py` in this directory do the same
 kind of measurement under Linux, pinned to CPU numbers. Use them to compare
