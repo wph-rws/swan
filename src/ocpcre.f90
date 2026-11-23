@@ -431,6 +431,8 @@ SUBROUTINE INKEYW_CTX (STATE, KONT, CSTA)
 !     LENS   : length of default string (CSTA)
 
    INTEGER, SAVE :: IENT = 0
+
+   LOGICAL :: FIRST_PASS ! true until the first item has been looked at
    INTEGER   LENS
 
 !  8. SUBROUTINE USED
@@ -449,10 +451,17 @@ SUBROUTINE INKEYW_CTX (STATE, KONT, CSTA)
 
 !     if necessary, a new data item is read.
 
+!     The test whether a new item must be read holds only on entry. After a
+!     skipped data field the next item has been read and is taken as it is,
+!     also when it ends the record (upstream's GOTO 510 to label 520).
+   FIRST_PASS = .TRUE.
    keyword_search: DO
-      IF (STATE%ELTYPE.EQ.'KEY' .AND. STATE%KEYWRD.NE.'        ') EXIT keyword_search
-      IF (STATE%ELTYPE.EQ.'KEY' .OR. STATE%ELTYPE.EQ.'EOR' .OR. &
-          STATE%ELTYPE.EQ.'USED') CALL LEESEL (STATE)
+      IF (FIRST_PASS) THEN
+         IF (STATE%ELTYPE.EQ.'KEY' .AND. STATE%KEYWRD.NE.'        ') EXIT keyword_search
+         IF (STATE%ELTYPE.EQ.'KEY' .OR. STATE%ELTYPE.EQ.'EOR' .OR. &
+             STATE%ELTYPE.EQ.'USED') CALL LEESEL (STATE)
+         FIRST_PASS = .FALSE.
+      END IF
       IF (STATE%ELTYPE.EQ.'KEY') EXIT keyword_search
 !     KEYWORD IS READ
       IF ((KONT.EQ.'STA').OR.(KONT.EQ.'NSKP')) THEN
@@ -754,6 +763,9 @@ SUBROUTINE INDBLE_CTX (STATE, NAAM, R, KONT, RSTA)
       ELSE
          STATE%ELTYPE = 'USED'
          CALL LEESEL (STATE)
+         ! after NAAM= only a value of the right type will do; anything else
+         ! is a read error, as with upstream's GOTO 50
+         IF (STATE%ELTYPE.NE.'REAL' .AND. STATE%ELTYPE.NE.'INT') STATE%ELTYPE = 'ERR'
       END IF
    ENDIF
 
@@ -942,6 +954,9 @@ SUBROUTINE ININTG_CTX (STATE, NAAM, IV, KONT, ISTA)
          HAVE_CANDIDATE = .FALSE.
       ELSE
          CALL LEESEL (STATE)
+         ! after NAAM= only a value of the right type will do; anything else
+         ! is a read error, as with upstream's GOTO 50
+         IF (STATE%ELTYPE.NE.'INT') STATE%ELTYPE = 'ERR'
       END IF
    END IF
 
@@ -1125,6 +1140,9 @@ SUBROUTINE INCSTR_CTX (STATE, NAAM, C, KONT, CSTA)
       ELSE
          STATE%ELTYPE = 'USED'
          CALL LEESEL (STATE)
+         ! after NAAM= only a value of the right type will do; anything else
+         ! is a read error, as with upstream's GOTO 50
+         IF (STATE%ELTYPE.NE.'CHAR') STATE%ELTYPE = 'ERR'
       END IF
    ENDIF
 
@@ -1331,6 +1349,10 @@ SUBROUTINE INCTIM_CTX (STATE, IOPTIM, NAAM, RV, KONT, RSTA)
       ELSE
          STATE%ELTYPE = 'USED'
          CALL LEESEL (STATE)
+         ! after NAAM= only a value of the right type will do; anything else
+         ! is a read error, as with upstream's GOTO 50
+         IF (STATE%ELTYPE.NE.'CHAR' .AND. STATE%ELTYPE.NE.'OTHR' .AND. &
+            STATE%ELTYPE.NE.'REAL' .AND. STATE%ELTYPE.NE.'INT') STATE%ELTYPE = 'ERR'
       END IF
    ENDIF
 
@@ -2146,6 +2168,10 @@ SUBROUTINE GETKAR_CTX (STATE)
       IF (STATE%io_bound) IUNIT = STATE%io%INPUTF
       READ (IUNIT, "(A)", IOSTAT=IO_STATUS) STATE%KAART
       IF (IO_STATUS /= 0) THEN
+!        Only the end of the file ends the input quietly; upstream stops on
+!        any other read error, here it is a severe error that names the cause.
+         IF (.NOT.IS_IOSTAT_END(IO_STATUS)) CALL reader_msgerr (STATE, 4, &
+            'read error in the command file')
          STATE%ELTYPE = 'EOF'
          STATE%KAR = '@'
          IF (ITEST.GE.320) WRITE (reader_print_unit(STATE), &

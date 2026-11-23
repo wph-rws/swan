@@ -839,7 +839,7 @@ END FUNCTION GENERAL_ARRAY_STATE_IS_CLEAR
 end module M_GENARR
 
 MODULE M_PARALL
-   USE swan_build_config, ONLY: jacobi_sweep_enabled
+   USE swan_build_config, ONLY: jacobi_sweep_enabled, timing_enabled
    USE swan_parallel_state, ONLY: MASTER, INODE, NPROC, IAMMASTER, PARLL
    USE swan_mpi_backend, ONLY: mpi_backend_broadcast_character, &
       mpi_backend_broadcast_integer_array, &
@@ -856,7 +856,7 @@ MODULE M_PARALL
       mpi_backend_reduce_double_array, &
       mpi_backend_reduce_real_scalar, mpi_backend_send_real_matrix, &
       mpi_backend_send_real_vector, swan_mpi_error_count, swan_mpi_success
-   USE swan_service_interfaces, ONLY: MSGERR
+   USE swan_service_interfaces, ONLY: MSGERR, SWTSTA, SWTSTO
 !
 !
 !   --|-----------------------------------------------------------|--
@@ -1098,9 +1098,11 @@ SUBROUTINE SWREDUCE_I0 ( VALUE, ILEN, ITYPRD )
    INTEGER                :: IERR
    IF (.NOT.PARLL) RETURN
    IF (.NOT.SWVALID_COUNT(ILEN, 1, 'SWREDUCE')) RETURN
+   IF (timing_enabled) CALL SWTSTA(202)
    CALL mpi_backend_reduce_integer_scalar(VALUE, ILEN, SWINT, ITYPRD, &
       IERR)
    CALL SWMPI_CHECK(IERR, 'MPI_ALLREDUCE')
+   IF (timing_enabled) CALL SWTSTO(202)
 end subroutine SWREDUCE_I0
 
 SUBROUTINE SWREDUCE_I1 ( VALUES, ILEN, ITYPRD )
@@ -1109,9 +1111,11 @@ SUBROUTINE SWREDUCE_I1 ( VALUES, ILEN, ITYPRD )
    INTEGER                :: IERR
    IF (.NOT.PARLL) RETURN
    IF (.NOT.SWVALID_COUNT(ILEN, SIZE(VALUES), 'SWREDUCE')) RETURN
+   IF (timing_enabled) CALL SWTSTA(202)
    CALL mpi_backend_reduce_integer_array(VALUES, ILEN, SWINT, ITYPRD, &
       IERR)
    CALL SWMPI_CHECK(IERR, 'MPI_ALLREDUCE')
+   IF (timing_enabled) CALL SWTSTO(202)
 end subroutine SWREDUCE_I1
 
 SUBROUTINE SWREDUCE_R0 ( VALUE, ILEN, ITYPRD )
@@ -1120,8 +1124,10 @@ SUBROUTINE SWREDUCE_R0 ( VALUE, ILEN, ITYPRD )
    INTEGER             :: IERR
    IF (.NOT.PARLL) RETURN
    IF (.NOT.SWVALID_COUNT(ILEN, 1, 'SWREDUCE')) RETURN
+   IF (timing_enabled) CALL SWTSTA(202)
    CALL mpi_backend_reduce_real_scalar(VALUE, ILEN, SWREAL, ITYPRD, IERR)
    CALL SWMPI_CHECK(IERR, 'MPI_ALLREDUCE')
+   IF (timing_enabled) CALL SWTSTO(202)
 end subroutine SWREDUCE_R0
 
 SUBROUTINE SWREDUCE_R1 ( VALUES, ILEN, ITYPRD )
@@ -1130,8 +1136,10 @@ SUBROUTINE SWREDUCE_R1 ( VALUES, ILEN, ITYPRD )
    INTEGER             :: IERR
    IF (.NOT.PARLL) RETURN
    IF (.NOT.SWVALID_COUNT(ILEN, SIZE(VALUES), 'SWREDUCE')) RETURN
+   IF (timing_enabled) CALL SWTSTA(202)
    CALL mpi_backend_reduce_real_array(VALUES, ILEN, SWREAL, ITYPRD, IERR)
    CALL SWMPI_CHECK(IERR, 'MPI_ALLREDUCE')
+   IF (timing_enabled) CALL SWTSTO(202)
 end subroutine SWREDUCE_R1
 
 SUBROUTINE SWREDUCE_D1 ( VALUES, ILEN, ITYPRD )
@@ -1140,8 +1148,10 @@ SUBROUTINE SWREDUCE_D1 ( VALUES, ILEN, ITYPRD )
    INTEGER             :: IERR
    IF (.NOT.PARLL) RETURN
    IF (.NOT.SWVALID_COUNT(ILEN, SIZE(VALUES), 'SWREDUCE')) RETURN
+   IF (timing_enabled) CALL SWTSTA(202)
    CALL mpi_backend_reduce_double_array(VALUES, ILEN, ITYPRD, IERR)
    CALL SWMPI_CHECK(IERR, 'MPI_ALLREDUCE')
+   IF (timing_enabled) CALL SWTSTO(202)
 end subroutine SWREDUCE_D1
 
 SUBROUTINE SWBROADC_I0 ( VALUE, ILEN )
@@ -1150,9 +1160,11 @@ SUBROUTINE SWBROADC_I0 ( VALUE, ILEN )
    INTEGER                :: IERR
    IF (.NOT.PARLL) RETURN
    IF (.NOT.SWVALID_COUNT(ILEN, 1, 'SWBROADC')) RETURN
+   IF (timing_enabled) CALL SWTSTA(201)
    CALL mpi_backend_broadcast_integer_scalar(VALUE, ILEN, SWINT, &
       MASTER-1, IERR)
    CALL SWBROADC_CHECK(IERR)
+   IF (timing_enabled) CALL SWTSTO(201)
 end subroutine SWBROADC_I0
 
 SUBROUTINE SWBROADC_I1 ( VALUES, ILEN )
@@ -1160,9 +1172,11 @@ SUBROUTINE SWBROADC_I1 ( VALUES, ILEN )
    INTEGER, INTENT(IN)                :: ILEN
    INTEGER                            :: IERR
    IF (.NOT.PARLL) RETURN
+   IF (timing_enabled) CALL SWTSTA(201)
    CALL mpi_backend_broadcast_integer_array(VALUES, ILEN, SWINT, &
       MASTER-1, IERR)
    CALL SWBROADC_CHECK(IERR)
+   IF (timing_enabled) CALL SWTSTO(201)
 end subroutine SWBROADC_I1
 
 SUBROUTINE SWBROADC_I2 ( VALUES, ILEN )
@@ -1171,9 +1185,11 @@ SUBROUTINE SWBROADC_I2 ( VALUES, ILEN )
    INTEGER                            :: IERR
    IF (.NOT.PARLL) RETURN
    IF (.NOT.SWVALID_COUNT(ILEN, SIZE(VALUES), 'SWBROADC')) RETURN
+   IF (timing_enabled) CALL SWTSTA(201)
    CALL mpi_backend_broadcast_integer_matrix(VALUES, ILEN, SWINT, &
       MASTER-1, IERR)
    CALL SWBROADC_CHECK(IERR)
+   IF (timing_enabled) CALL SWTSTO(201)
 end subroutine SWBROADC_I2
 
 SUBROUTINE SWBROADC_R0 ( VALUE, ILEN )
@@ -1182,9 +1198,11 @@ SUBROUTINE SWBROADC_R0 ( VALUE, ILEN )
    INTEGER             :: IERR
    IF (.NOT.PARLL) RETURN
    IF (.NOT.SWVALID_COUNT(ILEN, 1, 'SWBROADC')) RETURN
+   IF (timing_enabled) CALL SWTSTA(201)
    CALL mpi_backend_broadcast_real_scalar(VALUE, ILEN, SWREAL, MASTER-1, &
       IERR)
    CALL SWBROADC_CHECK(IERR)
+   IF (timing_enabled) CALL SWTSTO(201)
 end subroutine SWBROADC_R0
 
 SUBROUTINE SWBROADC_R1 ( VALUES, ILEN )
@@ -1192,9 +1210,11 @@ SUBROUTINE SWBROADC_R1 ( VALUES, ILEN )
    INTEGER, INTENT(IN)             :: ILEN
    INTEGER                         :: IERR
    IF (.NOT.PARLL) RETURN
+   IF (timing_enabled) CALL SWTSTA(201)
    CALL mpi_backend_broadcast_real_array(VALUES, ILEN, SWREAL, MASTER-1, &
       IERR)
    CALL SWBROADC_CHECK(IERR)
+   IF (timing_enabled) CALL SWTSTO(201)
 end subroutine SWBROADC_R1
 
 SUBROUTINE SWBROADC_R2 ( VALUES, ILEN )
@@ -1203,9 +1223,11 @@ SUBROUTINE SWBROADC_R2 ( VALUES, ILEN )
    INTEGER                         :: IERR
    IF (.NOT.PARLL) RETURN
    IF (.NOT.SWVALID_COUNT(ILEN, SIZE(VALUES), 'SWBROADC')) RETURN
+   IF (timing_enabled) CALL SWTSTA(201)
    CALL mpi_backend_broadcast_real_matrix(VALUES, ILEN, SWREAL, MASTER-1, &
       IERR)
    CALL SWBROADC_CHECK(IERR)
+   IF (timing_enabled) CALL SWTSTO(201)
 end subroutine SWBROADC_R2
 
 SUBROUTINE SWBROADC_R3 ( VALUES, ILEN )
@@ -1214,9 +1236,11 @@ SUBROUTINE SWBROADC_R3 ( VALUES, ILEN )
    INTEGER                         :: IERR
    IF (.NOT.PARLL) RETURN
    IF (.NOT.SWVALID_COUNT(ILEN, SIZE(VALUES), 'SWBROADC')) RETURN
+   IF (timing_enabled) CALL SWTSTA(201)
    CALL mpi_backend_broadcast_real_tensor3(VALUES, ILEN, SWREAL, &
       MASTER-1, IERR)
    CALL SWBROADC_CHECK(IERR)
+   IF (timing_enabled) CALL SWTSTO(201)
 end subroutine SWBROADC_R3
 
 SUBROUTINE SWBROADC_R4 ( VALUES, ILEN )
@@ -1225,9 +1249,11 @@ SUBROUTINE SWBROADC_R4 ( VALUES, ILEN )
    INTEGER                         :: IERR
    IF (.NOT.PARLL) RETURN
    IF (.NOT.SWVALID_COUNT(ILEN, SIZE(VALUES), 'SWBROADC')) RETURN
+   IF (timing_enabled) CALL SWTSTA(201)
    CALL mpi_backend_broadcast_real_tensor4(VALUES, ILEN, SWREAL, &
       MASTER-1, IERR)
    CALL SWBROADC_CHECK(IERR)
+   IF (timing_enabled) CALL SWTSTO(201)
 end subroutine SWBROADC_R4
 
 SUBROUTINE SWBROADC_C0 ( VALUE, ILEN )
@@ -1236,9 +1262,11 @@ SUBROUTINE SWBROADC_C0 ( VALUE, ILEN )
    INTEGER                         :: IERR
    IF (.NOT.PARLL) RETURN
    IF (.NOT.SWVALID_COUNT(ILEN, LEN(VALUE), 'SWBROADC')) RETURN
+   IF (timing_enabled) CALL SWTSTA(201)
    CALL mpi_backend_broadcast_character(VALUE, ILEN, SWCHAR, MASTER-1, &
       IERR)
    CALL SWBROADC_CHECK(IERR)
+   IF (timing_enabled) CALL SWTSTO(201)
 end subroutine SWBROADC_C0
 
 SUBROUTINE SWBROADC_CHECK ( IERR )

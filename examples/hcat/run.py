@@ -136,6 +136,24 @@ def main() -> int:
         if not combined.is_file() or combined.stat().st_size == 0:
             raise RuntimeError("hcat produced no non-empty quick_hot")
 
+        # The upstream route: no arguments, the namelist arg_nml in hcat.nml.
+        namelist_directory = work_directory / "namelist"
+        namelist_directory.mkdir()
+        for part in part_files:
+            shutil.copy2(part, namelist_directory / part.name)
+        (namelist_directory / "hcat.nml").write_text(
+            "&arg_nml\n"
+            "basefile = 'quick_hot',\n"
+            "free = .true.,\n"
+            f"halo = {arguments.halo},\n"
+            "verbose = .true.,\n"
+            "stomp = .false.\n"
+            "/\n"
+        )
+        run_command([str(hcat)], namelist_directory, "hcat with hcat.nml")
+        if (namelist_directory / "quick_hot").read_bytes() != combined.read_bytes():
+            raise RuntimeError("hcat with hcat.nml merged the hotfiles differently")
+
         shutil.copy2(combined, reader_directory / combined.name)
         run_swan([str(swan)], reader_deck, reader_directory, "serial hotstart reader")
         if arguments.smoke:
@@ -153,6 +171,34 @@ def main() -> int:
                 ("quick_test_center.tbl", "quick_test_hs.blk"),
             )
             print("Parallel hotfiles were merged, read back, and matched the reference.")
+
+        # Unformatted hotfiles: hcat merges them only through hcat.nml
+        # (free = .false.), as upstream; the serial run reads the result.
+        binary_writer = work_directory / "binary-writer"
+        binary_reader = work_directory / "binary-reader"
+        for directory in (binary_writer, binary_reader):
+            directory.mkdir()
+            shutil.copy2(source_directory / "bottom.bot", directory / "bottom.bot")
+        run_swan(mpi_command, writer_deck.replace("'quick_hot' FREE", "'quick_hot' UNF"),
+                 binary_writer, "parallel SWAN writer of unformatted hotfiles")
+        (binary_writer / "hcat.nml").write_text(
+            "&arg_nml\nbasefile = 'quick_hot',\nfree = .false.,\n"
+            f"halo = {arguments.halo}\n/\n"
+        )
+        run_command([str(hcat)], binary_writer, "hcat with free = .false.")
+        shutil.copy2(binary_writer / "quick_hot", binary_reader / "quick_hot")
+        run_swan([str(swan)], reader_deck.replace("'quick_hot' FREE", "'quick_hot' UNF"),
+                 binary_reader, "serial reader of the unformatted hotfile")
+        # The text hotfile rounds the spectra and the unformatted one does
+        # not, and the reader iterates on from either, so the two routes
+        # agree to about 0.2 percent, not to the 0.1 percent of the stored
+        # reference. A merge that ignored free = .false. stops with a run-time
+        # error on the unformatted parts.
+        names = ("quick_test_center.tbl", "quick_test_hs.blk")
+        compare_with_reference(binary_reader, reader_directory, names,
+                               tolerances={name: 1.0e-2 for name in names},
+                               smoke=arguments.smoke)
+        print("Unformatted hotfiles were merged through hcat.nml and read back.")
     except (FileNotFoundError, OSError, RuntimeError, ValueError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1

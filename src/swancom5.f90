@@ -797,7 +797,7 @@ SUBROUTINE SWPSEL(SWPDIR    ,WINDOW    ,CAX       , &
 !     *** directional space and frequency space            ***
 
    IF (WINDOW%IDDLOW.NE.9999) THEN
-      IF (WINDOW%IDDTOP.EQ.-9999) WRITE (PRTEST, "(' error SWPSEL min max dir ', 5I7)") WINDOW%IDDLOW, WINDOW%IDDTOP
+      IF (WINDOW%IDDTOP.EQ.-9999) WRITE (PRTEST, "(' error SWPSEL min & max dir ', 5I7)") WINDOW%IDDLOW, WINDOW%IDDTOP
       IDTOT = ( WINDOW%IDDTOP - WINDOW%IDDLOW ) + 1
       IF (ICUR .EQ. 1) THEN
          IF (IDTOT.LT.3) THEN
@@ -807,24 +807,24 @@ SUBROUTINE SWPSEL(SWPDIR    ,WINDOW    ,CAX       , &
          ENDIF
       ENDIF
    ELSE
-      IF (WINDOW%IDDTOP.NE.-9999) WRITE (PRTEST, "(' error SWPSEL min max dir ', 5I7)") WINDOW%IDDLOW, WINDOW%IDDTOP
+      IF (WINDOW%IDDTOP.NE.-9999) WRITE (PRTEST, "(' error SWPSEL min & max dir ', 5I7)") WINDOW%IDDLOW, WINDOW%IDDTOP
       IDTOT = 0
    ENDIF
 
    IF (ISSLOW.NE.9999) THEN
       IF (ITEST.GE.20) THEN
          IF (ISSLOW.NE.1 .OR. WINDOW%ISSTOP.EQ.-9999) &
-            WRITE (PRTEST, "(' error SWPSEL in:', 2I5,', min max freq ', 5I7)") ix1-1, iy1-1, ISSLOW, WINDOW%ISSTOP
+            WRITE (PRTEST, "(' error SWPSEL in:', 2I5,',  min & max freq ', 5I7)") ix1-1, iy1-1, ISSLOW, WINDOW%ISSTOP
       ENDIF
       ISSLOW = 1
 !       minimal value of ISSTOP is 4 (or MSC if MSC<4)                    40.13
       IF (ICUR.GT.0) WINDOW%ISSTOP = MAX(MIN(4,MSC),WINDOW%ISSTOP)
       ISTOT = ( WINDOW%ISSTOP - ISSLOW ) + 1
    ELSE
-      IF (WINDOW%ISSTOP.NE.-9999) WRITE (PRTEST, "(' error SWPSEL in:', 2I5,', min max freq ', 5I7)") ix1-1, &
+      IF (WINDOW%ISSTOP.NE.-9999) WRITE (PRTEST, "(' error SWPSEL in:', 2I5,',  min & max freq ', 5I7)") ix1-1, &
          iy1-1, ISSLOW, WINDOW%ISSTOP
       ISTOT = 0
-      IF (IDTOT.NE.0) WRITE (PRTEST, "(' error SWPSEL in:', 2I5,' min max freq dir ', 5I7)") ix1-1, &
+      IF (IDTOT.NE.0) WRITE (PRTEST, "(' error SWPSEL in:', 2I5,'  min&max freq&dir ', 5I7)") ix1-1, &
          iy1-1, ISSLOW, WINDOW%ISSTOP, WINDOW%IDDLOW, WINDOW%IDDTOP
    ENDIF
 

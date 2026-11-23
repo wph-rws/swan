@@ -201,9 +201,13 @@ subroutine SwanBpntlist
    k     = 1
    iface = 1
 
+   ! A face that cannot extend the list leaves the IF construct below, so that
+   ! the search moves on to the next face and the guard against an endless
+   ! loop counts it; upstream jumps to the label before iface = iface + 1.
+
    faceloop: do
 
-      if ( face(iface)%atti(FMARKER) == 1 ) then
+      boundary_face: if ( face(iface)%atti(FMARKER) == 1 ) then
 
          if ( firstvert ) then
 
@@ -229,22 +233,22 @@ subroutine SwanBpntlist
                endif
             enddo
 
-            if ( vn == 0 ) cycle faceloop
-            if ( vert(vn)%atti(VMARKER) /= 1 ) cycle faceloop
+            if ( vn == 0 ) exit boundary_face
+            if ( vert(vn)%atti(VMARKER) /= 1 ) exit boundary_face
 
             ! prevent algorithm from skipping sections of boundary by identifying where a bridge element is encountered  41.39
 
             if ( j == 1 .and. face(fc(1))%atti(FMARKER) /= 1 ) then
                if ( ITEST >= 30 .or. idebug == 1 ) write(PRTEST,*) 'bridge element encountered on face 1'
-               cycle faceloop
+               exit boundary_face
             endif
             if ( j == 2 .and. face(fc(2))%atti(FMARKER) /= 1 ) then
                if ( ITEST >= 30 .or. idebug == 1 ) write(PRTEST,*) 'bridge element encountered on face 2'
-               cycle faceloop
+               exit boundary_face
             endif
             if ( j == 3 .and. face(fc(3))%atti(FMARKER) /= 1 ) then
                if ( ITEST >= 30 .or. idebug == 1 ) write(PRTEST,*) 'bridge element encountered on face 3'
-               cycle faceloop
+               exit boundary_face
             endif
 
             if ( ITEST >= 30 .or. idebug == 1 ) write(PRTEST,*) 'next vertex found = ', vn
@@ -261,7 +265,7 @@ subroutine SwanBpntlist
          if ( v1 == vc ) then
 
             if ( v2 == vcf .and. vcf /= blistot(k-1) ) vc = vcf
-            if ( any( v2 == blistot ) ) cycle faceloop
+            if ( any( v2 == blistot ) ) exit boundary_face
 
             k = k + 1
             blistot(k)          = v2
@@ -273,7 +277,7 @@ subroutine SwanBpntlist
          elseif ( v2 == vc ) then
 
             if ( v1 == vcf .and. vcf /= blistot(k-1) ) vc = vcf
-            if ( any( v1 == blistot ) ) cycle faceloop
+            if ( any( v1 == blistot ) ) exit boundary_face
 
             k = k + 1
             blistot(k)          = v1
@@ -296,11 +300,11 @@ subroutine SwanBpntlist
 
                icntfc = 0 ! reset counting of number of faces
 
-               cycle faceloop
+               exit boundary_face
 
             endif
 
-            if ( any( v1 == blistot ) .and. any( v2 == blistot ) ) cycle faceloop
+            if ( any( v1 == blistot ) .and. any( v2 == blistot ) ) exit boundary_face
 
             ! store number of boundary vertices for present polygon
 
@@ -333,7 +337,7 @@ subroutine SwanBpntlist
 
          if ( k == nbptot ) exit faceloop
 
-      endif
+      endif boundary_face
 
       iface = iface + 1
       if ( iface > nfaces ) iface = 1

@@ -2268,12 +2268,16 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
 !               Wait until the upwind row is available.  A scalar atomic
 !               read/write pair publishes LLOCK without flushing the
 !               complete lock array; TASKYIELD lets another ready thread
-!               progress while this pipeline stage is blocked.
+!               progress while this pipeline stage is blocked.  The read
+!               acquires and the write below releases, so that the action
+!               density and the other data written for the upwind point
+!               before its flag was cleared are seen here; upstream got
+!               that from its full FLUSH on either side of the flag.
 !----------------------------------------------------------------------   40.22
                      !$ IF ( .NOT.ONED ) THEN
                         !$ LLOCKED = .TRUE.
                         !$ DO WHILE(LLOCKED)
-                           !$OMP ATOMIC READ
+                           !$OMP ATOMIC READ ACQUIRE
                            !$ LLOCKED = LLOCK(IX,IY+IYSTEP)
                            !$ IF (LLOCKED) THEN
                               !$OMP TASKYIELD
@@ -2301,7 +2305,7 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
 !               thread signals that the data is available by changing     40.22
 !               LLOCK(IX,IY).                                             40.22
 !----------------------------------------------------------------------   40.22
-                     !$OMP ATOMIC WRITE
+                     !$OMP ATOMIC WRITE RELEASE
                      !$ LLOCK(IX,IY) = .FALSE.
 
                   END DO
@@ -2647,6 +2651,12 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
 !
 !       --- a NaN water depth after the set-up: stop iterating (BF-61)
       IF (DEPTH_NAN) EXIT iteration_loop
+!
+!       --- a severe error during the previous iteration (STPNOW in an
+!           MPI run): stop iterating. Upstream returns from SWCOMP at
+!           once; inside the parallel region only the flag can be set,
+!           so the iteration that saw it is completed first
+      IF (SWCOMP_STOP_REQUESTED) EXIT iteration_loop
 !
 !       --- check if breaker index for BKD needs to be modified           41.96
       IF (MODGAM .AND. ACCUR.GE.PNUMS(PNUMS_BKDACC)) MODGAM = .FALSE.
@@ -4661,7 +4671,7 @@ SUBROUTINE SWPRSET (SPCSIG,SPCDIR,TCOLL)
    ENDIF
 
    IF (ISURF.EQ.1) THEN
-      WRITE(PRINTF,"(' Battjes Janssen (`78): ALPHA ',E12.4, ' GAMMA ',E12.4)") PSURF(1),PSURF(2)
+      WRITE(PRINTF,"(' Battjes&Janssen (`78): ALPHA  ',E12.4, ' GAMMA ',E12.4)") PSURF(1),PSURF(2)
    ELSEIF (ISURF.EQ.2) THEN
       WRITE(PRINTF,"(' Nelson (`94)         : ALPHA  ',E12.4, ' GAMmin',E12.4)") PSURF(1), PSURF(4)
       WRITE(PRINTF,"('                        GAMmax ',E12.4)") PSURF(5)
@@ -4669,7 +4679,7 @@ SUBROUTINE SWPRSET (SPCSIG,SPCDIR,TCOLL)
       WRITE(PRINTF,"(' Ruessink et al (2003): ALPHA  ',E12.4, ' A     ',E12.4)") PSURF(1), PSURF(4)
       WRITE(PRINTF,"('                        B      ',E12.4)") PSURF(5)
    ELSEIF (ISURF.EQ.4) THEN
-      WRITE(PRINTF,"(' Thornton Guza (`83) : ALPHA ',E12.4, ' GAMMA ',E12.4)") PSURF(1), PSURF(4)
+      WRITE(PRINTF,"(' Thornton&Guza (`83)  : ALPHA  ',E12.4, ' GAMMA ',E12.4)") PSURF(1), PSURF(4)
       WRITE(PRINTF,"('                        N      ',E12.4)") PSURF(5)
    ELSEIF (ISURF.EQ.6) THEN
       WRITE(PRINTF,"(' beta-kd (2013)       : ALPHA  ',E12.4, ' GAMMA0',E12.4)") PSURF(1), PSURF(4)
@@ -5175,7 +5185,7 @@ SUBROUTINE SACCUR (DEP2       ,KGRPNT     , &
 !
    !$OMP MASTER
    IF ( ITEST .GE. 30 ) THEN
-      WRITE(PRINTF,"(' SACCUR: PNUMS(PNUMS_DREL) DHABS DTABS :',3E12.4)") PNUMS(PNUMS_DREL), PNUMS(PNUMS_DABS), PNUMS(PNUMS_DTABS)
+      WRITE(PRINTF,"(' SACCUR: PNUMS(1) DHABS DTABS  :',3E12.4)") PNUMS(PNUMS_DREL), PNUMS(PNUMS_DABS), PNUMS(PNUMS_DTABS)
       WRITE(PRINTF,"(' SACCUR: WETGRD IACCUR ACCUR   :',2I8,E12.4)") NINDX,IACCUR,ACCUR
    END IF
    !$OMP END MASTER
@@ -6487,7 +6497,7 @@ SUBROUTINE SINTGRL(SPCDIR, KWAVE, AC2, DEP2, POINT_INTEGRALS, RDX, RDY, AC2TOT, 
 !     *** test output ***
 
       IF (TESTFL .AND. ITEST.GE.60) THEN
-         WRITE(PRTEST, "(' SINTGRL: ETOT HS Sigma K Aorb', 5(1X, E11.4))") POINT_INTEGRALS%etot, &
+         WRITE(PRTEST, "(' SINTGRL: ETOT Hs Sigma K Aorb', 5(1X, E11.4))") POINT_INTEGRALS%etot, &
                POINT_INTEGRALS%hs, SIGM_10, KM_WAM, POINT_INTEGRALS%abrbot
       END IF
 

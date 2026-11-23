@@ -11,6 +11,9 @@
 !     [-s]           stomp over existing basefile
 !     [help] [-help] display above information
 !
+!     Without arguments the program reads them from the namelist arg_nml in
+!     the file hcat.nml (basefile, free, halo, verbose, stomp), as upstream.
+!
 !     SWAN (Simulating WAves Nearshore); a third generation wave model
 !     Copyright (C) 1993-2024  Delft University of Technology
 !
@@ -43,6 +46,7 @@ program HotConcat
    real, allocatable :: x(:,:),y(:,:), ac2(:,:)
    integer, allocatable :: locations(:),index(:), source(:)
    integer, allocatable :: ownlocat(:)
+   namelist /arg_nml/ basefile,free,halo,verbose,stomp
 !.....Set command-line argument defaults
    basefile = 'NULL'
    free = .TRUE.
@@ -50,13 +54,24 @@ program HotConcat
    verbose = .FALSE.
    stomp = .FALSE.
 
-!.....Process command-line arguments
+!.....Without command-line arguments, read them from the namelist arg_nml in
+!     the file hcat.nml, as upstream does (misc/hcat.nml is an example); only
+!     there can free = .false. choose unformatted hotfiles
    haloflag = .false.
    arg_count = command_argument_count()
    if (arg_count < 1) then
-      print *, 'HotConcat [-v] [-s] [-h halosize] <basefile>'
-      stop 1
+      inquire (file='hcat.nml', exist=exists)
+      if (.not. exists) then
+         print *, 'HotConcat [-v] [-s] [-h halosize] <basefile>'
+         print *, 'or, without arguments, a namelist arg_nml in hcat.nml'
+         stop 1
+      end if
+      open (10, file='hcat.nml', status='OLD')
+      read (10, nml=arg_nml)
+      close (10)
    end if
+
+!.....Process command-line arguments
 
    do i = 1, arg_count
       call get_command_argument(number=i, value=arg_str)

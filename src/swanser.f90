@@ -3365,7 +3365,7 @@ SUBROUTINE SWTSTA (ITIMER)
 !
 !     ITIMER      number of timer to be used
 !
-   INTEGER :: ITIMER
+   INTEGER, INTENT(IN) :: ITIMER
 !
 !  6. Local variables
 !
@@ -3537,7 +3537,7 @@ SUBROUTINE SWTSTO (ITIMER)
 !
 !     ITIMER      number of timer to be used
 !
-   INTEGER :: ITIMER
+   INTEGER, INTENT(IN) :: ITIMER
 !
 !  6. Local variables
 !

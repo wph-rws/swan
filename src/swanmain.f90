@@ -7006,7 +7006,10 @@ SUBROUTINE RBFILE (SPCSIG, SPCDIR, BFILED, BSPLOC, &
 !         the nesting boundary files (for all the cases)
 !
 !
-!       BP_LOOP loop over the boundary nesting points
+!       BP_LOOP loop over the boundary nesting points; IERR may still hold
+!       the 9 of a file that ended earlier, so the end of this file is
+!       judged on this loop alone (upstream's GOTO 380)
+               IERR = 0
                BP_LOOP : DO  IBOUNC = 1, BFILED(8)
 
                   IBSPEC = BSPLOC(IBOUNC)

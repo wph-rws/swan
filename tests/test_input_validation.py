@@ -1475,6 +1475,32 @@ def test_broken_unstructured_grid_stops_cleanly(tmp_path, change, message):
     assert f"Terminating error: {message}" in report, report[-2000:]
 
 
+#  SwanBpntlist walks the boundary of an unstructured grid face by face,
+#  starting at the boundary vertex nearest to the origin. A face that cannot
+#  extend the list must be skipped. When the fork replaced upstream's
+#  `goto 10` by `cycle faceloop`, the skip also jumped over the step to the
+#  next face and over the guard against an endless loop, so the search
+#  stayed on that face for ever. The example grid did not show it, because
+#  its first boundary face touches vertex 1; the TU Delft test case f32harin
+#  does not, and hung. With the triangles in reverse order the first face
+#  lies in the far corner, as in f32harin.
+def test_unstructured_boundary_search_skips_faces_away_from_the_start(tmp_path):
+    lines = (UNSTRUCTURED / "nonstationary_unstructured.ele").read_text().splitlines()
+    rows = [row.split()[1:] for row in lines[1:] if row.strip()][::-1]
+    assert len(rows) == 16, "example grid has changed shape"
+    reversed_ele = lines[0] + "\n" + "".join(
+        f"{number} {' '.join(row)}\n" for number, row in enumerate(rows, start=1))
+    files = {"nonstationary_unstructured.node":
+             (UNSTRUCTURED / "nonstationary_unstructured.node").read_text(),
+             "nonstationary_unstructured.ele": reversed_ele,
+             "wind.wnd": (UNSTRUCTURED / "wind.wnd").read_text()}
+    deck = (UNSTRUCTURED / "nonstationary_unstructured.swn").read_text()
+    result, report = _run_deck(tmp_path, deck, files, timeout=60)
+    assert result.returncode == 0, (result.returncode, result.stderr[-2000:])
+    assert (tmp_path / "work" / "norm_end").is_file(), report[-2000:]
+    assert "Error" not in report, report[-2000:]
+
+
 #  BF-64 and BF-65: the exact quadruplet code (XNL, QUADRUPLET 51-53) reads an
 #  optional configuration file xnl4v5.cfg. Its check let through two options
 #  that the code does not have: COUPLING 3 (Gorman), for which the coupling
@@ -1516,3 +1542,26 @@ def test_short_frequency_grid_gives_a_warning(tmp_path, short_grid):
     assert result.returncode == 0, result.stderr[-2000:]
     warned = "frequency grid too short" in report
     assert warned == short_grid, report[-2000:]
+
+
+#  When the fork replaced the GOTOs of the command reader by structured code,
+#  two paths changed. After NAME= anything but a value of the right type is a
+#  read error in upstream (GOTO 50); the fork let an empty NAME= take the
+#  default without a message. And after a skipped data field upstream takes
+#  the next item as it is (GOTO 510 to 520): an end of record (`;`) ends the
+#  command. The fork read past it, so `OFF 7 ; QUAD` became OFF QUAD.
+@pytest.mark.parametrize("command, name", [
+    ("BREAKING CONSTANT ALPHA=", "ALPHA"),   # INDBLE, through INREAL
+    ("QUADRUPL IQUAD=", "IQUAD"),            # ININTG
+    ("PROJECT NAME=", "NAME"),               # INCSTR
+], ids=["real", "integer", "string"])
+def test_name_without_value_is_a_read_error(tmp_path, command, name):
+    _, report = _run(tmp_path, command)
+    assert f"Read error with variable {name}" in report, report[-2000:]
+
+
+def test_end_of_record_after_a_skipped_field_ends_the_command(tmp_path):
+    _, report = _run(tmp_path, "OFF 7 ; QUAD")
+    assert "Data field skipped:7" in report, report[-2000:]
+    assert "Illegal keyword:" in report, report[-2000:]
+    assert "Quadruplets should be activated" not in report, report[-2000:]

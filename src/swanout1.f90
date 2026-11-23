@@ -5238,7 +5238,7 @@ SUBROUTINE SWOEXF (MIP      ,XC       ,YC       ,VOQR     , &
          DEPLOC = VOQ(IP,VOQR(4))
          CALL KSCIP1 (MSC, SPCSIG, DEPLOC, WK, CG, NE, NED)
          IF (ITEST.GE.100 .OR. IOUTES .GE. 20) THEN
-            WRITE (PRTEST, "(' depth gradient ', 4(1X,F9.4))")  DEPLOC, DDX, DDY
+            WRITE (PRTEST, "(' depth & gradient ', 4(1X,F9.4))")  DEPLOC, DDX, DDY
             do IS = 1, MIN(MSC,20)
                WRITE (PRTEST, "(' i, SPCSIG, N, Nd ', I2, 3(1X, E12.4))") IS, SPCSIG(IS), NE(IS), &
                   NED(IS)

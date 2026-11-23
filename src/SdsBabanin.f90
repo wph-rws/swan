@@ -2549,7 +2549,9 @@ SUBROUTINE SURF_ROUGH_ECMWF(U, UST, S_IN, SPCSIG, KWAVE, CD, icmax, RDFSIN)
       ZE = Z0/SQRT(1-TAU_wav/TAU_total)
       X = SQRT(G*Z0/AFA)*LOG((10.0+ZE-Z0)/Z0)/CAPA - U
 
-      IF (ABS(X) .GE. 1E-6) THEN
+!     written as upstream's test, so that a NaN (TAU_wav > TAU_total) also
+!     goes through the bisection, as with upstream's GO TO 100
+      IF (.NOT.(ABS(X) .LT. 1E-6)) THEN
          IF (X.GT.0.0) THEN
             A = 0
             B = Z0
