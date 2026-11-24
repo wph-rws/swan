@@ -698,6 +698,10 @@ subroutine SWFBXY ( dep2, mudl2, spcsig, spcdir )
    kyo = -0.5 * mkby * dkby
    if ( mod(mkby,2)/=0 ) kyo = kyo + 0.5 * dkby
 
+   !$OMP PARALLEL DO DEFAULT(SHARED) &
+      !$OMP PRIVATE(ic, fmax, d, dm, kwave, is, k, kd, kcoff2, id, ida, &
+      !$OMP lx, ly, ikb, jkb, ik, jk, sxk1, sxk2, syk1, syk2) &
+      !$OMP SCHEDULE(DYNAMIC, 64) IF(MCGRD.GE.64 .AND. .NOT.ltrace)
    do ic = 1, MCGRD
 
       fmax = maxval(abs(fb(:,:,ic)))
@@ -779,6 +783,7 @@ subroutine SWFBXY ( dep2, mudl2, spcsig, spcdir )
       enddo
 
    enddo
+   !$OMP END PARALLEL DO
 
 end subroutine SWFBXY
 

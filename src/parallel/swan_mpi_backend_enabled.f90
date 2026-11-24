@@ -4,6 +4,7 @@ module swan_mpi_backend
    private
 
    logical, parameter, public :: mpi_backend_enabled = .true.
+   logical, protected, public :: mpi_backend_thread_multiple = .false.
    integer, parameter, public :: swan_mpi_error_count = MPI_ERR_COUNT
    integer, parameter, public :: swan_mpi_success = MPI_SUCCESS
    public :: mpi_backend_broadcast_character
@@ -40,8 +41,16 @@ contains
 
 subroutine mpi_backend_initialize(ierr)
    integer, intent(out) :: ierr
+   logical :: initialized_with_threads
+   !$ integer :: provided
 
-   call MPI_INIT(ierr)
+   initialized_with_threads = .false.
+   mpi_backend_thread_multiple = .false.
+   !$ call MPI_INIT_THREAD(MPI_THREAD_MULTIPLE, provided, ierr)
+   !$ mpi_backend_thread_multiple = &
+      !$ (ierr == MPI_SUCCESS .and. provided >= MPI_THREAD_MULTIPLE)
+   !$ initialized_with_threads = .true.
+   if (.not.initialized_with_threads) call MPI_INIT(ierr)
 end subroutine mpi_backend_initialize
 
 subroutine mpi_backend_rank(rank, ierr)

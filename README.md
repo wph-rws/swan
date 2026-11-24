@@ -457,6 +457,24 @@ without it, while that run itself lies 31 mm rms from a run of 80
 iterations; with the same 38 iterations. `NUMERIC ... FREEZE 0` switches it
 off.
 
+In a nonstationary computation the same option leaves out the grid points
+without waves. A point is left out of a sweep when it has no wind and its
+spectrum, and every spectrum its update reads (the new action density of
+the point and of its upwind points, the old one of the point and its
+neighbours), has no bin above the level at which a spectrum with all its
+bins at that level would have a significant wave height of [tol] metres
+(with the defaults 0.1 mm). The decision is made when the sweep reaches the
+point, so waves that come in from upwind in the same time step, also after
+a jump of the boundary, wake the point up at once. A point that is left out
+keeps bins below that level where its update would also have given bins
+below it, so Hs changes by no more than about [tol]. On Voordelta run
+nonstationary from rest without wind (20 steps of 2 minutes, four threads)
+a third of the point updates were left out, Hs moved by at most 0.002 mm,
+and the run used a sixth less processor time (24 November 2026, under
+Linux on a machine that was busy with other work, so without a wall-clock
+time; doc/speed-opportunities.md names the commit). `FREEZE 0` switches
+this off as well.
+
 A third fork option gives the iteration a better start. With
 `COARSE [factor]` a stationary computation on a regular or curvilinear grid
 first solves the same problem on every [factor]-th grid line. That solution,

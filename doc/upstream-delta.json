@@ -557,8 +557,8 @@
       "status": "differs",
       "measured": "differs in: spherical.blk, spherical_mid.sp2",
       "fork_output": {
-        "spherical.blk": "a20aee093e82e58ef3149a2c3cc21ac5f228be5cc1b88f98ed6db3fa23dce450",
-        "spherical_mid.sp2": "c8090593ba736854556df79d612f2191991b5e3975220e38242d9ed904a34318"
+        "spherical.blk": "56b516e9d2ed322214ce915c7ae3dc5c4f72ab8a86e02a853e125906ea3dc718",
+        "spherical_mid.sp2": "487b871b8fe13ba65ccf6106f49e7601b81e125c8ca0f98e10bff1a0b443bc10"
       },
       "deliberate": "fused advection, dispersion cache and DIA factors",
       "note": "Differs from upstream only in last-digit rounding from the fused advection, cached hyperbolic sine, and DIA factor hoisting (see deliberate_differences). The settled points left out by NUMERIC FREEZE change the last digits as well."

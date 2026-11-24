@@ -99,25 +99,18 @@ set_property( DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
   "${SRC}/swan_build_config.f90.in"
 )
 
-# choose parallelisation paradigm: OpenMP or MPI
-if( OPENMP AND MPI )
-  message( FATAL_ERROR "-- Cannot use both OpenMP and MPI" )
-elseif( OPENMP )
+# choose parallelisation paradigm: OpenMP, MPI, or hybrid MPI+OpenMP
+if( OPENMP )
   find_package( OpenMP REQUIRED COMPONENTS Fortran )
   if( NOT OpenMP_Fortran_FOUND )
     message( FATAL_ERROR "-- Fortran compiler does not support OpenMP" )
   endif()
-  # turn off MPI
-  unset( MPI_Fortran_FOUND CACHE )
-  unset( MPI_Fortran_COMPILER CACHE )
-  unset( MPI_Fortran_LIBRARIES CACHE )
-elseif( MPI )
-  find_package( MPI REQUIRED COMPONENTS Fortran )
-  # turn off OpenMP
-  unset( OpenMP_Fortran_FLAGS CACHE )
 else()
-  # turn off both OpenMP and MPI
   unset( OpenMP_Fortran_FLAGS CACHE )
+endif()
+if( MPI )
+  find_package( MPI REQUIRED COMPONENTS Fortran )
+else()
   unset( MPI_Fortran_FOUND CACHE )
   unset( MPI_Fortran_COMPILER CACHE )
   unset( MPI_Fortran_LIBRARIES CACHE )

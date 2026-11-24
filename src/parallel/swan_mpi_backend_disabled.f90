@@ -3,6 +3,7 @@ module swan_mpi_backend
    private
 
    logical, parameter, public :: mpi_backend_enabled = .false.
+   logical, parameter, public :: mpi_backend_thread_multiple = .true.
    integer, parameter, public :: swan_mpi_error_count = 1
    integer, parameter, public :: swan_mpi_success = 0
    public :: mpi_backend_broadcast_character

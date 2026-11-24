@@ -50,7 +50,7 @@ subroutine RESET_PROPAGATION_STATE()
    NOWARN = .false.
 end subroutine RESET_PROPAGATION_STATE
 
-SUBROUTINE SWGEOM ( RDX, RDY, XCGRID, YCGRID, SWPDIR, st_ix, st_iy, st_kc, st_n, st_cos, TESTFL )
+SUBROUTINE SWGEOM ( RDX, RDY, XCGRID, YCGRID, SWPDIR, st_ix, st_iy, st_kc, st_n, st_cos, TESTFL, COS_LAT )
 
 !****************************************************************
 
@@ -140,6 +140,7 @@ SUBROUTINE SWGEOM ( RDX, RDY, XCGRID, YCGRID, SWPDIR, st_ix, st_iy, st_kc, st_n,
    INTEGER SWPDIR
    REAL    XCGRID(MXC,MYC), YCGRID(MXC,MYC), &
       RDX(MICMAX)    , RDY(MICMAX)
+   REAL, INTENT(IN), OPTIONAL :: COS_LAT(MXC,MYC)
 
 !  6. Local variables
 !
@@ -231,11 +232,18 @@ SUBROUTINE SWGEOM ( RDX, RDY, XCGRID, YCGRID, SWPDIR, st_ix, st_iy, st_kc, st_n,
 !     note: latitude is in degrees
 
    IF (KSPHER.GT.0) THEN
-      DO IC = 1, st_n
-         IF ( st_kc(IC).EQ.1 ) CYCLE ! if point is not valid, then cy
-         st_cos(IC) = &
-            COS(DEGRAD*(YCGRID(st_ix(IC),st_iy(IC))+YOFFS))
-      ENDDO
+      IF (PRESENT(COS_LAT)) THEN
+         DO IC = 1, st_n
+            IF ( st_kc(IC).EQ.1 ) CYCLE
+            st_cos(IC) = COS_LAT(st_ix(IC), st_iy(IC))
+         ENDDO
+      ELSE
+         DO IC = 1, st_n
+            IF ( st_kc(IC).EQ.1 ) CYCLE ! if point is not valid, then cy
+            st_cos(IC) = &
+               COS(DEGRAD*(YCGRID(st_ix(IC),st_iy(IC))+YOFFS))
+         ENDDO
+      END IF
       DO IXY = 1, 2
          RDY(IXY) = RDY(IXY) / LENDEG
          RDX(IXY) = RDX(IXY) / (st_cos(1) * LENDEG)
@@ -2061,7 +2069,8 @@ SUBROUTINE SPROSD (SPCSIG     ,KWAVE      ,CAS        , &
 end subroutine SPROSD
 !****************************************************************
 
-SUBROUTINE DSPHER (CAD, CAX, CAY, ANYBIN, YCGRID, ECOS, ESIN, st_ix1, st_iy1)
+SUBROUTINE DSPHER (CAD, CAX, CAY, ANYBIN, YCGRID, ECOS, ESIN, st_ix1, st_iy1, &
+   WINDOW, CGO, UX2, UY2, st_kc1, TAN_LAT_R)
 
 !****************************************************************
 
@@ -2073,6 +2082,7 @@ SUBROUTINE DSPHER (CAD, CAX, CAY, ANYBIN, YCGRID, ECOS, ESIN, st_ix1, st_iy1)
    USE swan_math_constants
    USE swan_spherical_geometry
    USE swan_diagnostics_level
+   USE swan_physics_selection, ONLY: ICUR, IDIFFR
 
    IMPLICIT NONE(TYPE, EXTERNAL)
 
@@ -2175,6 +2185,10 @@ SUBROUTINE DSPHER (CAD, CAX, CAY, ANYBIN, YCGRID, ECOS, ESIN, st_ix1, st_iy1)
    REAL  :: YCGRID(MXC,MYC)
    REAL  :: ECOS(MDC)
    REAL  :: ESIN(MDC)
+   TYPE(spectral_window_t), INTENT(IN), OPTIONAL :: WINDOW
+   REAL, INTENT(IN), OPTIONAL :: CGO(MSC,MICMAX), UX2(MCGRD), UY2(MCGRD)
+   REAL, INTENT(IN), OPTIONAL :: TAN_LAT_R(MXC,MYC)
+   INTEGER, INTENT(IN), OPTIONAL :: st_kc1
 
 !  4. Local variables
 !
@@ -2182,11 +2196,12 @@ SUBROUTINE DSPHER (CAD, CAX, CAY, ANYBIN, YCGRID, ECOS, ESIN, st_ix1, st_iy1)
 !        ID, IS       spectral indices
 
    INTEGER :: IS    ,ID     ,IX    ,IY
+   INTEGER :: NSEG  ,ISEG   ,SEG_LO(2), SEG_HI(2)
 
 !        TANLAT       tan of latitude
 !        CTTMP        temp. value used to compute contribution to Ctheta
 
-   REAL     TANLAT, CTTMP
+   REAL     TANLAT, CTTMP, TANR, CG1, UX1, UY1
 
 !     5. SUBROUTINES CALLING
 !
@@ -2223,11 +2238,55 @@ SUBROUTINE DSPHER (CAD, CAX, CAY, ANYBIN, YCGRID, ECOS, ESIN, st_ix1, st_iy1)
 
    IX     = st_ix1
    IY     = st_iy1
-   TANLAT = TAN(DEGRAD*(YCGRID(IX,IY)+YOFFS))
+   IF (PRESENT(TAN_LAT_R)) THEN
+      TANR = TAN_LAT_R(IX,IY)
+   ELSE
+      TANLAT = TAN(DEGRAD*(YCGRID(IX,IY)+YOFFS))
+      TANR   = TANLAT / REARTH
+   END IF
 
-   DO ID = 1, MDC
-      CTTMP = ECOS(ID) * TANLAT / REARTH
-      DO IS = 1, MSC
+   IF (PRESENT(WINDOW) .AND. PRESENT(CGO) .AND. IDIFFR.EQ.0 .AND. &
+      (ICUR.EQ.0 .OR. (PRESENT(UX2) .AND. PRESENT(UY2) .AND. PRESENT(st_kc1)))) THEN
+      IF (WINDOW%ISSTOP.LE.0) RETURN
+      IF (WINDOW%IDDTOP - WINDOW%IDDLOW + 3 .GE. MDC) THEN
+         NSEG = 1
+         SEG_LO(1) = 1
+         SEG_HI(1) = MDC
+      ELSE
+         CALL direction_segments(WINDOW%IDDLOW - 1, WINDOW%IDDTOP + 1, NSEG, SEG_LO, SEG_HI)
+      END IF
+      IF (ICUR.EQ.0) THEN
+         DO IS = 1, WINDOW%ISSTOP
+            CG1 = CGO(IS,1)
+            DO ISEG = 1, NSEG
+               !$OMP SIMD PRIVATE(CTTMP)
+               DO ID = SEG_LO(ISEG), SEG_HI(ISEG)
+                  CTTMP = ECOS(ID) * TANR
+                  CAD(ID,IS,1) = CAD(ID,IS,1) - CG1 * CTTMP
+               END DO
+            END DO
+         END DO
+      ELSE
+         UX1 = UX2(st_kc1)
+         UY1 = UY2(st_kc1)
+         DO IS = 1, WINDOW%ISSTOP
+            CG1 = CGO(IS,1)
+            DO ISEG = 1, NSEG
+               !$OMP SIMD
+               DO ID = SEG_LO(ISEG), SEG_HI(ISEG)
+                  CAD(ID,IS,1) = CAD(ID,IS,1) - &
+                     (CG1 + UX1*ECOS(ID) + UY1*ESIN(ID)) * (ECOS(ID) * TANR)
+               END DO
+            END DO
+         END DO
+      END IF
+      RETURN
+   END IF
+
+   DO IS = 1, MSC
+      !$OMP SIMD PRIVATE(CTTMP)
+      DO ID = 1, MDC
+         CTTMP = ECOS(ID) * TANR
          CAD(ID,IS,1) = CAD(ID,IS,1) - &
             (CAX(ID,IS,1)*ECOS(ID) + CAY(ID,IS,1)*ESIN(ID)) * CTTMP
       ENDDO
@@ -2431,12 +2490,12 @@ SUBROUTINE STRSXY (         WINDOW  ,CAX     , &
    KEEP_TRAN = .TRUE.
    IF (PRESENT(STORE_TRAN)) KEEP_TRAN = STORE_TRAN
 
-   IF (KSPHER.EQ.0 .AND. NUMOBS.EQ.0 .AND. IDIFFR.EQ.0 .AND. MDC.LE.256 .AND. &
+   IF (NUMOBS.EQ.0 .AND. IDIFFR.EQ.0 .AND. MDC.LE.256 .AND. &
       .NOT.(TESTFL .AND. ITEST.GE.100) .AND. &
       PRESENT(CGO) .AND. PRESENT(ECOS) .AND. PRESENT(ESIN)) THEN
       IF (ICUR.EQ.0 .OR. (PRESENT(UX2) .AND. PRESENT(UY2))) THEN
          BLOCK
-            REAL :: R1, R2, Y1, Y2, R12, Y12
+            REAL :: R1, R2, Y1, Y2, Y1_2, Y2_3, R12, Y12, INV_C1
             REAL :: C1, C2, C3, U12_1, U1_2, U2_3
             INTEGER :: IND1, NSEG, ISEG, SEG_LO(2), SEG_HI(2)
             IND1 = st_kc(1)
@@ -2448,6 +2507,14 @@ SUBROUTINE STRSXY (         WINDOW  ,CAX     , &
             Y2 = RDY(2)
             R12 = R1 + R2
             Y12 = Y1 + Y2
+            IF (KSPHER.GT.0) THEN
+               INV_C1 = 1. / st_cos(1)
+               Y1_2 = Y1 * MERGE(1., st_cos(2)*INV_C1, IND2.LE.1)
+               Y2_3 = Y2 * MERGE(1., st_cos(3)*INV_C1, IND3.LE.1)
+            ELSE
+               Y1_2 = Y1
+               Y2_3 = Y2
+            END IF
             CALL direction_segments(WINDOW%IDDLOW, WINDOW%IDDTOP, NSEG, SEG_LO, SEG_HI)
             IF (ICUR.EQ.0) THEN
                IF (NSTATC.EQ.1 .AND. .NOT.KEEP_TRAN) THEN
@@ -2462,8 +2529,8 @@ SUBROUTINE STRSXY (         WINDOW  ,CAX     , &
                               FXY1 = R12 * (C1*ECOS(ID)) + Y12 * (C1*ESIN(ID))
                               FXY2 = R1 * (C2*ECOS(ID)) * AC2(ID,IS,IND2) + &
                                  R2 * (C3*ECOS(ID)) * AC2(ID,IS,IND3) + &
-                                 Y1 * (C2*ESIN(ID)) * AC2(ID,IS,IND2) + &
-                                 Y2 * (C3*ESIN(ID)) * AC2(ID,IS,IND3)
+                                 Y1_2 * (C2*ESIN(ID)) * AC2(ID,IS,IND2) + &
+                                 Y2_3 * (C3*ESIN(ID)) * AC2(ID,IS,IND3)
                               IMATRA(ID,IS) = REAL(DBLE(IMATRA(ID,IS) + FXY2) + DBLE(AC2(ID,IS,IND1))*RDTIM)
                               IMATDA(ID,IS) = REAL(DBLE(IMATDA(ID,IS) + FXY1) + RDTIM)
                            END DO
@@ -2480,8 +2547,8 @@ SUBROUTINE STRSXY (         WINDOW  ,CAX     , &
                               FXY1 = R12 * (C1*ECOS(ID)) + Y12 * (C1*ESIN(ID))
                               FXY2 = R1 * (C2*ECOS(ID)) * AC2(ID,IS,IND2) + &
                                  R2 * (C3*ECOS(ID)) * AC2(ID,IS,IND3) + &
-                                 Y1 * (C2*ESIN(ID)) * AC2(ID,IS,IND2) + &
-                                 Y2 * (C3*ESIN(ID)) * AC2(ID,IS,IND3)
+                                 Y1_2 * (C2*ESIN(ID)) * AC2(ID,IS,IND2) + &
+                                 Y2_3 * (C3*ESIN(ID)) * AC2(ID,IS,IND3)
                               IMATRA(ID,IS) = REAL(DBLE(IMATRA(ID,IS) + FXY2) + DBLE(AC1(ID,IS,IND1))*RDTIM)
                               IMATDA(ID,IS) = REAL(DBLE(IMATDA(ID,IS) + FXY1) + RDTIM)
                            END DO
@@ -2500,8 +2567,8 @@ SUBROUTINE STRSXY (         WINDOW  ,CAX     , &
                            FXY1 = R12 * (C1*ECOS(ID)) + Y12 * (C1*ESIN(ID))
                            FXY2 = R1 * (C2*ECOS(ID)) * AC2(ID,IS,IND2) + &
                               R2 * (C3*ECOS(ID)) * AC2(ID,IS,IND3) + &
-                              Y1 * (C2*ESIN(ID)) * AC2(ID,IS,IND2) + &
-                              Y2 * (C3*ESIN(ID)) * AC2(ID,IS,IND3)
+                              Y1_2 * (C2*ESIN(ID)) * AC2(ID,IS,IND2) + &
+                              Y2_3 * (C3*ESIN(ID)) * AC2(ID,IS,IND3)
                            IMATRA(ID,IS) = IMATRA(ID,IS) + FXY2
                            IMATDA(ID,IS) = IMATDA(ID,IS) + FXY1
                         END DO
@@ -2528,8 +2595,8 @@ SUBROUTINE STRSXY (         WINDOW  ,CAX     , &
                                  Y12 * (C1*ESIN(ID) + MERGE(0., UY2(IND1), IND1.LE.1))
                               FXY2 = R1 * (C2*ECOS(ID) + U1_2) * AC2(ID,IS,IND2) + &
                                  R2 * (C3*ECOS(ID) + U2_3) * AC2(ID,IS,IND3) + &
-                                 Y1 * (C2*ESIN(ID) + MERGE(0., UY2(IND2), IND2.LE.1)) * AC2(ID,IS,IND2) + &
-                                 Y2 * (C3*ESIN(ID) + MERGE(0., UY2(IND3), IND3.LE.1)) * AC2(ID,IS,IND3)
+                                 Y1_2 * (C2*ESIN(ID) + MERGE(0., UY2(IND2), IND2.LE.1)) * AC2(ID,IS,IND2) + &
+                                 Y2_3 * (C3*ESIN(ID) + MERGE(0., UY2(IND3), IND3.LE.1)) * AC2(ID,IS,IND3)
                               IMATRA(ID,IS) = REAL(DBLE(IMATRA(ID,IS) + FXY2) + DBLE(AC2(ID,IS,IND1))*RDTIM)
                               IMATDA(ID,IS) = REAL(DBLE(IMATDA(ID,IS) + FXY1) + RDTIM)
                            END DO
@@ -2542,8 +2609,8 @@ SUBROUTINE STRSXY (         WINDOW  ,CAX     , &
                                  Y12 * (C1*ESIN(ID) + MERGE(0., UY2(IND1), IND1.LE.1))
                               FXY2 = R1 * (C2*ECOS(ID) + U1_2) * AC2(ID,IS,IND2) + &
                                  R2 * (C3*ECOS(ID) + U2_3) * AC2(ID,IS,IND3) + &
-                                 Y1 * (C2*ESIN(ID) + MERGE(0., UY2(IND2), IND2.LE.1)) * AC2(ID,IS,IND2) + &
-                                 Y2 * (C3*ESIN(ID) + MERGE(0., UY2(IND3), IND3.LE.1)) * AC2(ID,IS,IND3)
+                                 Y1_2 * (C2*ESIN(ID) + MERGE(0., UY2(IND2), IND2.LE.1)) * AC2(ID,IS,IND2) + &
+                                 Y2_3 * (C3*ESIN(ID) + MERGE(0., UY2(IND3), IND3.LE.1)) * AC2(ID,IS,IND3)
                               IMATRA(ID,IS) = REAL(DBLE(IMATRA(ID,IS) + FXY2) + DBLE(AC1(ID,IS,IND1))*RDTIM)
                               IMATDA(ID,IS) = REAL(DBLE(IMATDA(ID,IS) + FXY1) + RDTIM)
                            END DO
@@ -2565,8 +2632,8 @@ SUBROUTINE STRSXY (         WINDOW  ,CAX     , &
                               Y12 * (C1*ESIN(ID) + MERGE(0., UY2(IND1), IND1.LE.1))
                            FXY2 = R1 * (C2*ECOS(ID) + U1_2) * AC2(ID,IS,IND2) + &
                               R2 * (C3*ECOS(ID) + U2_3) * AC2(ID,IS,IND3) + &
-                              Y1 * (C2*ESIN(ID) + MERGE(0., UY2(IND2), IND2.LE.1)) * AC2(ID,IS,IND2) + &
-                              Y2 * (C3*ESIN(ID) + MERGE(0., UY2(IND3), IND3.LE.1)) * AC2(ID,IS,IND3)
+                              Y1_2 * (C2*ESIN(ID) + MERGE(0., UY2(IND2), IND2.LE.1)) * AC2(ID,IS,IND2) + &
+                              Y2_3 * (C3*ESIN(ID) + MERGE(0., UY2(IND3), IND3.LE.1)) * AC2(ID,IS,IND3)
                            IMATRA(ID,IS) = IMATRA(ID,IS) + FXY2
                            IMATDA(ID,IS) = IMATDA(ID,IS) + FXY1
                         END DO
@@ -2991,6 +3058,69 @@ SUBROUTINE SORDUP (         WINDOW  ,CAX     , &
          END IF
          CALL ADD_CARTESIAN(FIRST, WINDOW%IDCMAX(IS))
       END DO
+      RETURN
+   ELSE IF (KSPHER.GT.0 .AND. .NOT.(TESTFL .AND. ITEST.GE.100) .AND. &
+      ICUR.EQ.0 .AND. IDIFFR.EQ.0 .AND. MDC.LE.256 .AND. &
+      PRESENT(CGO) .AND. PRESENT(ECOS) .AND. PRESENT(ESIN)) THEN
+      BLOCK
+         REAL :: E12(256), E2(256), E6(256), E3(256), E7(256)
+         REAL :: C1, C2, C3, C6, C7, INV_C1, Y1_2, Y1_6, Y2_3, Y2_7
+         INTEGER :: NSEG, ISEG, SEG_LO(2), SEG_HI(2)
+         INV_C1 = 1. / st_cos(1)
+         Y1_2 = RDY(1) * MERGE(1., st_cos(2)*INV_C1, IND2.LE.1)
+         Y1_6 = RDY(1) * MERGE(1., st_cos(6)*INV_C1, IND6.LE.1)
+         Y2_3 = RDY(2) * MERGE(1., st_cos(3)*INV_C1, IND3.LE.1)
+         Y2_7 = RDY(2) * MERGE(1., st_cos(7)*INV_C1, IND7.LE.1)
+         CALL direction_segments(WINDOW%IDDLOW, WINDOW%IDDTOP, NSEG, SEG_LO, SEG_HI)
+         DO ISEG = 1, NSEG
+            DO ID = SEG_LO(ISEG), SEG_HI(ISEG)
+               E12(ID) = 1.5 * ((RDX(1) + RDX(2))*ECOS(ID) + (RDY(1) + RDY(2))*ESIN(ID))
+               E2(ID)  = RDX(1)*ECOS(ID) + Y1_2*ESIN(ID)
+               E6(ID)  = RDX(1)*ECOS(ID) + Y1_6*ESIN(ID)
+               E3(ID)  = RDX(2)*ECOS(ID) + Y2_3*ESIN(ID)
+               E7(ID)  = RDX(2)*ECOS(ID) + Y2_7*ESIN(ID)
+            END DO
+         END DO
+         IF (KEEP_TRAN) THEN
+            DO IS = 1, WINDOW%ISSTOP
+               C1 = CGO(IS,1)
+               C2 = 2.0 * CGO(IS,2)
+               C3 = 2.0 * CGO(IS,3)
+               C6 = 0.5 * CGO(IS,6)
+               C7 = 0.5 * CGO(IS,7)
+               DO ISEG = 1, NSEG
+                  !$OMP SIMD PRIVATE(FXY1, FXY2)
+                  DO ID = SEG_LO(ISEG), SEG_HI(ISEG)
+                     FXY1 = C1 * E12(ID)
+                     FXY2 = AC2(ID,IS,IND2)*C2*E2(ID) - AC2(ID,IS,IND6)*C6*E6(ID) + &
+                        AC2(ID,IS,IND3)*C3*E3(ID) - AC2(ID,IS,IND7)*C7*E7(ID)
+                     IMATRA(ID,IS)  = IMATRA(ID,IS)  + FXY2
+                     IMATDA(ID,IS)  = IMATDA(ID,IS)  + FXY1
+                     TRAC0(ID,IS,1) = TRAC0(ID,IS,1) - FXY2
+                     TRAC1(ID,IS,1) = TRAC1(ID,IS,1) + FXY1
+                  END DO
+               END DO
+            END DO
+         ELSE
+            DO IS = 1, WINDOW%ISSTOP
+               C1 = CGO(IS,1)
+               C2 = 2.0 * CGO(IS,2)
+               C3 = 2.0 * CGO(IS,3)
+               C6 = 0.5 * CGO(IS,6)
+               C7 = 0.5 * CGO(IS,7)
+               DO ISEG = 1, NSEG
+                  !$OMP SIMD PRIVATE(FXY1, FXY2)
+                  DO ID = SEG_LO(ISEG), SEG_HI(ISEG)
+                     FXY1 = C1 * E12(ID)
+                     FXY2 = AC2(ID,IS,IND2)*C2*E2(ID) - AC2(ID,IS,IND6)*C6*E6(ID) + &
+                        AC2(ID,IS,IND3)*C3*E3(ID) - AC2(ID,IS,IND7)*C7*E7(ID)
+                     IMATRA(ID,IS) = IMATRA(ID,IS) + FXY2
+                     IMATDA(ID,IS) = IMATDA(ID,IS) + FXY1
+                  END DO
+               END DO
+            END DO
+         END IF
+      END BLOCK
       RETURN
    END IF
 
@@ -3563,7 +3693,7 @@ SUBROUTINE SANDL ( WINDOW  ,CGO     ,CAX     , &
       END IF
    END IF
 
-   IF (KSPHER.EQ.0 .AND. IDIFFR.EQ.0 .AND. MDC.LE.256 .AND. &
+   IF (IDIFFR.EQ.0 .AND. MDC.LE.256 .AND. &
       .NOT.(TESTFL .AND. ITEST.GE.100) .AND. .NOT.KEEP_TRAN .AND. &
       PRESENT(CGO1) .AND. (ICUR.EQ.0 .OR. (PRESENT(UX1) .AND. PRESENT(UY1) .AND. &
       PRESENT(UX2) .AND. PRESENT(UY2)))) THEN
@@ -3571,6 +3701,8 @@ SUBROUTINE SANDL ( WINDOW  ,CGO     ,CAX     , &
          REAL :: R1, R2, Y1, Y2, R12, Y12, R1_125, Y1_125, R2_125, Y2_125
          REAL :: R1_05, Y1_05, R2_05, Y2_05, R1_08, Y1_08, R2_08, Y2_08
          REAL :: R1_25, Y1_25, R2_25, Y2_25
+         REAL :: Y1_125_2, Y2_125_3, Y1_05_6, Y2_05_7, Y1_08_8, Y2_08_9
+         REAL :: Y1_25_2, Y1_25_5, Y2_25_3, Y2_25_4, INV_C1
          REAL :: C1, C2, C3, C6, C7, C8, C9, O2, O3, O4, O5
          REAL :: UX_1, UY_1, UX_2, UY_2, UX_3, UY_3, UX_6, UY_6, UX_7, UY_7, UX_8, UY_8, UX_9, UY_9
          REAL :: VX_2, VY_2, VX_3, VY_3, VX_4, VY_4, VX_5, VY_5
@@ -3600,6 +3732,30 @@ SUBROUTINE SANDL ( WINDOW  ,CGO     ,CAX     , &
          Y1_25  = 0.25 * Y1
          R2_25  = 0.25 * R2
          Y2_25  = 0.25 * Y2
+         IF (KSPHER.GT.0) THEN
+            INV_C1   = 1. / st_cos(1)
+            Y1_125_2 = Y1_125 * MERGE(1., st_cos(2)*INV_C1, IND2.LE.1)
+            Y2_125_3 = Y2_125 * MERGE(1., st_cos(3)*INV_C1, IND3.LE.1)
+            Y1_05_6  = Y1_05  * MERGE(1., st_cos(6)*INV_C1, IND6.LE.1)
+            Y2_05_7  = Y2_05  * MERGE(1., st_cos(7)*INV_C1, IND7.LE.1)
+            Y1_08_8  = Y1_08  * MERGE(1., st_cos(8)*INV_C1, IND8.LE.1)
+            Y2_08_9  = Y2_08  * MERGE(1., st_cos(9)*INV_C1, IND9.LE.1)
+            Y1_25_2  = Y1_25  * MERGE(1., st_cos(2)*INV_C1, IND2.LE.1)
+            Y1_25_5  = Y1_25  * MERGE(1., st_cos(5)*INV_C1, IND5.LE.1)
+            Y2_25_3  = Y2_25  * MERGE(1., st_cos(3)*INV_C1, IND3.LE.1)
+            Y2_25_4  = Y2_25  * MERGE(1., st_cos(4)*INV_C1, IND4.LE.1)
+         ELSE
+            Y1_125_2 = Y1_125
+            Y2_125_3 = Y2_125
+            Y1_05_6  = Y1_05
+            Y2_05_7  = Y2_05
+            Y1_08_8  = Y1_08
+            Y2_08_9  = Y2_08
+            Y1_25_2  = Y1_25
+            Y1_25_5  = Y1_25
+            Y2_25_3  = Y2_25
+            Y2_25_4  = Y2_25
+         END IF
 
          CALL direction_segments(WINDOW%IDDLOW, WINDOW%IDDTOP, NSEG, SEG_LO, SEG_HI)
 
@@ -3646,22 +3802,30 @@ SUBROUTINE SANDL ( WINDOW  ,CGO     ,CAX     , &
                   DO ID = SEG_LO(ISEG), SEG_HI(ISEG)
                      FXY1 = R12 * (C1*SPCDIR(ID,2)) + Y12 * (C1*SPCDIR(ID,3))
                      FXY2 = R1_125 * (C2*SPCDIR(ID,2)) * AC2(ID,IS,IND2) + &
-                        Y1_125 * (C2*SPCDIR(ID,3)) * AC2(ID,IS,IND2) + &
+                        Y1_125_2 * (C2*SPCDIR(ID,3)) * AC2(ID,IS,IND2) + &
                         R2_125 * (C3*SPCDIR(ID,2)) * AC2(ID,IS,IND3) + &
-                        Y2_125 * (C3*SPCDIR(ID,3)) * AC2(ID,IS,IND3) - &
+                        Y2_125_3 * (C3*SPCDIR(ID,3)) * AC2(ID,IS,IND3) - &
                         R1_05  * (C6*SPCDIR(ID,2)) * AC2(ID,IS,IND6) - &
-                        Y1_05  * (C6*SPCDIR(ID,3)) * AC2(ID,IS,IND6) - &
+                        Y1_05_6  * (C6*SPCDIR(ID,3)) * AC2(ID,IS,IND6) - &
                         R2_05  * (C7*SPCDIR(ID,2)) * AC2(ID,IS,IND7) - &
-                        Y2_05  * (C7*SPCDIR(ID,3)) * AC2(ID,IS,IND7) + &
+                        Y2_05_7  * (C7*SPCDIR(ID,3)) * AC2(ID,IS,IND7) + &
                         R1_08  * (C8*SPCDIR(ID,2)) * AC2(ID,IS,IND8) + &
-                        Y1_08  * (C8*SPCDIR(ID,3)) * AC2(ID,IS,IND8) + &
+                        Y1_08_8  * (C8*SPCDIR(ID,3)) * AC2(ID,IS,IND8) + &
                         R2_08  * (C9*SPCDIR(ID,2)) * AC2(ID,IS,IND9) + &
-                        Y2_08  * (C9*SPCDIR(ID,3)) * AC2(ID,IS,IND9)
-                     FXY2 = FXY2 + ( &
-                        R1_25 * ((O2*SPCDIR(ID,2))*AC1(ID,IS,IND2) - (O5*SPCDIR(ID,2))*AC1(ID,IS,IND5)) + &
-                        Y1_25 * ((O2*SPCDIR(ID,3))*AC1(ID,IS,IND2) - (O5*SPCDIR(ID,3))*AC1(ID,IS,IND5)) + &
-                        R2_25 * ((O3*SPCDIR(ID,2))*AC1(ID,IS,IND3) - (O4*SPCDIR(ID,2))*AC1(ID,IS,IND4)) + &
-                        Y2_25 * ((O3*SPCDIR(ID,3))*AC1(ID,IS,IND3) - (O4*SPCDIR(ID,3))*AC1(ID,IS,IND4)) )
+                        Y2_08_9  * (C9*SPCDIR(ID,3)) * AC2(ID,IS,IND9)
+                     IF (KSPHER.EQ.0) THEN
+                        FXY2 = FXY2 + ( &
+                           R1_25 * ((O2*SPCDIR(ID,2))*AC1(ID,IS,IND2) - (O5*SPCDIR(ID,2))*AC1(ID,IS,IND5)) + &
+                           Y1_25 * ((O2*SPCDIR(ID,3))*AC1(ID,IS,IND2) - (O5*SPCDIR(ID,3))*AC1(ID,IS,IND5)) + &
+                           R2_25 * ((O3*SPCDIR(ID,2))*AC1(ID,IS,IND3) - (O4*SPCDIR(ID,2))*AC1(ID,IS,IND4)) + &
+                           Y2_25 * ((O3*SPCDIR(ID,3))*AC1(ID,IS,IND3) - (O4*SPCDIR(ID,3))*AC1(ID,IS,IND4)) )
+                     ELSE
+                        FXY2 = FXY2 + ( &
+                           R1_25 * ((O2*SPCDIR(ID,2))*AC1(ID,IS,IND2) - (O5*SPCDIR(ID,2))*AC1(ID,IS,IND5)) + &
+                           (Y1_25_2*(O2*SPCDIR(ID,3))*AC1(ID,IS,IND2) - Y1_25_5*(O5*SPCDIR(ID,3))*AC1(ID,IS,IND5)) + &
+                           R2_25 * ((O3*SPCDIR(ID,2))*AC1(ID,IS,IND3) - (O4*SPCDIR(ID,2))*AC1(ID,IS,IND4)) + &
+                           (Y2_25_3*(O3*SPCDIR(ID,3))*AC1(ID,IS,IND3) - Y2_25_4*(O4*SPCDIR(ID,3))*AC1(ID,IS,IND4)) )
+                     END IF
                      IF (DO_GSE) THEN
                         DXX = DSS*SPCDIR(ID,4) + DNN*SPCDIR(ID,6)
                         DYY = DSS*SPCDIR(ID,6) + DNN*SPCDIR(ID,4)
@@ -3727,22 +3891,30 @@ SUBROUTINE SANDL ( WINDOW  ,CGO     ,CAX     , &
                   DO ID = SEG_LO(ISEG), SEG_HI(ISEG)
                      FXY1 = R12 * (C1*SPCDIR(ID,2) + UX_1) + Y12 * (C1*SPCDIR(ID,3) + UY_1)
                      FXY2 = R1_125 * (C2*SPCDIR(ID,2) + UX_2) * AC2(ID,IS,IND2) + &
-                        Y1_125 * (C2*SPCDIR(ID,3) + UY_2) * AC2(ID,IS,IND2) + &
+                        Y1_125_2 * (C2*SPCDIR(ID,3) + UY_2) * AC2(ID,IS,IND2) + &
                         R2_125 * (C3*SPCDIR(ID,2) + UX_3) * AC2(ID,IS,IND3) + &
-                        Y2_125 * (C3*SPCDIR(ID,3) + UY_3) * AC2(ID,IS,IND3) - &
+                        Y2_125_3 * (C3*SPCDIR(ID,3) + UY_3) * AC2(ID,IS,IND3) - &
                         R1_05  * (C6*SPCDIR(ID,2) + UX_6) * AC2(ID,IS,IND6) - &
-                        Y1_05  * (C6*SPCDIR(ID,3) + UY_6) * AC2(ID,IS,IND6) - &
+                        Y1_05_6  * (C6*SPCDIR(ID,3) + UY_6) * AC2(ID,IS,IND6) - &
                         R2_05  * (C7*SPCDIR(ID,2) + UX_7) * AC2(ID,IS,IND7) - &
-                        Y2_05  * (C7*SPCDIR(ID,3) + UY_7) * AC2(ID,IS,IND7) + &
+                        Y2_05_7  * (C7*SPCDIR(ID,3) + UY_7) * AC2(ID,IS,IND7) + &
                         R1_08  * (C8*SPCDIR(ID,2) + UX_8) * AC2(ID,IS,IND8) + &
-                        Y1_08  * (C8*SPCDIR(ID,3) + UY_8) * AC2(ID,IS,IND8) + &
+                        Y1_08_8  * (C8*SPCDIR(ID,3) + UY_8) * AC2(ID,IS,IND8) + &
                         R2_08  * (C9*SPCDIR(ID,2) + UX_9) * AC2(ID,IS,IND9) + &
-                        Y2_08  * (C9*SPCDIR(ID,3) + UY_9) * AC2(ID,IS,IND9)
-                     FXY2 = FXY2 + ( &
-                        R1_25 * ((O2*SPCDIR(ID,2) + VX_2)*AC1(ID,IS,IND2) - (O5*SPCDIR(ID,2) + VX_5)*AC1(ID,IS,IND5)) + &
-                        Y1_25 * ((O2*SPCDIR(ID,3) + VY_2)*AC1(ID,IS,IND2) - (O5*SPCDIR(ID,3) + VY_5)*AC1(ID,IS,IND5)) + &
-                        R2_25 * ((O3*SPCDIR(ID,2) + VX_3)*AC1(ID,IS,IND3) - (O4*SPCDIR(ID,2) + VX_4)*AC1(ID,IS,IND4)) + &
-                        Y2_25 * ((O3*SPCDIR(ID,3) + VY_3)*AC1(ID,IS,IND3) - (O4*SPCDIR(ID,3) + VY_4)*AC1(ID,IS,IND4)) )
+                        Y2_08_9  * (C9*SPCDIR(ID,3) + UY_9) * AC2(ID,IS,IND9)
+                     IF (KSPHER.EQ.0) THEN
+                        FXY2 = FXY2 + ( &
+                           R1_25 * ((O2*SPCDIR(ID,2) + VX_2)*AC1(ID,IS,IND2) - (O5*SPCDIR(ID,2) + VX_5)*AC1(ID,IS,IND5)) + &
+                           Y1_25 * ((O2*SPCDIR(ID,3) + VY_2)*AC1(ID,IS,IND2) - (O5*SPCDIR(ID,3) + VY_5)*AC1(ID,IS,IND5)) + &
+                           R2_25 * ((O3*SPCDIR(ID,2) + VX_3)*AC1(ID,IS,IND3) - (O4*SPCDIR(ID,2) + VX_4)*AC1(ID,IS,IND4)) + &
+                           Y2_25 * ((O3*SPCDIR(ID,3) + VY_3)*AC1(ID,IS,IND3) - (O4*SPCDIR(ID,3) + VY_4)*AC1(ID,IS,IND4)) )
+                     ELSE
+                        FXY2 = FXY2 + ( &
+                           R1_25 * ((O2*SPCDIR(ID,2) + VX_2)*AC1(ID,IS,IND2) - (O5*SPCDIR(ID,2) + VX_5)*AC1(ID,IS,IND5)) + &
+                           (Y1_25_2*(O2*SPCDIR(ID,3) + VY_2)*AC1(ID,IS,IND2) - Y1_25_5*(O5*SPCDIR(ID,3) + VY_5)*AC1(ID,IS,IND5)) + &
+                           R2_25 * ((O3*SPCDIR(ID,2) + VX_3)*AC1(ID,IS,IND3) - (O4*SPCDIR(ID,2) + VX_4)*AC1(ID,IS,IND4)) + &
+                           (Y2_25_3*(O3*SPCDIR(ID,3) + VY_3)*AC1(ID,IS,IND3) - Y2_25_4*(O4*SPCDIR(ID,3) + VY_4)*AC1(ID,IS,IND4)) )
+                     END IF
                      IF (DO_GSE) THEN
                         DXX = DSS*SPCDIR(ID,4) + DNN*SPCDIR(ID,6)
                         DYY = DSS*SPCDIR(ID,6) + DNN*SPCDIR(ID,4)
@@ -7113,8 +7285,6 @@ SUBROUTINE DIFPAR( AC2   , SPCSIG, KGRPNT, DEP2  , DIFFR , &
    REAL              :: EAD, TMP_X, TMP_Y, CSLAT
    REAL              :: DXLOC, DYLOC
    REAL, ALLOCATABLE :: KLOC(:), CGLOC(:)
-   REAL, ALLOCATABLE :: REFRACTIVE_INDEX(:)
-   REAL, ALLOCATABLE :: REFRACTIVE_DERIVATIVE(:)
    REAL, ALLOCATABLE :: EN(:), LAPE(:), DENOM(:), K(:), CG(:)
    REAL, ALLOCATABLE :: ENTMP(:,:)
    LOGICAL           :: NOOBST
@@ -7150,7 +7320,6 @@ SUBROUTINE DIFPAR( AC2   , SPCSIG, KGRPNT, DEP2  , DIFFR , &
 
 !     --- allocate arrays
    ALLOCATE (KLOC(1:MSC), CGLOC(1:MSC))
-   ALLOCATE (REFRACTIVE_INDEX(1:MSC), REFRACTIVE_DERIVATIVE(1:MSC))
    ALLOCATE (EN(1:MCGRD), LAPE(1:MCGRD), DENOM(1:MCGRD))
    ALLOCATE (K(1:MCGRD), CG(1:MCGRD))
 
@@ -7175,11 +7344,15 @@ SUBROUTINE DIFPAR( AC2   , SPCSIG, KGRPNT, DEP2  , DIFFR , &
 !     --- compute total energy and mean wave number
 !         in each computational grid point
 
+   TMP = -1.
    DO IND = 2, MCGRD
       IF (DEP2(IND).GE.DEPMIN) THEN
 !           --- compute Cg and wave number for all spectral frequencies
-         CALL KSCIP1( MSC, SPCSIG, DEP2(IND), KLOC, CGLOC, &
-            REFRACTIVE_INDEX, REFRACTIVE_DERIVATIVE )
+!               reusing the previous point's dispersion when depth is unchanged
+         IF (DEP2(IND).NE.TMP) THEN
+            CALL KSCIP1( MSC, SPCSIG, DEP2(IND), KLOC, CGLOC )
+            TMP = DEP2(IND)
+         END IF
          ETOT   = 0.
          EKTOTL = 0.
          ECGTOT = 0.
@@ -7525,7 +7698,7 @@ SUBROUTINE DIFPAR( AC2   , SPCSIG, KGRPNT, DEP2  , DIFFR , &
    END IF
 
 !     --- deallocate arrays
-   DEALLOCATE (KLOC, CGLOC, REFRACTIVE_INDEX, REFRACTIVE_DERIVATIVE)
+   DEALLOCATE (KLOC, CGLOC)
    DEALLOCATE (EN, LAPE, DENOM, K, CG)
    DEALLOCATE (ENTMP)
 

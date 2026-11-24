@@ -2277,47 +2277,79 @@ SUBROUTINE SWSNL3 (                  WWINT   ,WWAWG   , &
 !     *** Calculate (unfolded) interactions ***
 !     *** Energy at interacting bins        ***
 
-   DO IS = ISCLW, ISCHG
+   IF (.NOT.LTSTFL) THEN
       DO ID = 1, MDC
-         E00    =        UE(IS      ,ID      )
-         EP1    = AWG1 * UE(IS+ISP1,ID+IDP1) + &
-            AWG2 * UE(IS+ISP1,ID+IDP ) + &
-            AWG3 * UE(IS+ISP ,ID+IDP1) + &
-            AWG4 * UE(IS+ISP ,ID+IDP )
-         EM1    = AWG5 * UE(IS+ISM1,ID-IDM1) + &
-            AWG6 * UE(IS+ISM1,ID-IDM ) + &
-            AWG7 * UE(IS+ISM ,ID-IDM1) + &
-            AWG8 * UE(IS+ISM ,ID-IDM )
-         EP2    = AWG1 * UE(IS+ISP1,ID-IDP1) + &
-            AWG2 * UE(IS+ISP1,ID-IDP ) + &
-            AWG3 * UE(IS+ISP ,ID-IDP1) + &
-            AWG4 * UE(IS+ISP ,ID-IDP )
-         EM2    = AWG5 * UE(IS+ISM1,ID+IDM1) + &
-            AWG6 * UE(IS+ISM1,ID+IDM ) + &
-            AWG7 * UE(IS+ISM ,ID+IDM1) + &
-            AWG8 * UE(IS+ISM ,ID+IDM )
+         !$OMP SIMD PRIVATE(E00, EP1, EM1, EP2, EM2, FACTOR, SA1A, SA1B, SA2A, SA2B)
+         DO IS = ISCLW, ISCHG
+            E00    =        UE(IS      ,ID      )
+            EP1    = AWG1 * UE(IS+ISP1,ID+IDP1) + &
+               AWG2 * UE(IS+ISP1,ID+IDP ) + &
+               AWG3 * UE(IS+ISP ,ID+IDP1) + &
+               AWG4 * UE(IS+ISP ,ID+IDP )
+            EM1    = AWG5 * UE(IS+ISM1,ID-IDM1) + &
+               AWG6 * UE(IS+ISM1,ID-IDM ) + &
+               AWG7 * UE(IS+ISM ,ID-IDM1) + &
+               AWG8 * UE(IS+ISM ,ID-IDM )
+            EP2    = AWG1 * UE(IS+ISP1,ID-IDP1) + &
+               AWG2 * UE(IS+ISP1,ID-IDP ) + &
+               AWG3 * UE(IS+ISP ,ID-IDP1) + &
+               AWG4 * UE(IS+ISP ,ID-IDP )
+            EM2    = AWG5 * UE(IS+ISM1,ID+IDM1) + &
+               AWG6 * UE(IS+ISM1,ID+IDM ) + &
+               AWG7 * UE(IS+ISM ,ID+IDM1) + &
+               AWG8 * UE(IS+ISM ,ID+IDM )
+
+            FACTOR = CONS * AF11(IS) * E00
+
+            SA1A   = E00 * ( EP1*DAL1 + EM1*DAL2 ) * PQUAD(2)
+            SA1B   = SA1A - EP1*EM1*DAL3 * PQUAD(2)
+            SA2A   = E00 * ( EP2*DAL1 + EM2*DAL2 ) * PQUAD(2)
+            SA2B   = SA2A - EP2*EM2*DAL3 * PQUAD(2)
+
+            SA1 (IS,ID) = FACTOR * SA1B
+            SA2 (IS,ID) = FACTOR * SA2B
+         ENDDO
+      ENDDO
+   ELSE
+      DO IS = ISCLW, ISCHG
+         DO ID = 1, MDC
+            E00    =        UE(IS      ,ID      )
+            EP1    = AWG1 * UE(IS+ISP1,ID+IDP1) + &
+               AWG2 * UE(IS+ISP1,ID+IDP ) + &
+               AWG3 * UE(IS+ISP ,ID+IDP1) + &
+               AWG4 * UE(IS+ISP ,ID+IDP )
+            EM1    = AWG5 * UE(IS+ISM1,ID-IDM1) + &
+               AWG6 * UE(IS+ISM1,ID-IDM ) + &
+               AWG7 * UE(IS+ISM ,ID-IDM1) + &
+               AWG8 * UE(IS+ISM ,ID-IDM )
+            EP2    = AWG1 * UE(IS+ISP1,ID-IDP1) + &
+               AWG2 * UE(IS+ISP1,ID-IDP ) + &
+               AWG3 * UE(IS+ISP ,ID-IDP1) + &
+               AWG4 * UE(IS+ISP ,ID-IDP )
+            EM2    = AWG5 * UE(IS+ISM1,ID+IDM1) + &
+               AWG6 * UE(IS+ISM1,ID+IDM ) + &
+               AWG7 * UE(IS+ISM ,ID+IDM1) + &
+               AWG8 * UE(IS+ISM ,ID+IDM )
 
 !         Contribution to interactions
 
-         FACTOR = CONS * AF11(IS) * E00
+            FACTOR = CONS * AF11(IS) * E00
 
-         SA1A   = E00 * ( EP1*DAL1 + EM1*DAL2 ) * PQUAD(2)
-         SA1B   = SA1A - EP1*EM1*DAL3 * PQUAD(2)
-         SA2A   = E00 * ( EP2*DAL1 + EM2*DAL2 ) * PQUAD(2)
-         SA2B   = SA2A - EP2*EM2*DAL3 * PQUAD(2)
+            SA1A   = E00 * ( EP1*DAL1 + EM1*DAL2 ) * PQUAD(2)
+            SA1B   = SA1A - EP1*EM1*DAL3 * PQUAD(2)
+            SA2A   = E00 * ( EP2*DAL1 + EM2*DAL2 ) * PQUAD(2)
+            SA2B   = SA2A - EP2*EM2*DAL3 * PQUAD(2)
 
-         SA1 (IS,ID) = FACTOR * SA1B
-         SA2 (IS,ID) = FACTOR * SA2B
+            SA1 (IS,ID) = FACTOR * SA1B
+            SA2 (IS,ID) = FACTOR * SA2B
 
-         IF (LTSTFL) THEN
             WRITE(PRINTF,"(' E00 EP1 EM1 EP2 EM2  :',5E11.4)") E00,EP1,EM1,EP2,EM2
             WRITE(PRINTF,"(' SA1A SA1B SA2A SA2B  :',4E11.4)") SA1A,SA1B,SA2A,SA2B
             WRITE(PRINTF,"(' IS ID SA1() SA2()    :',2I4,2E12.4)") IS,ID,SA1(IS,ID),SA2(IS,ID)
             WRITE(PRINTF,"(' FACTOR JACOBI        : ',2E12.4)") FACTOR,JACOBI
-         END IF
-
+         ENDDO
       ENDDO
-   ENDDO
+   END IF
 
 !     *** Fold interactions to side angles -> domain in theta is ***
 !     *** periodic                                               ***
@@ -2335,9 +2367,10 @@ SUBROUTINE SWSNL3 (                  WWINT   ,WWAWG   , &
 !     *** Put source term together (To save space I=IS and ***
 !     *** J=MDC is used)  ----                             ***
 
-   DO I = 1, MSC
-      SIGPI = SPCSIG(I) * JACOBI
-      DO J = 1, MDC
+   DO J = 1, MDC
+      !$OMP SIMD PRIVATE(SIGPI)
+      DO I = 1, MSC
+         SIGPI = SPCSIG(I) * JACOBI
          SFNL(I,J) =   - 2. * ( SA1(I,J) + SA2(I,J) ) &
             + AWG1 * ( SA1(I-ISP1,J-IDP1) + SA2(I-ISP1,J+IDP1) ) &
             + AWG2 * ( SA1(I-ISP1,J-IDP ) + SA2(I-ISP1,J+IDP ) ) &
@@ -2681,47 +2714,79 @@ SUBROUTINE SWSNL4 (WWINT   ,WWAWG   , &
 !     *** Calculate (unfolded) interactions ***
 !     *** Energy at interacting bins        ***
 
-   DO IS = ISCLW, ISCHG
+   IF (.NOT.LTSTFL) THEN
       DO ID = 1, MDC
-         E00    =        UE(IS      ,ID      )
-         EP1    = AWG1 * UE(IS+ISP1,ID+IDP1) + &
-            AWG2 * UE(IS+ISP1,ID+IDP ) + &
-            AWG3 * UE(IS+ISP ,ID+IDP1) + &
-            AWG4 * UE(IS+ISP ,ID+IDP )
-         EM1    = AWG5 * UE(IS+ISM1,ID-IDM1) + &
-            AWG6 * UE(IS+ISM1,ID-IDM ) + &
-            AWG7 * UE(IS+ISM ,ID-IDM1) + &
-            AWG8 * UE(IS+ISM ,ID-IDM )
-         EP2    = AWG1 * UE(IS+ISP1,ID-IDP1) + &
-            AWG2 * UE(IS+ISP1,ID-IDP ) + &
-            AWG3 * UE(IS+ISP ,ID-IDP1) + &
-            AWG4 * UE(IS+ISP ,ID-IDP )
-         EM2    = AWG5 * UE(IS+ISM1,ID+IDM1) + &
-            AWG6 * UE(IS+ISM1,ID+IDM ) + &
-            AWG7 * UE(IS+ISM ,ID+IDM1) + &
-            AWG8 * UE(IS+ISM ,ID+IDM )
+         !$OMP SIMD PRIVATE(E00, EP1, EM1, EP2, EM2, FACTOR, SA1A, SA1B, SA2A, SA2B)
+         DO IS = ISCLW, ISCHG
+            E00    =        UE(IS      ,ID      )
+            EP1    = AWG1 * UE(IS+ISP1,ID+IDP1) + &
+               AWG2 * UE(IS+ISP1,ID+IDP ) + &
+               AWG3 * UE(IS+ISP ,ID+IDP1) + &
+               AWG4 * UE(IS+ISP ,ID+IDP )
+            EM1    = AWG5 * UE(IS+ISM1,ID-IDM1) + &
+               AWG6 * UE(IS+ISM1,ID-IDM ) + &
+               AWG7 * UE(IS+ISM ,ID-IDM1) + &
+               AWG8 * UE(IS+ISM ,ID-IDM )
+            EP2    = AWG1 * UE(IS+ISP1,ID-IDP1) + &
+               AWG2 * UE(IS+ISP1,ID-IDP ) + &
+               AWG3 * UE(IS+ISP ,ID-IDP1) + &
+               AWG4 * UE(IS+ISP ,ID-IDP )
+            EM2    = AWG5 * UE(IS+ISM1,ID+IDM1) + &
+               AWG6 * UE(IS+ISM1,ID+IDM ) + &
+               AWG7 * UE(IS+ISM ,ID+IDM1) + &
+               AWG8 * UE(IS+ISM ,ID+IDM )
+
+            FACTOR = CONS * AF11(IS) * E00
+
+            SA1A   = E00 * ( EP1*DAL1 + EM1*DAL2 ) * CNL4_1(IDIA)
+            SA1B   = SA1A - EP1*EM1*DAL3 * CNL4_2(IDIA)
+            SA2A   = E00 * ( EP2*DAL1 + EM2*DAL2 ) * CNL4_1(IDIA)
+            SA2B   = SA2A - EP2*EM2*DAL3 * CNL4_2(IDIA)
+
+            SA1 (IS,ID) = FACTOR * SA1B
+            SA2 (IS,ID) = FACTOR * SA2B
+         ENDDO
+      ENDDO
+   ELSE
+      DO IS = ISCLW, ISCHG
+         DO ID = 1, MDC
+            E00    =        UE(IS      ,ID      )
+            EP1    = AWG1 * UE(IS+ISP1,ID+IDP1) + &
+               AWG2 * UE(IS+ISP1,ID+IDP ) + &
+               AWG3 * UE(IS+ISP ,ID+IDP1) + &
+               AWG4 * UE(IS+ISP ,ID+IDP )
+            EM1    = AWG5 * UE(IS+ISM1,ID-IDM1) + &
+               AWG6 * UE(IS+ISM1,ID-IDM ) + &
+               AWG7 * UE(IS+ISM ,ID-IDM1) + &
+               AWG8 * UE(IS+ISM ,ID-IDM )
+            EP2    = AWG1 * UE(IS+ISP1,ID-IDP1) + &
+               AWG2 * UE(IS+ISP1,ID-IDP ) + &
+               AWG3 * UE(IS+ISP ,ID-IDP1) + &
+               AWG4 * UE(IS+ISP ,ID-IDP )
+            EM2    = AWG5 * UE(IS+ISM1,ID+IDM1) + &
+               AWG6 * UE(IS+ISM1,ID+IDM ) + &
+               AWG7 * UE(IS+ISM ,ID+IDM1) + &
+               AWG8 * UE(IS+ISM ,ID+IDM )
 
 !         Contribution to interactions
 
-         FACTOR = CONS * AF11(IS) * E00
+            FACTOR = CONS * AF11(IS) * E00
 
-         SA1A   = E00 * ( EP1*DAL1 + EM1*DAL2 ) * CNL4_1(IDIA)
-         SA1B   = SA1A - EP1*EM1*DAL3 * CNL4_2(IDIA)
-         SA2A   = E00 * ( EP2*DAL1 + EM2*DAL2 ) * CNL4_1(IDIA)
-         SA2B   = SA2A - EP2*EM2*DAL3 * CNL4_2(IDIA)
+            SA1A   = E00 * ( EP1*DAL1 + EM1*DAL2 ) * CNL4_1(IDIA)
+            SA1B   = SA1A - EP1*EM1*DAL3 * CNL4_2(IDIA)
+            SA2A   = E00 * ( EP2*DAL1 + EM2*DAL2 ) * CNL4_1(IDIA)
+            SA2B   = SA2A - EP2*EM2*DAL3 * CNL4_2(IDIA)
 
-         SA1 (IS,ID) = FACTOR * SA1B
-         SA2 (IS,ID) = FACTOR * SA2B
+            SA1 (IS,ID) = FACTOR * SA1B
+            SA2 (IS,ID) = FACTOR * SA2B
 
-         IF (LTSTFL) THEN
             WRITE(PRINTF,"(' E00 EP1 EM1 EP2 EM2  :',5E11.4)") E00,EP1,EM1,EP2,EM2
             WRITE(PRINTF,"(' SA1A SA1B SA2A SA2B  :',4E11.4)") SA1A,SA1B,SA2A,SA2B
             WRITE(PRINTF,"(' IS ID SA1() SA2()    :',2I4,2E12.4)") IS,ID,SA1(IS,ID),SA2(IS,ID)
             WRITE(PRINTF,"(' FACTOR JACOBI        : ',2E12.4)") FACTOR,JACOBI
-         END IF
-
+         ENDDO
       ENDDO
-   ENDDO
+   END IF
 
 !     *** Fold interactions to side angles -> domain in theta is ***
 !     *** periodic                                               ***
@@ -2741,30 +2806,41 @@ SUBROUTINE SWSNL4 (WWINT   ,WWAWG   , &
 
    FAC = 1.
 
-   DO I = 1, MSC
-      SIGPI = SPCSIG(I) * JACOBI
+   IF (IDIA.EQ.1) THEN
       DO J = 1, MDC
-         SFNL(I,J) =   - 2. * ( SA1(I,J) + SA2(I,J) ) &
-            + AWG1 * ( SA1(I-ISP1,J-IDP1) + SA2(I-ISP1,J+IDP1) ) &
-            + AWG2 * ( SA1(I-ISP1,J-IDP ) + SA2(I-ISP1,J+IDP ) ) &
-            + AWG3 * ( SA1(I-ISP ,J-IDP1) + SA2(I-ISP ,J+IDP1) ) &
-            + AWG4 * ( SA1(I-ISP ,J-IDP ) + SA2(I-ISP ,J+IDP ) ) &
-            + AWG5 * ( SA1(I-ISM1,J+IDM1) + SA2(I-ISM1,J-IDM1) ) &
-            + AWG6 * ( SA1(I-ISM1,J+IDM ) + SA2(I-ISM1,J-IDM ) ) &
-            + AWG7 * ( SA1(I-ISM ,J+IDM1) + SA2(I-ISM ,J-IDM1) ) &
-            + AWG8 * ( SA1(I-ISM ,J+IDM ) + SA2(I-ISM ,J-IDM ) )
-
-!         *** store value in auxiliary array and use values in ***
-!         *** next four sweeps (see subroutine FILNL3)         ***
-
-         IF (IDIA.EQ.1) THEN
+         !$OMP SIMD PRIVATE(SIGPI)
+         DO I = 1, MSC
+            SIGPI = SPCSIG(I) * JACOBI
+            SFNL(I,J) =   - 2. * ( SA1(I,J) + SA2(I,J) ) &
+               + AWG1 * ( SA1(I-ISP1,J-IDP1) + SA2(I-ISP1,J+IDP1) ) &
+               + AWG2 * ( SA1(I-ISP1,J-IDP ) + SA2(I-ISP1,J+IDP ) ) &
+               + AWG3 * ( SA1(I-ISP ,J-IDP1) + SA2(I-ISP ,J+IDP1) ) &
+               + AWG4 * ( SA1(I-ISP ,J-IDP ) + SA2(I-ISP ,J+IDP ) ) &
+               + AWG5 * ( SA1(I-ISM1,J+IDM1) + SA2(I-ISM1,J-IDM1) ) &
+               + AWG6 * ( SA1(I-ISM1,J+IDM ) + SA2(I-ISM1,J-IDM ) ) &
+               + AWG7 * ( SA1(I-ISM ,J+IDM1) + SA2(I-ISM ,J-IDM1) ) &
+               + AWG8 * ( SA1(I-ISM ,J+IDM ) + SA2(I-ISM ,J-IDM ) )
             MEMNL4(J,I,IGP) = FAC * SFNL(I,J) / SIGPI
-         ELSE
-            MEMNL4(J,I,IGP) = MEMNL4(J,I,IGP) + &
-               FAC * SFNL(I,J) / SIGPI
-         END IF
+         ENDDO
       ENDDO
-   ENDDO
+   ELSE
+      DO J = 1, MDC
+         !$OMP SIMD PRIVATE(SIGPI)
+         DO I = 1, MSC
+            SIGPI = SPCSIG(I) * JACOBI
+            SFNL(I,J) =   - 2. * ( SA1(I,J) + SA2(I,J) ) &
+               + AWG1 * ( SA1(I-ISP1,J-IDP1) + SA2(I-ISP1,J+IDP1) ) &
+               + AWG2 * ( SA1(I-ISP1,J-IDP ) + SA2(I-ISP1,J+IDP ) ) &
+               + AWG3 * ( SA1(I-ISP ,J-IDP1) + SA2(I-ISP ,J+IDP1) ) &
+               + AWG4 * ( SA1(I-ISP ,J-IDP ) + SA2(I-ISP ,J+IDP ) ) &
+               + AWG5 * ( SA1(I-ISM1,J+IDM1) + SA2(I-ISM1,J-IDM1) ) &
+               + AWG6 * ( SA1(I-ISM1,J+IDM ) + SA2(I-ISM1,J-IDM ) ) &
+               + AWG7 * ( SA1(I-ISM ,J+IDM1) + SA2(I-ISM ,J-IDM1) ) &
+               + AWG8 * ( SA1(I-ISM ,J+IDM ) + SA2(I-ISM ,J-IDM ) )
+            MEMNL4(J,I,IGP) = MEMNL4(J,I,IGP) + FAC * SFNL(I,J) / SIGPI
+         ENDDO
+      ENDDO
+   END IF
 
 !     *** test output ***
 
@@ -3560,11 +3636,11 @@ SUBROUTINE FAC3WW ( DEP, SPCSIG, TRIADS )
 !     XISLN :     log of XIS
 
    INTEGER, SAVE :: IENT = 0
-   INTEGER I1, I2, IP, IS, IS1, IS2, IS3, ISLOW, J
+   INTEGER I1, I2, IP, IS, IS1, IS2, IS3, ISLOW, J, PREV_IP
    REAL    C0, R, S, RINT, W0, WM, WPM, WN0, WNM, WNPM, &
       XIS, XISLN
    REAL    A, CG(MSC), CG1, CG2, DEPLOC, DF, DK, FT, ISB, &
-      K(MSC), K1, K2, K3, KB, KM, P, SIG1, SIG2, SIG3, WIS
+      K(MSC), K1, K2, K3, KB, KM, P, PREV_DEP, SIG1, SIG2, SIG3, WIS
    REAL    K3A(1), SIG3A(1), KPOWER(MSC)
 
 ! 13. Source text
@@ -3638,18 +3714,27 @@ SUBROUTINE FAC3WW ( DEP, SPCSIG, TRIADS )
             (XIS**ISM(3,2) - XIS**ISM1(3,2))
          WISM1(3,2) = 1. - WISM(3,2)
 
+         !$OMP PARALLEL DEFAULT(SHARED) &
+            !$OMP PRIVATE(IP, PREV_IP, PREV_DEP, DEPLOC, K, CG, CG1, IS, &
+            !$OMP W0, WN0, C0, WM, WNM, WPM, WNPM, R, S, RINT) &
+            !$OMP IF(MCGRD.GE.64 .AND. .NOT.LTRACE)
+         PREV_IP = 0
+         PREV_DEP = -1.
+         !$OMP DO SCHEDULE(STATIC)
          DO IP = 2, MCGRD
 
             DEPLOC = DEP(IP)
 
+            IF ( DEPLOC.LE.DEPMIN ) CYCLE
+
+            IF ( PREV_IP.GT.0 .AND. DEPLOC.EQ.PREV_DEP ) THEN
+               QTRI2(1:MSC,IP,1:2) = QTRI2(1:MSC,PREV_IP,1:2)
+               CYCLE
+            ENDIF
+
 !           --- compute wave number and group velocity
 
-            IF ( DEPLOC.GT.DEPMIN ) THEN
-               CALL KSCIP1 (MSC, SPCSIG, DEPLOC, K, CG)
-            ELSE
-               K  = -1.
-               CG =  0.
-            ENDIF
+            CALL KSCIP1 (MSC, SPCSIG, DEPLOC, K, CG)
 
             CG1 = 1.
 
@@ -3676,12 +3761,8 @@ SUBROUTINE FAC3WW ( DEP, SPCSIG, TRIADS )
                END IF
 
 !              compute interaction coefficient of self-self component
-               IF ( DEPLOC.GT.DEPMIN ) THEN
-                  CALL TCOEF (W0,WM,WM,WN0,WNM,WNM,DEPLOC,R,S)
-                  RINT = R / S
-               ELSE
-                  RINT = 0.
-               ENDIF
+               CALL TCOEF (W0,WM,WM,WN0,WNM,WNM,DEPLOC,R,S)
+               RINT = R / S
 
                QTRI2(IS,IP,1) = PTRIAD(1) * CG1 * C0 * RINT**2
 
@@ -3708,35 +3789,78 @@ SUBROUTINE FAC3WW ( DEP, SPCSIG, TRIADS )
                END IF
 
 !              compute interaction coefficient for third harmonic
-               IF ( DEPLOC.GT.DEPMIN ) THEN
-                  CALL TCOEF (W0,WM,WPM,WN0,WNM,WNPM,DEPLOC,R,S)
-                  RINT = R / S
-               ELSE
-                  RINT = 0.
-               ENDIF
+               CALL TCOEF (W0,WM,WPM,WN0,WNM,WNPM,DEPLOC,R,S)
+               RINT = R / S
 
                QTRI2(IS,IP,2) = PTRIAD(1) * CG1 * C0 * RINT**2
 
             ENDDO
 
+            PREV_IP = IP
+            PREV_DEP = DEPLOC
+
          ENDDO
+         !$OMP END DO
+         !$OMP END PARALLEL
 
       ELSE IF ( ITRIAD.EQ.2 .OR. ITRIAD.EQ.3 ) THEN
 
          QTRI1 = 0.
 
+!        The interpolation weights depend only on the spectral grid.
+         J = 0
+         DO IS1 = 1, MSC
+            SIG1 = SPCSIG(IS1)
+            DO IS2 = 1, IS1-1
+               SIG2 = SPCSIG(IS2)
+               SIG3 = SIG1 - SIG2
+               J = J + 1
+               IF ( SIG3.GT.SPCSIG(1) ) THEN
+                  ISB = LOG( SIG3/SPCSIG(1) ) / FRINTF
+                  IS3 = INT(ISB)
+                  WIS = ISB - REAL(IS3)
+                  IS3 = IS3 + 1
+                  QTRI1(J,1) = WIS
+                  QTRI1(J,2) = FLOAT(IS3)
+               ENDIF
+            ENDDO
+            DO IS2 = 1, MSC
+               SIG2 = SPCSIG(IS2)
+               SIG3 = SIG1 + SIG2
+               J = J + 1
+               IF ( SIG3.LT.SPCSIG(MSC) ) THEN
+                  ISB = LOG( SIG3/SPCSIG(1) ) / FRINTF
+                  IS3 = INT(ISB)
+                  WIS = ISB - REAL(IS3)
+                  IS3 = IS3 + 1
+                  QTRI1(J,1) = WIS
+                  QTRI1(J,2) = FLOAT(IS3)
+               ENDIF
+            ENDDO
+         ENDDO
+
+         !$OMP PARALLEL DEFAULT(SHARED) &
+            !$OMP PRIVATE(IP, PREV_IP, PREV_DEP, DEPLOC, K, CG, J, IS1, IS2, &
+            !$OMP SIG1, K1, CG1, SIG2, K2, SIG3, SIG3A, K3A, K3, &
+            !$OMP DK, DF, R, S, RINT, KM, KB, FT) &
+            !$OMP IF(MCGRD.GE.16 .AND. .NOT.LTRACE)
+         PREV_IP = 0
+         PREV_DEP = -1.
+         !$OMP DO SCHEDULE(STATIC)
          DO IP = 2, MCGRD
 
             DEPLOC = DEP(IP)
 
+            IF ( DEPLOC.LE.DEPMIN ) CYCLE
+
+            IF ( PREV_IP.GT.0 .AND. DEPLOC.EQ.PREV_DEP ) THEN
+               QTRI2(:,IP,1:4) = QTRI2(:,PREV_IP,1:4)
+               CYCLE
+            ENDIF
+
 !           --- compute wave number and group velocity
 
-            IF ( DEPLOC.GT.DEPMIN ) THEN
-               CALL KSCIP1 (MSC, SPCSIG, DEPLOC, K, CG)
-            ELSE
-               K  = -1.
-               CG =  0.
-            ENDIF
+            CALL KSCIP1 (MSC, SPCSIG, DEPLOC, K, CG)
 
             J = 0
 
@@ -3762,30 +3886,11 @@ SUBROUTINE FAC3WW ( DEP, SPCSIG, TRIADS )
 
                   J = J + 1
 
-!                 --- obtain and store interpolation factors
-
-                  IF ( SIG3.GT.SPCSIG(1) ) THEN
-
-                     ISB = LOG( SIG3/SPCSIG(1) ) / FRINTF
-
-                     IS3 = INT(ISB)
-                     WIS = ISB - REAL(IS3)
-                     IS3 = IS3 + 1
-
-                     QTRI1(J,1) = WIS
-                     QTRI1(J,2) = FLOAT(IS3)
-
-                  ENDIF
-
 !                 --- compute the wave number of primary component
 
-                  IF ( DEPLOC.GT.DEPMIN ) THEN
-                     SIG3A(1) = SIG3
-                     CALL KSCIP1 (1, SIG3A, DEPLOC, K3A)
-                     K3 = K3A(1)
-                  ELSE
-                     K3 = -1.
-                  ENDIF
+                  SIG3A(1) = SIG3
+                  CALL KSCIP1 (1, SIG3A, DEPLOC, K3A)
+                  K3 = K3A(1)
 
 !                 --- compute the wave number mismatch and frequency step
 
@@ -3794,18 +3899,13 @@ SUBROUTINE FAC3WW ( DEP, SPCSIG, TRIADS )
 
 !                 --- compute and store transfer functions
 
-                  IF ( DEPLOC.GT.DEPMIN ) THEN
-                     CALL TCOEF(SIG1,SIG2, SIG3,K1,K2, K3,DEPLOC,R,S)
-                     RINT = R / S
-                     QTRI2(J,IP,2) = R / S
-                     CALL TCOEF(SIG2,SIG1,-SIG3,K2,K1,-K3,DEPLOC,R,S)
-                     QTRI2(J,IP,3) = R / S
-                     CALL TCOEF(SIG3,SIG1,-SIG2,K3,K1,-K2,DEPLOC,R,S)
-                     QTRI2(J,IP,4) = R / S
-                  ELSE
-                     RINT = 0.
-                     QTRI2(J,IP,2:4) = 0.
-                  ENDIF
+                  CALL TCOEF(SIG1,SIG2, SIG3,K1,K2, K3,DEPLOC,R,S)
+                  RINT = R / S
+                  QTRI2(J,IP,2) = R / S
+                  CALL TCOEF(SIG2,SIG1,-SIG3,K2,K1,-K3,DEPLOC,R,S)
+                  QTRI2(J,IP,3) = R / S
+                  CALL TCOEF(SIG3,SIG1,-SIG2,K3,K1,-K2,DEPLOC,R,S)
+                  QTRI2(J,IP,4) = R / S
 
 !                 --- compute and store proportionality factor
 !                     depending on the bispectrum parametrization
@@ -3839,30 +3939,11 @@ SUBROUTINE FAC3WW ( DEP, SPCSIG, TRIADS )
 
                   J = J + 1
 
-!                 --- obtain and store interpolation factors
-
-                  IF ( SIG3.LT.SPCSIG(MSC) ) THEN
-
-                     ISB = LOG( SIG3/SPCSIG(1) ) / FRINTF
-
-                     IS3 = INT(ISB)
-                     WIS = ISB - REAL(IS3)
-                     IS3 = IS3 + 1
-
-                     QTRI1(J,1) = WIS
-                     QTRI1(J,2) = FLOAT(IS3)
-
-                  ENDIF
-
 !                 --- compute the wave number of primary component
 
-                  IF ( DEPLOC.GT.DEPMIN ) THEN
-                     SIG3A(1) = SIG3
-                     CALL KSCIP1 (1, SIG3A, DEPLOC, K3A)
-                     K3 = K3A(1)
-                  ELSE
-                     K3 = -1.
-                  ENDIF
+                  SIG3A(1) = SIG3
+                  CALL KSCIP1 (1, SIG3A, DEPLOC, K3A)
+                  K3 = K3A(1)
 
 !                 --- compute the wave number mismatch and frequency step
 
@@ -3871,18 +3952,13 @@ SUBROUTINE FAC3WW ( DEP, SPCSIG, TRIADS )
 
 !                 --- compute and store transfer functions
 
-                  IF ( DEPLOC.GT.DEPMIN ) THEN
-                     CALL TCOEF(SIG3,SIG2, SIG1,K3,K2, K1,DEPLOC,R,S)
-                     QTRI2(J,IP,2) = R / S
-                     CALL TCOEF(SIG2,SIG3,-SIG1,K2,K3,-K1,DEPLOC,R,S)
-                     QTRI2(J,IP,3) = R / S
-                     CALL TCOEF(SIG1,SIG3,-SIG2,K1,K3,-K2,DEPLOC,R,S)
-                     RINT = R / S
-                     QTRI2(J,IP,4) = R / S
-                  ELSE
-                     RINT = 0.
-                     QTRI2(J,IP,2:4) = 0.
-                  ENDIF
+                  CALL TCOEF(SIG3,SIG2, SIG1,K3,K2, K1,DEPLOC,R,S)
+                  QTRI2(J,IP,2) = R / S
+                  CALL TCOEF(SIG2,SIG3,-SIG1,K2,K3,-K1,DEPLOC,R,S)
+                  QTRI2(J,IP,3) = R / S
+                  CALL TCOEF(SIG1,SIG3,-SIG2,K1,K3,-K2,DEPLOC,R,S)
+                  RINT = R / S
+                  QTRI2(J,IP,4) = R / S
 
 !                 --- compute and store proportionality factor
 !                     depending on the bispectrum parametrization
@@ -3904,7 +3980,12 @@ SUBROUTINE FAC3WW ( DEP, SPCSIG, TRIADS )
 
             ENDDO
 
+            PREV_IP = IP
+            PREV_DEP = DEPLOC
+
          ENDDO
+         !$OMP END DO
+         !$OMP END PARALLEL
 
       ELSE IF ( ITRIAD.EQ.5 ) THEN
 
@@ -3929,15 +4010,21 @@ SUBROUTINE FAC3WW ( DEP, SPCSIG, TRIADS )
             ENDDO
          ENDDO
 
+         !$OMP PARALLEL DEFAULT(SHARED) &
+            !$OMP PRIVATE(IP, PREV_IP, PREV_DEP, DEPLOC, K, CG, IS, KPOWER, &
+            !$OMP J, IS1, IS2, ISLOW, K1, CG1, K2, CG2, IS3, WIS, K3, &
+            !$OMP KM, A, FT) &
+            !$OMP IF(MCGRD.GE.32 .AND. .NOT.LTRACE)
+         PREV_IP = 0
+         PREV_DEP = -1.
+         !$OMP DO SCHEDULE(STATIC)
          DO IP = 2, MCGRD
 
             DEPLOC = DEP(IP)
 
 !           --- compute wave number and group velocity
 
-            IF ( DEPLOC.GT.DEPMIN ) THEN
-               CALL KSCIP1 (MSC, SPCSIG, DEPLOC, K, CG)
-            ELSE
+            IF ( DEPLOC.LE.DEPMIN ) THEN
 !              A dry point gets no triad coupling. Upstream goes on with
 !              K = -1, and (-1)**P is NaN: when wave set-up makes the point
 !              wet later in the iteration, the NaN reaches the action density,
@@ -3945,6 +4032,13 @@ SUBROUTINE FAC3WW ( DEP, SPCSIG, TRIADS )
                QTRI2(:,IP,:) = 0.
                CYCLE
             ENDIF
+
+            IF ( PREV_IP.GT.0 .AND. DEPLOC.EQ.PREV_DEP ) THEN
+               QTRI2(:,IP,1:2) = QTRI2(:,PREV_IP,1:2)
+               CYCLE
+            ENDIF
+
+            CALL KSCIP1 (MSC, SPCSIG, DEPLOC, K, CG)
 
 !           Each wave number occurs in many pairs at this depth.
 !           Use the same scalar power as the pair loop. The vector math
@@ -4011,7 +4105,12 @@ SUBROUTINE FAC3WW ( DEP, SPCSIG, TRIADS )
                ENDDO
             ENDDO
 
+            PREV_IP = IP
+            PREV_DEP = DEPLOC
+
          ENDDO
+         !$OMP END DO
+         !$OMP END PARALLEL
 
       ENDIF
 
@@ -5528,8 +5627,10 @@ SUBROUTINE SWFTIM (AC2, SPCSIG, IMATRA, IMATDA, REDC0, REDC1, WINDOW, PLTRI, URS
    INTEGER ID, ID1, ID2, IDD, IDDUM, IDW, IM, IP, IPM, IS
    REAL    BIPH, E0, ED0, EDM, EDPM, EM, EPM, FT, &
       PWDTH, SIGPI, SINBPH, STRI, W0, WIS, WM, WPM
-   REAL    CC1, CC2, CC3, EE1, EE2, EE3
+   REAL    CC1, CC2, CC3, EE1, EE2, EE3, W1M
    REAL    E(MSC), ED(MSC), CDIF(MDC,MSC), CSUM(MDC,MSC)
+   REAL    E_ALL(MDC,MSC), ED_ALL(MDC,MSC), CSUM_T(MDC,MSC), CDIF_T(MDC,MSC)
+   INTEGER ID_LIST(MDC), ND, K
 
 !  9. Subroutines calling
 !
@@ -5573,12 +5674,18 @@ SUBROUTINE SWFTIM (AC2, SPCSIG, IMATRA, IMATDA, REDC0, REDC1, WINDOW, PLTRI, URS
          ED(:) = SUM(AC2(:,:,IGP),DIM=1) * 2.*PI*SPCSIG(:) *DDIR
       ENDIF
 
+      ND = 0
       DO II = WINDOW%IDDLOW, WINDOW%IDDTOP
          ID = MOD ( II - 1 + MDC , MDC ) + 1
+         ND = ND + 1
+         ID_LIST(ND) = ID
 
 !           --- initialize array with E(f) for the direction theta considered
 
          E(:) = AC2(ID,:,IGP) * 2. * PI * SPCSIG(:)
+         DO IP = 1, MSC
+            E_ALL(ND,IP) = E(IP)
+         ENDDO
 
 !           --- integrate E(f,t) over range dir-p <= theta <= dir+p
 
@@ -5597,129 +5704,115 @@ SUBROUTINE SWFTIM (AC2, SPCSIG, IMATRA, IMATDA, REDC0, REDC1, WINDOW, PLTRI, URS
             ED(:) = ED(:) * 2. * PI * SPCSIG(:)
             IF ( IDW.NE.0 ) ED = ED * DDIR
          ENDIF
+         DO IP = 1, MSC
+            ED_ALL(ND,IP) = ED(IP)
+         ENDDO
+      ENDDO
 
+      IF ( ND.GT.0 ) THEN
+         CSUM_T(1:ND,1:MSC) = 0.
+         CDIF_T(1:ND,1:MSC) = 0.
          J = 0
 
-!           --- compute full triad integration (collinear)
+!           --- compute full triad integration (collinear) across active directions
 
          DO IP = 1, MSC
-
-!              --- bound super harmonic
-            E0  = E     (IP)
-            ED0 = ED    (IP)
-            W0  = SPCSIG(IP)
+            W0 = SPCSIG(IP)
 
 !              --- sum contribution (m, p - m)
 
             DO IM = 1, IP-1
-
-!                 --- secondary wave
-
-               EM  = E     (IM)
-               EDM = ED    (IM)
                WM  = SPCSIG(IM)
-
-!                 --- primary wave
-
                WPM = W0 - WM
-
-               J = J + 1
-
-!                 --- obtain primary energy density by means of interpolation
-
-               IF ( WPM.GT.SPCSIG(1) ) THEN
-
-                  WIS = QTL1(J,1)
-                  IPM = INT(QTL1(J,2))
-
-                  EPM  = (1.-WIS) * E (IPM) + WIS * E (IPM+1)
-                  EDPM = (1.-WIS) * ED(IPM) + WIS * ED(IPM+1)
-
-               ELSE
-
-                  EPM  = 0.
-                  EDPM = 0.
-
-               ENDIF
-
-!                 --- compute quadratic products of energy density
-!                     (improved collinear approximation)
-
-               EE1 = 0.5 * ( EM*EDPM + EDM*EPM )
-               EE2 = 0.5 * ( E0*EDPM + ED0*EPM )
-               EE3 = 0.5 * ( EM*ED0  + EDM*E0  )
-
-!                 --- assemble the triad contributions
-
-               FT = QTL2(J,1) * SINBPH
-
+               J   = J + 1
+               FT  = QTL2(J,1) * SINBPH
                CC1 = QTL2(J,2)
                CC2 = QTL2(J,3)
                CC3 = QTL2(J,4)
 
-               STRI = CC1*EE1 - CC2*EE2 - CC3*EE3
-
-               CSUM(ID,IP) = CSUM(ID,IP) + FT * STRI
-
+               IF ( WPM.GT.SPCSIG(1) ) THEN
+                  WIS = QTL1(J,1)
+                  W1M = 1. - WIS
+                  IPM = INT(QTL1(J,2))
+                  !$OMP SIMD PRIVATE(E0, ED0, EM, EDM, EPM, EDPM, EE1, EE2, EE3, STRI)
+                  DO K = 1, ND
+                     E0   = E_ALL(K,IP)
+                     ED0  = ED_ALL(K,IP)
+                     EM   = E_ALL(K,IM)
+                     EDM  = ED_ALL(K,IM)
+                     EPM  = W1M * E_ALL(K,IPM)  + WIS * E_ALL(K,IPM+1)
+                     EDPM = W1M * ED_ALL(K,IPM) + WIS * ED_ALL(K,IPM+1)
+                     EE1  = 0.5 * ( EM*EDPM + EDM*EPM )
+                     EE2  = 0.5 * ( E0*EDPM + ED0*EPM )
+                     EE3  = 0.5 * ( EM*ED0  + EDM*E0  )
+                     STRI = CC1*EE1 - CC2*EE2 - CC3*EE3
+                     CSUM_T(K,IP) = CSUM_T(K,IP) + FT * STRI
+                  ENDDO
+               ELSE
+                  !$OMP SIMD PRIVATE(E0, ED0, EM, EDM, EE3, STRI)
+                  DO K = 1, ND
+                     E0   = E_ALL(K,IP)
+                     ED0  = ED_ALL(K,IP)
+                     EM   = E_ALL(K,IM)
+                     EDM  = ED_ALL(K,IM)
+                     EE3  = 0.5 * ( EM*ED0  + EDM*E0  )
+                     STRI = -CC3*EE3
+                     CSUM_T(K,IP) = CSUM_T(K,IP) + FT * STRI
+                  ENDDO
+               ENDIF
             ENDDO
 
 !              --- difference contribution (p + m, m)
 
             DO IM = 1, MSC
-
-!                 --- secondary wave
-
-               EM  = E     (IM)
-               EDM = ED    (IM)
                WM  = SPCSIG(IM)
-
-!                 --- primary wave
-
                WPM = W0 + WM
-
-               J = J + 1
-
-!                 --- obtain primary energy density by means of interpolation
-
-               IF ( WPM.LT.SPCSIG(MSC) ) THEN
-
-                  WIS = QTL1(J,1)
-                  IPM = INT(QTL1(J,2))
-
-                  EPM  = (1.-WIS) * E (IPM) + WIS * E (IPM+1)
-                  EDPM = (1.-WIS) * ED(IPM) + WIS * ED(IPM+1)
-
-               ELSE
-
-                  EPM  = 0.
-                  EDPM = 0.
-
-               ENDIF
-
-!                 --- compute quadratic products of energy density
-!                     (improved collinear approximation)
-
-               EE1 = 0.5 * ( EM*ED0  + EDM*E0  )
-               EE2 = 0.5 * ( E0*EDPM + ED0*EPM )
-               EE3 = 0.5 * ( EM*EDPM + EDM*EPM )
-
-!                 --- assemble the triad contributions
-
-               FT = QTL2(J,1) * SINBPH
-
+               J   = J + 1
+               FT  = QTL2(J,1) * SINBPH
                CC1 = QTL2(J,2)
                CC2 = QTL2(J,3)
                CC3 = QTL2(J,4)
 
-               STRI = CC1*EE1 - CC2*EE2 - CC3*EE3
-
-               CDIF(ID,IP) = CDIF(ID,IP) + FT * STRI
-
+               IF ( WPM.LT.SPCSIG(MSC) ) THEN
+                  WIS = QTL1(J,1)
+                  W1M = 1. - WIS
+                  IPM = INT(QTL1(J,2))
+                  !$OMP SIMD PRIVATE(E0, ED0, EM, EDM, EPM, EDPM, EE1, EE2, EE3, STRI)
+                  DO K = 1, ND
+                     E0   = E_ALL(K,IP)
+                     ED0  = ED_ALL(K,IP)
+                     EM   = E_ALL(K,IM)
+                     EDM  = ED_ALL(K,IM)
+                     EPM  = W1M * E_ALL(K,IPM)  + WIS * E_ALL(K,IPM+1)
+                     EDPM = W1M * ED_ALL(K,IPM) + WIS * ED_ALL(K,IPM+1)
+                     EE1  = 0.5 * ( EM*ED0  + EDM*E0  )
+                     EE2  = 0.5 * ( E0*EDPM + ED0*EPM )
+                     EE3  = 0.5 * ( EM*EDPM + EDM*EPM )
+                     STRI = CC1*EE1 - CC2*EE2 - CC3*EE3
+                     CDIF_T(K,IP) = CDIF_T(K,IP) + FT * STRI
+                  ENDDO
+               ELSE
+                  !$OMP SIMD PRIVATE(E0, ED0, EM, EDM, EE1, STRI)
+                  DO K = 1, ND
+                     E0   = E_ALL(K,IP)
+                     ED0  = ED_ALL(K,IP)
+                     EM   = E_ALL(K,IM)
+                     EDM  = ED_ALL(K,IM)
+                     EE1  = 0.5 * ( EM*ED0  + EDM*E0  )
+                     STRI = CC1*EE1
+                     CDIF_T(K,IP) = CDIF_T(K,IP) + FT * STRI
+                  ENDDO
+               ENDIF
             ENDDO
-
          ENDDO
 
-      ENDDO
+         DO IP = 1, MSC
+            DO K = 1, ND
+               CSUM(ID_LIST(K),IP) = CSUM(ID_LIST(K),IP) + CSUM_T(K,IP)
+               CDIF(ID_LIST(K),IP) = CDIF(ID_LIST(K),IP) + CDIF_T(K,IP)
+            ENDDO
+         ENDDO
+      ENDIF
 
 !        --- put source term together
 

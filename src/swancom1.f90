@@ -115,13 +115,16 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
 
    USE swan_number_formatting, ONLY: INTSTR, NUMSTR
    USE swan_mpi_backend, ONLY: mpi_backend_enabled
+   !$ USE swan_mpi_backend, ONLY: mpi_backend_thread_multiple
    USE swan_parallel, ONLY: SWCOLLECT
    USE swan_propagation, ONLY: DIFPAR, SWAPRE
    USE swan_sweep_exchange_backend, ONLY: complete_sweep, &
       complete_sweep_iteration, configure_sweep_layout, &
-      configured_sweep_direction, exchange_swan_field, map_sweep_point, &
+      configured_sweep_direction, exchange_swan_field, &
+      exchange_swan_fields, map_sweep_point, &
       propagation_stencil_length, receive_sweep_row, send_sweep_row, &
       sweep_layout_t
+   !$ USE swan_sweep_exchange_backend, ONLY: sweep_exchange_is_jacobi
    USE swan_nonlinear_interactions, ONLY: FAC3WW, FAC4WW, SWBIPM, SWPRE4W
    USE swan_dissipation, ONLY: PLTSRC
    USE swan_wave_setup, ONLY: SETUPP
@@ -152,6 +155,7 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
    USE swan_test_output
    USE swan_propagation_scheme
    USE swan_spherical_geometry
+   USE swan_coordinate_offset, ONLY: YOFFS
    USE SwanQCM
    USE M_PARALL
    USE swan_global_grid
@@ -966,11 +970,23 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
    REAL, DIMENSION(:), ALLOCATABLE :: HSAC1,HSAC2,SACC1,SACC2
 !     NUMERIC FREEZE: FROZEN says which grid points are left out of the next
 !     iteration, QUIET whose wave height changed less than FREEZE_TOL in the
-!     last one; FREEZE_ON whether the option applies to this computation
+!     last one; FREEZE_ON whether the option applies to this computation.
+!     In a nonstationary computation CALM_ON says whether a grid point
+!     without waves is left out (see CALM_STENCIL). A bin counts as empty
+!     below CALM_EPS; CALM_HOT1 and CALM_HOT2 say which points have a bin
+!     above it in AC1 and in AC2; CALM_AC1 says whether the old action
+!     density is kept in AC1 (more than one iteration, or S&L), as SWAN
+!     only then allocates it. CALM_DONE marks the points whose last
+!     update had only empty input, so that what SWOMPU stored for them
+!     still holds. CALM_IX1 to CALM_IY2 bound the points of this process
+!     outside the halo.
    LOGICAL, DIMENSION(:), ALLOCATABLE :: FROZEN, QUIET
-   LOGICAL :: FREEZE_ON, NEED_ACC
-   REAL :: FREEZE_TOL
-   INTEGER :: NFROZEN, IXN, IYN, IPN, NPTST_ANY
+   LOGICAL, DIMENSION(:), ALLOCATABLE :: CALM_HOT1, CALM_HOT2
+   LOGICAL, DIMENSION(:), ALLOCATABLE, SAVE :: CALM_DONE
+   LOGICAL :: FREEZE_ON, CALM_ON, CALM_AC1, CALM_PT, NEED_ACC
+   REAL :: FREEZE_TOL, CALM_EPS
+   INTEGER :: NFROZEN, IXN, IYN, IPN, NPTST_ANY, NCALM, NCALM_T
+   INTEGER :: CALM_IX1, CALM_IX2, CALM_IY1, CALM_IY2
    REAL, DIMENSION(:), ALLOCATABLE :: HSAC0,HSDIFC
    REAL, DIMENSION(:), ALLOCATABLE :: SACC0,TMDIFC
 
@@ -979,6 +995,7 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
    REAL, ALLOCATABLE :: SWTSDA(:,:,:,:)
 
    REAL, DIMENSION(:,:), ALLOCATABLE :: QTL1, QTL2
+   REAL, DIMENSION(:,:), ALLOCATABLE :: SPHER_COS, SPHER_TANR
 
    !$ LOGICAL, ALLOCATABLE :: LLOCK(:,:)
    !$ LOGICAL LLOCKED
@@ -1022,7 +1039,7 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
    INTEGER I1GRD,I2GRD,I1MYC,I2MYC
 
    INTEGER, SAVE :: IENT = 0
-   INTEGER MSTPDA, KWIND, KWCAP, KQUAD, IYSTEP, J, IJ, IK, ID
+   INTEGER MSTPDA, KWIND, KWCAP, KQUAD, IYSTEP, IJ, IK, ID
    REAL ALFAT, GRWOLD
 
    INTEGER IERR
@@ -1035,6 +1052,12 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
 !-----------------------------------------------------------------------
 
    IF (LTRACE) CALL STRACE (IENT,'SWCOMP')
+
+   KWIND  = 0
+   KWCAP  = 0
+   KQUAD  = 0
+   ALFAT  = 0.
+   GRWOLD = 0.
 
    THREAD_COUNT = 1
    !$ THREAD_COUNT = OMP_GET_MAX_THREADS()
@@ -1151,6 +1174,9 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
    FREEZE_ON = PNUMS(PNUMS_FREEZE).GT.0. .AND. NSTATC.EQ.0 .AND. NPTST_ANY.EQ.0 .AND. &
       .NOT.PNUMS(PNUMS_EXTRAP).GT.0. .AND. .NOT.PNUMS(PNUMS_AAM).GT.0. .AND. &
       KREPTX.EQ.0
+!     A grid point without wind whose update reads only spectra without
+!     waves stays without waves, so it is left out (see CALM_STENCIL).
+   CALM_ON = PNUMS(PNUMS_FREEZE).GT.0. .AND. NSTATC.EQ.1 .AND. NPTST_ANY.EQ.0
 !     NEED_ACC says whether SWSTPC (or SACCUR) runs after each iteration.
 !     A nonstationary step of one iteration under STOPC reads its result
 !     only for the output of DHSIGN or DRTM01, at a test point, and for
@@ -1159,6 +1185,16 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
    NEED_ACC = .NOT.(NSTATC.EQ.1 .AND. ITERMX.EQ.1 .AND. PNUMS(PNUMS_STOPTY).EQ.1. .AND. &
       .NOT.LDHS .AND. .NOT.FREEZE_ON .AND. NPTST_ANY.EQ.0 .AND. ITEST.LT.10 .AND. &
       .NOT.(MODGAM .AND. ISURF.EQ.6))
+   IF (CALM_ON) THEN
+      IF (ALLOCATED(CALM_DONE)) THEN
+         IF (IT.LE.1 .OR. SIZE(CALM_DONE).NE.MCGRD) DEALLOCATE(CALM_DONE)
+      END IF
+      IF (.NOT.ALLOCATED(CALM_DONE)) THEN
+         ALLOCATE(CALM_DONE(MCGRD))
+         CALM_DONE = .FALSE.
+      END IF
+   END IF
+   NCALM = 0
    ACCUR = 0.
 !     A point counts as settled when its wave height changes a hundred
 !     times less than the stopping criterion of the deck allows, and never
@@ -1166,6 +1202,24 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
 !     default [tol] of 1E-4, and a deck that asks for a stricter [drel]
 !     gets a stricter test.
    FREEZE_TOL = MIN(PNUMS(PNUMS_FREEZE), 0.01*PNUMS(PNUMS_DREL))
+!     A bin counts as empty below the level at which a spectrum with all its
+!     bins at that level has a wave height of FREEZE_TOL. A point that is
+!     left out keeps bins below that level where its update would have put
+!     bins below it as well, so the wave height nowhere changes by more
+!     than about FREEZE_TOL.
+   IF (CALM_ON) THEN
+      CALM_AC1 = ITERMX.GT.1 .OR. PROPSC.EQ.3
+      CALM_EPS = (0.25*FREEZE_TOL)**2 / (FRINTF*DDIR*REAL(MDC)*SUM(SPCSIG(1:MSC)**2))
+      ALLOCATE(CALM_HOT1(MCGRD), CALM_HOT2(MCGRD))
+      CALM_IX1 = 1
+      IF (.NOT.LMXF) CALM_IX1 = 1+IHALOX
+      CALM_IX2 = MXC
+      IF (.NOT.LMXL) CALM_IX2 = MXC-IHALOX
+      CALM_IY1 = 1
+      IF (.NOT.LMYF) CALM_IY1 = 1+IHALOY
+      CALM_IY2 = MYC
+      IF (.NOT.LMYL) CALM_IY2 = MYC-IHALOY
+   END IF
    ALLOCATE(HSAC2(MCGRD))
    ALLOCATE(SACC1(MCGRD))
    ALLOCATE(SACC2(MCGRD))
@@ -1177,6 +1231,17 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
    ALLOCATE(ISLMIN(MCGRD))
    ALLOCATE(NFLIM(MCGRD))
    ALLOCATE(NRSCAL(MCGRD))
+   IF (KSPHER.GT.0) THEN
+      ALLOCATE(SPHER_COS(MXC,MYC), SPHER_TANR(MXC,MYC))
+      DO IY = 1, MYC
+         DO IX = 1, MXC
+            SPHER_COS(IX,IY)  = COS(DEGRAD*(YCGRID(IX,IY)+YOFFS))
+            SPHER_TANR(IX,IY) = TAN(DEGRAD*(YCGRID(IX,IY)+YOFFS)) / REARTH
+         END DO
+      END DO
+   ELSE
+      ALLOCATE(SPHER_COS(0,0), SPHER_TANR(0,0))
+   END IF
 
    IF ( IQUAD .GE. 1) THEN
 !       *** quadruplets ***
@@ -1425,7 +1490,7 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
    !$OMP PARALLEL DEFAULT(SHARED) &
       !$OMP PRIVATE(ITER, SWPDIR, ISWP, IX, IY, II, IJ, IK, THREAD_INDEX) &
       !$OMP PRIVATE(IDCMIN, IDCMAX, ISCMIN, ISCMAX, SPECTRAL_WINDOW, ITERATION_CACHE) &
-      !$OMP PRIVATE(OBST_DIRTY, INOCNT, FBD) &
+      !$OMP PRIVATE(OBST_DIRTY, INOCNT, NCALM_T, CALM_PT, FBD) &
       !$OMP PRIVATE(IP,IDC,ISC,IGP_SWEEP) &
       !$OMP PRIVATE(I1GRD,I2GRD,I1MYC,I2MYC) &
       !$OMP PRIVATE(JDUM,ROW_ACTIVE,STOP_REQUESTED,SWEEP_LAYOUT) &
@@ -1697,6 +1762,7 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
          I1MYC             ,I2MYC                            )
       IF (timing_enabled) CALL SWTSTO(102)
    END IF
+   !$OMP BARRIER
 !
 !     *** To obtain a first estimate of energy density in a    ***
 !     *** gridpoint considered we run the SWAN model (in case  ***
@@ -1711,9 +1777,17 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
    AC2(:,:,1) = 0.
    COMPDA(1,JHS) = 0.
    !$ NTHR_SWEEP = OMP_GET_NUM_THREADS()
+!  With more than one thread per MPI process, threads other than the master
+!  call MPI: the rows of the wavefront sweep, and the reductions in SINGLE
+!  regions (Anderson acceleration) that may run while the master thread
+!  exchanges data. Only MPI_THREAD_MULTIPLE allows that.
+   !$ IF (NTHR_SWEEP.GT.1 .AND. PARLL .AND. .NOT.mpi_backend_thread_multiple) THEN
+      !$ CALL MSGERR (4, 'hybrid MPI+OpenMP needs an MPI library with MPI_THREAD_MULTIPLE')
+      !$ SWCOMP_STOP_REQUESTED = .TRUE.
+   !$ END IF
 !
-   !$ USE_TILED_SWEEP = NTHR_SWEEP.GT.1 .AND. .NOT.PARLL .AND. .NOT.ONED .AND. &
-      !$ KREPTX.EQ.0 .AND. NPTST.EQ.0 .AND. PROPSC.LE.2 .AND. &
+   !$ USE_TILED_SWEEP = NTHR_SWEEP.GT.1 .AND. (.NOT.PARLL .OR. sweep_exchange_is_jacobi) .AND. &
+      !$ .NOT.ONED .AND. KREPTX.EQ.0 .AND. NPTST.EQ.0 .AND. PROPSC.LE.2 .AND. &
       !$ .NOT.(IWIND.EQ.8 .AND. IDRAG.EQ.6) .AND. MXC.GE.10 .AND. MYC.GE.10
    IF ( IWIND.GE.3 .AND. NSTATC.EQ.0 .AND. ICOND.NE.4 ) THEN
 !     --- first guess will be used
@@ -1724,11 +1798,22 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
    !$OMP END MASTER
    !$OMP BARRIER
 !
+   IF (CALM_ON) THEN
+      !$OMP DO SCHEDULE(STATIC)
+      DO IP = 1, MCGRD
+         IF (CALM_AC1) CALM_HOT1(IP) = ANY(ABS(AC1(:,:,IP)).GT.CALM_EPS)
+         CALM_HOT2(IP) = ANY(ABS(AC2(:,:,IP)).GT.CALM_EPS)
+      END DO
+      !$OMP END DO
+   END IF
+!
    IF (timing_enabled) CALL SWTSTA(103)
    iteration_loop: do ITER = 1, ITERMX
+      IF (SWCOMP_STOP_REQUESTED) EXIT iteration_loop
 
 !       initialise local (thread private) counter for SIP solver          40.31
       INOCNT = 0
+      NCALM_T = 0
 
 !       initialise propagation, generation, dissipation, redistribution,  40.85
 !       leak and radiation stress for each iteration
@@ -2154,6 +2239,15 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
                      !$ IF (IGP_SWEEP .LE. 1) CYCLE
                      !$ IF (COMPDA(IGP_SWEEP, JDP2) .LE. DEPMIN) CYCLE
                      !$ IF (FROZEN(IGP_SWEEP)) CYCLE
+                     !$ IF (CALM_ON) THEN
+                        !$ CALM_PT = CALM_STENCIL(IX, IY, KSX, KSY, CALM_AC1, AC2, COMPDA, KGRPNT, CALM_HOT1, &
+                           !$ CALM_HOT2, CALM_EPS, CALM_IX1, CALM_IX2, CALM_IY1, CALM_IY2)
+                        !$ IF (CALM_PT .AND. CALM_DONE(IGP_SWEEP)) THEN
+                           !$ NCALM_T = NCALM_T + 1
+                           !$ CYCLE
+                        !$ END IF
+                        !$ CALM_DONE(IGP_SWEEP) = CALM_PT
+                     !$ END IF
                      !$ IF (timing_enabled) CALL SWTSTA(104)
                      !$ CALL SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, default_time_context%DT, XIS, &
                         !$ SWTSDA, INOCNT, AC2, COMPDA, SPCDIR, SPCSIG, XYTST, ITER, &
@@ -2181,7 +2275,8 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
                         !$ SNL4, SPECTRAL_POWERS, THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%SOURCE%WCAP, &
                         !$ THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%SOURCE%DIA, &
                         !$ THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%SOURCE%FFT, BALANCE_RESIDUAL, &
-                        !$ TESTFL, RDFSIN)
+                        !$ TESTFL, RDFSIN, SPHER_COS, SPHER_TANR)
+                     !$ IF (CALM_ON) CALM_HOT2(IGP_SWEEP) = ANY(ABS(AC2(:,:,IGP_SWEEP)).GT.CALM_EPS)
                      !$ IF (timing_enabled) CALL SWTSTO(104)
                   !$ END DO
                !$ END DO
@@ -2207,6 +2302,11 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
                !$ TILE_EPOCH = TILE_EPOCH + 1
                !$OMP END CRITICAL(TILE_Q)
             !$ END DO
+            !$OMP BARRIER
+            !$OMP MASTER
+            !$ CALL complete_sweep(ISWP, AC2, KGRPNT, STOP_REQUESTED)
+            !$ IF (STOP_REQUESTED) SWCOMP_STOP_REQUESTED = .TRUE.
+            !$OMP END MASTER
          !$ ELSE
             CALL configure_sweep_layout(SWEEP_LAYOUT, SWPDIR, IX1, IX2, IY1, &
                IY2, KSX, IYSTEP, MXCGL, MYCGL, PARLL, INODE, NPROC)
@@ -2241,8 +2341,8 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
                      SWEEP_LAYOUT%inner_step
                      CALL map_sweep_point(SWEEP_LAYOUT, JDUM, II, &
                         ROW_ACTIVE, IX, IY)
+                     IGP_SWEEP = KGRPNT(IX,IY)
                      IF (NPTST.EQ.0) THEN
-                        IGP_SWEEP = KGRPNT(IX,IY)
                         IF (IGP_SWEEP.LE.1) CYCLE
                         IF (COMPDA(IGP_SWEEP,JDP2).LE.DEPMIN) CYCLE
                         IF (FROZEN(IGP_SWEEP)) CYCLE
@@ -2261,43 +2361,73 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
                      !$ IF ( .NOT.ONED ) THEN
                         !$ LLOCKED = .TRUE.
                         !$ DO WHILE(LLOCKED)
-                           !$OMP ATOMIC READ ACQUIRE
-                           !$ LLOCKED = LLOCK(IX,IY+IYSTEP)
+                           !$ IF (SWEEP_LAYOUT%transpose) THEN
+!                             On a repeating grid the upwind column of the
+!                             first column is the last one, which this sweep
+!                             reaches only later: as in the serial sweep, the
+!                             first column uses its values from before.
+                              !$ IF (IX+KSX.GE.1 .AND. IX+KSX.LE.MXC) THEN
+                                 !$OMP ATOMIC READ ACQUIRE
+                                 !$ LLOCKED = LLOCK(IX+KSX,IY)
+                              !$ ELSE
+                                 !$ LLOCKED = .FALSE.
+                              !$ END IF
+                           !$ ELSE
+                              !$OMP ATOMIC READ ACQUIRE
+                              !$ LLOCKED = LLOCK(IX,IY+IYSTEP)
+                           !$ END IF
                            !$ IF (LLOCKED) THEN
                               !$OMP TASKYIELD
                            !$ ENDIF
                         !$ END DO
                      !$ END IF
 !
-                     IF (timing_enabled) CALL SWTSTA(104)
-                     CALL SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, default_time_context%DT, XIS, &
-                           SWTSDA, INOCNT, AC2, COMPDA, SPCDIR, SPCSIG, XYTST, ITER, &
-                           THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%cgo, &
-                           THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%cgo1, &
-                           THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%cax, &
-                           THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%cay, &
-                           THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%cas, &
-                           THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%cad, &
-                           THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%swmatr, &
-                           THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%lswmat, &
-                           THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%kwave, &
-                           THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%dmw, &
-                           THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%alimw, &
-                           THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%groww, &
-                           ITERATION_CACHE, QTL1, QTL2, SPECTRAL_WINDOW, &
-                           THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%anywnd, &
-                           AC1, IT, XCGRID, YCGRID, KGRPNT, CROSS, &
-                           THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%obredf, &
-                           THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%reflso, &
-                           OBST_DIRTY, FBD, ISLMIN, NFLIM, NRSCAL, &
-                           THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%urmstop, &
-                           THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%cax1, &
-                           THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%cay1, DIFFR, TRIADS, &
-                           SNL4, SPECTRAL_POWERS, THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%SOURCE%WCAP, &
-                           THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%SOURCE%DIA, &
-                           THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%SOURCE%FFT, BALANCE_RESIDUAL, &
-                           TESTFL, RDFSIN)
-                     IF (timing_enabled) CALL SWTSTO(104)
+!                    A point without waves and without input from upwind
+!                    is left out once SWOMPU has updated it from such input
+!                    (CALM_PT then says that it is left out).
+                     CALM_PT = .FALSE.
+                     IF (CALM_ON) THEN
+                        CALM_PT = CALM_STENCIL(IX, IY, KSX, KSY, CALM_AC1, AC2, COMPDA, KGRPNT, CALM_HOT1, &
+                           CALM_HOT2, CALM_EPS, CALM_IX1, CALM_IX2, CALM_IY1, CALM_IY2)
+                        IF (CALM_PT .AND. CALM_DONE(IGP_SWEEP)) THEN
+                           NCALM_T = NCALM_T + 1
+                        ELSE
+                           CALM_DONE(IGP_SWEEP) = CALM_PT
+                           CALM_PT = .FALSE.
+                        END IF
+                     END IF
+                     IF (.NOT.CALM_PT) THEN
+                        IF (timing_enabled) CALL SWTSTA(104)
+                        CALL SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, default_time_context%DT, XIS, &
+                              SWTSDA, INOCNT, AC2, COMPDA, SPCDIR, SPCSIG, XYTST, ITER, &
+                              THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%cgo, &
+                              THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%cgo1, &
+                              THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%cax, &
+                              THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%cay, &
+                              THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%cas, &
+                              THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%cad, &
+                              THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%swmatr, &
+                              THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%lswmat, &
+                              THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%kwave, &
+                              THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%dmw, &
+                              THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%alimw, &
+                              THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%groww, &
+                              ITERATION_CACHE, QTL1, QTL2, SPECTRAL_WINDOW, &
+                              THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%anywnd, &
+                              AC1, IT, XCGRID, YCGRID, KGRPNT, CROSS, &
+                              THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%obredf, &
+                              THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%reflso, &
+                              OBST_DIRTY, FBD, ISLMIN, NFLIM, NRSCAL, &
+                              THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%urmstop, &
+                              THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%cax1, &
+                              THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%cay1, DIFFR, TRIADS, &
+                              SNL4, SPECTRAL_POWERS, THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%SOURCE%WCAP, &
+                              THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%SOURCE%DIA, &
+                              THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%SOURCE%FFT, BALANCE_RESIDUAL, &
+                              TESTFL, RDFSIN, SPHER_COS, SPHER_TANR)
+                        IF (CALM_ON) CALM_HOT2(IGP_SWEEP) = ANY(ABS(AC2(:,:,IGP_SWEEP)).GT.CALM_EPS)
+                        IF (timing_enabled) CALL SWTSTO(104)
+                     END IF
                      IF (mpi_backend_enabled) THEN
                         IF (STPNOW()) SWCOMP_STOP_REQUESTED = .TRUE.
                      END IF
@@ -2323,8 +2453,11 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
             END DO
             !$OMP ENDDO NOWAIT
 
+            !$OMP BARRIER
+            !$OMP MASTER
             CALL complete_sweep(ISWP, AC2, KGRPNT, STOP_REQUESTED)
             IF (STOP_REQUESTED) SWCOMP_STOP_REQUESTED = .TRUE.
+            !$OMP END MASTER
          !$ END IF
 !
 !----------------------------------------------------------------------   40.22
@@ -2334,8 +2467,10 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
          !$OMP BARRIER
       END DO
 
+      !$OMP MASTER
       CALL complete_sweep_iteration(AC2, KGRPNT, STOP_REQUESTED)
       IF (STOP_REQUESTED) SWCOMP_STOP_REQUESTED = .TRUE.
+      !$OMP END MASTER
 !
 !----------------------------------------------------------------------   40.31
 !     Each thread sum contributions to the global INOCNV counter          40.31
@@ -2344,6 +2479,10 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
 !----------------------------------------------------------------------   40.31
       !$OMP ATOMIC
       INOCNV = INOCNV + INOCNT
+      IF (CALM_ON) THEN
+         !$OMP ATOMIC
+         NCALM = NCALM + NCALM_T
+      END IF
 
 !----------------------------------------------------------------------   40.31
 !     Synchronize threads before master thread stores source terms        40.31
@@ -2620,19 +2759,12 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
          END IF
       END IF
 
-!----------------------------------------------------------------------   40.22
-!     End master thread region.                                           40.22
-!----------------------------------------------------------------------   40.22
-      !$OMP END MASTER
-!
 !       --- exchange COMPDA at subdomain interfaces
 !           within distributed-memory environment
 !
       IF (mpi_backend_enabled) THEN
          IF (timing_enabled) CALL SWTSTA(213)
-         DO J = 1, MCMVAR
-            CALL exchange_swan_field(COMPDA(1,J), KGRPNT)
-         ENDDO
+         CALL exchange_swan_fields(COMPDA, MCMVAR, KGRPNT)
          IF (timing_enabled) CALL SWTSTO(213)
          IF (STPNOW()) SWCOMP_STOP_REQUESTED = .TRUE.
       END IF
@@ -2646,6 +2778,11 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
             IF (STPNOW()) SWCOMP_STOP_REQUESTED = .TRUE.
          END IF
       ENDIF
+
+!----------------------------------------------------------------------   40.22
+!     End master thread region.                                           40.22
+!----------------------------------------------------------------------   40.22
+      !$OMP END MASTER
 
 !----------------------------------------------------------------------   40.22
 !     Synchronize threads before checking accuracy and before             40.22
@@ -2721,6 +2858,10 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
 !----------------------------------------------------------------------   40.22
    !$OMP END PARALLEL
 
+   IF (CALM_ON .AND. NCALM.GT.0) WRITE(PRINTF, &
+      "(' NUMERIC FREEZE: ',I0,' updates of grid points without waves left out of time step ',I0)") &
+      NCALM, IT
+
    IF (SWCOMP_STOP_REQUESTED) RETURN
 
 !     Warn when the frequency grid cuts off the spectral peak (a check of
@@ -2780,6 +2921,7 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
    DEALLOCATE(ISLMIN)
    DEALLOCATE(NFLIM)
    DEALLOCATE(NRSCAL)
+   DEALLOCATE(SPHER_COS, SPHER_TANR)
    DEALLOCATE(MEMNL4)
    DEALLOCATE(MEMBRG)
    DEALLOCATE(MEMQCM)
@@ -2805,7 +2947,8 @@ SUBROUTINE SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, DT, XIS, SWTSDA, INOCNV, 
       SPCSIG, XYTST, ITER, CGO, CGO1, CAX, CAY, CAS, CAD, SWMATR, LSWMAT, KWAVE, DMW, ALIMW, GROWW, &
       ITERATION_CACHE, QTL1, QTL2, WINDOW, ANYWND, AC1, IT, XCGRID, YCGRID, KGRPNT, CROSS, OBREDF, &
       REFLSO, OBST_DIRTY, FBD, ISLMIN, NFLIM, NRSCAL, URMSTOP, CAX1, CAY1, DIFFR, TRIADS, SNL4, SPECTRAL_POWERS, &
-      WCAP_WORKSPACE, DIA_WORKSPACE, FFT_WORKSPACE, BALANCE_RESIDUAL, TESTFL, RDFSIN)
+      WCAP_WORKSPACE, DIA_WORKSPACE, FFT_WORKSPACE, BALANCE_RESIDUAL, TESTFL, RDFSIN, &
+      SPHER_COS, SPHER_TANR)
 
 !************************************************************************
 
@@ -3101,6 +3244,7 @@ SUBROUTINE SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, DT, XIS, SWTSDA, INOCNV, 
    LOGICAL, INTENT(OUT) :: TESTFL
    LOGICAL, INTENT(INOUT) :: OBST_DIRTY
    REAL, INTENT(INOUT) :: RDFSIN(100)
+   REAL, INTENT(IN) :: SPHER_COS(:,:), SPHER_TANR(:,:)
    TYPE(iteration_cache_t) :: ITERATION_CACHE
    TYPE(diffraction_state_t), INTENT(IN) :: DIFFR
    TYPE(triad_state_t), INTENT(INOUT) :: TRIADS
@@ -3671,7 +3815,7 @@ SUBROUTINE SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, DT, XIS, SWTSDA, INOCNV, 
    OLD_DEP_SAME = .NOT.DYNDEP .AND. IMUD.NE.1 .AND. prop_cache_valid
    SL_SAME_LEVELS = PROPSL.EQ.3 .AND. NSTATC.GT.0 .AND. OLD_DEP_SAME .AND. &
       ICUR.EQ.0 .AND. .NOT.TESTFL
-   DIRECT_ADV = .NOT.FULL_SPROXY .AND. KSPHER.EQ.0 .AND. IDIFFR.EQ.0 .AND. &
+   DIRECT_ADV = .NOT.FULL_SPROXY .AND. IDIFFR.EQ.0 .AND. &
       MDC.LE.256 .AND. .NOT.BUDGET_AT(st_kc(1)) .AND. &
       (PROPSL.EQ.3 .OR. (PROPSL.EQ.2 .AND. ICUR.EQ.0) .OR. &
       (PROPSL.EQ.1 .AND. NUMOBS.EQ.0))
@@ -3717,7 +3861,7 @@ SUBROUTINE SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, DT, XIS, SWTSDA, INOCNV, 
          SWPDIR         ,DIFFR &
          ,st_kc,st_nm,SL_SAME_LEVELS &
          , TESTFL)
-   ELSE IF (ICUR.EQ.0 .AND. KSPHER.EQ.0) THEN
+   ELSE IF (ICUR.EQ.0) THEN
       CALL SPROXY (CAX            , &
          CAY            ,CGO            ,SPCDIR(1,2)    , &
          SPCDIR(1,3)    ,COMPDA(1,JVX2) ,COMPDA(1,JVY2) , &
@@ -3737,7 +3881,12 @@ SUBROUTINE SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, DT, XIS, SWTSDA, INOCNV, 
 !     --- compute geometric quantities due to curvilinear grid            40.41
 !
    IF (timing_enabled) CALL SWTSTA(112)
-   CALL SWGEOM ( RDX, RDY, XCGRID, YCGRID, SWPDIR, st_ix, st_iy, st_kc, st_nm, st_co, TESTFL )
+   IF (KSPHER.GT.0) THEN
+      CALL SWGEOM ( RDX, RDY, XCGRID, YCGRID, SWPDIR, st_ix, st_iy, st_kc, st_nm, st_co, TESTFL, &
+         COS_LAT=SPHER_COS )
+   ELSE
+      CALL SWGEOM ( RDX, RDY, XCGRID, YCGRID, SWPDIR, st_ix, st_iy, st_kc, st_nm, st_co, TESTFL )
+   END IF
    IF (timing_enabled) CALL SWTSTO(112)
 !
 !     *** compute minimum and maximum counter (IDCMIN and ***
@@ -3777,7 +3926,7 @@ SUBROUTINE SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, DT, XIS, SWTSDA, INOCNV, 
                ID_LO=WINDOW%IDDLOW-1, ID_HI=WINDOW%IDDTOP+1)
          END IF
       ELSE
-         IF (ICUR.EQ.0 .AND. KSPHER.EQ.0 .AND. WINDOW%ISSTOP.GE.2) THEN
+         IF (ICUR.EQ.0 .AND. WINDOW%ISSTOP.GE.2) THEN
             CALL SPROXY (CAX            , &
                CAY            ,CGO            ,SPCDIR(1,2)    , &
                SPCDIR(1,3)    ,COMPDA(1,JVX2) ,COMPDA(1,JVY2) , &
@@ -3831,11 +3980,21 @@ SUBROUTINE SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, DT, XIS, SWTSDA, INOCNV, 
 !        *** compute the change of propagation velocity CAD   ***
 !        *** due to the use of spherical coordinates          ***
 
-      CALL DSPHER (CAD                ,CAX            , &
-         CAY                , &
-         LSWMAT(1,1,JABIN)  ,YCGRID         , &
-         SPCDIR(1,2)        ,SPCDIR(1,3)    , &
-         st_ix(1),st_iy(1))
+      IF (IDIFFR.EQ.0) THEN
+         CALL DSPHER (CAD                ,CAX            , &
+            CAY                , &
+            LSWMAT(1,1,JABIN)  ,YCGRID         , &
+            SPCDIR(1,2)        ,SPCDIR(1,3)    , &
+            st_ix(1),st_iy(1), &
+            WINDOW=WINDOW, CGO=CGO, UX2=COMPDA(1,JVX2), UY2=COMPDA(1,JVY2), &
+            st_kc1=st_kc(1), TAN_LAT_R=SPHER_TANR)
+      ELSE
+         CALL DSPHER (CAD                ,CAX            , &
+            CAY                , &
+            LSWMAT(1,1,JABIN)  ,YCGRID         , &
+            SPCDIR(1,2)        ,SPCDIR(1,3)    , &
+            st_ix(1),st_iy(1), TAN_LAT_R=SPHER_TANR)
+      END IF
    ENDIF
    IF (timing_enabled) CALL SWTSTO(114)
 
@@ -3986,7 +4145,7 @@ SUBROUTINE SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, DT, XIS, SWTSDA, INOCNV, 
 
                IF (LINK(1) .NE. 0 .OR. LINK(2) .NE. 0) THEN
                   OBST_DIRTY = .TRUE.
-                  IF (.NOT.FULL_SPROXY .AND. ICUR.EQ.0 .AND. KSPHER.EQ.0) THEN
+                  IF (.NOT.FULL_SPROXY .AND. ICUR.EQ.0) THEN
                      CALL SPROXY (CAX, CAY, CGO, SPCDIR(1,2), SPCDIR(1,3), COMPDA(1,JVX2), &
                         COMPDA(1,JVY2), SWPDIR, DIFFR, st_kc, st_nm, SL_SAME_LEVELS, TESTFL, &
                         IC_FIRST=1, IC_LAST=1)
@@ -4251,6 +4410,73 @@ SUBROUTINE SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, DT, XIS, SWTSDA, INOCNV, 
 !     End of the subroutine SWOMPU
    RETURN
 end subroutine SWOMPU
+
+!     Says whether grid point (IX,IY) is without waves and without wind, and
+!     its update in this sweep reads only spectra without waves, so that
+!     SWOMPU would leave it without waves. A spectrum is without waves when
+!     no bin exceeds EPS. The update reads the new action density of the
+!     point and of the upwind points of the widest stencil (three in each
+!     direction, as in S&L) and the old action density of the point and its
+!     four neighbours; all of these are final when the point is reached.
+!     The old action density is AC1, or with one iteration per time step
+!     and no S&L (HAVE_AC1 false) AC2 itself before the update; the two
+!     downstream neighbours are only updated after this point.
+!     HOT1 and HOT2 say which points have a bin above EPS in AC1 and AC2;
+!     points in the halo of another process are looked at directly, as an
+!     exchange can change them. Every source term vanishes with the
+!     spectrum, except the input by wind, so a point with wind is never
+!     calm.
+LOGICAL FUNCTION CALM_STENCIL(IX, IY, KSX, KSY, HAVE_AC1, AC2, COMPDA, KGRPNT, HOT1, HOT2, &
+   EPS, IXI1, IXI2, IYI1, IYI2)
+   USE swan_computational_grid, ONLY: MXC, MYC, MCGRD
+   USE swan_spectral_grid, ONLY: MDC, MSC
+   USE swan_compda_layout, ONLY: MCMVAR, JWX2, JWY2
+   USE swan_physics_selection, ONLY: IWIND, U10
+   USE swan_input_grids, ONLY: VARWI
+   USE swan_spherical_geometry, ONLY: KREPTX
+   INTEGER, INTENT(IN) :: IX, IY, KSX, KSY, IXI1, IXI2, IYI1, IYI2
+   REAL, INTENT(IN) :: AC2(MDC,MSC,MCGRD), COMPDA(MCGRD,MCMVAR), EPS
+   INTEGER, INTENT(IN) :: KGRPNT(MXC,MYC)
+   LOGICAL, INTENT(IN) :: HAVE_AC1, HOT1(MCGRD), HOT2(MCGRD)
+   INTEGER :: K, JX, JY, IP, IDIR
+
+   CALM_STENCIL = .FALSE.
+   IF (IWIND.GT.0) THEN
+      IF (VARWI) THEN
+         IP = KGRPNT(IX,IY)
+         IF (COMPDA(IP,JWX2).NE.0. .OR. COMPDA(IP,JWY2).NE.0.) RETURN
+      ELSE
+         IF (U10.NE.0.) RETURN
+      END IF
+   END IF
+   DO IDIR = 1, 2
+      DO K = -1, 3
+         IF (IDIR.EQ.2 .AND. K.EQ.0) CYCLE
+         IF (IDIR.EQ.1) THEN
+            JX = IX + K*KSX
+            JY = IY
+            IF (KREPTX.GT.0) JX = 1 + MODULO(JX-1, MXC)
+         ELSE
+            JX = IX
+            JY = IY + K*KSY
+         END IF
+         IF (JX.LT.1 .OR. JX.GT.MXC .OR. JY.LT.1 .OR. JY.GT.MYC) CYCLE
+         IP = KGRPNT(JX,JY)
+         IF (IP.LE.1) CYCLE
+         IF (HAVE_AC1) THEN
+            IF (HOT1(IP)) RETURN
+            IF (K.LT.0) CYCLE
+         END IF
+         IF (JX.LT.IXI1 .OR. JX.GT.IXI2 .OR. JY.LT.IYI1 .OR. JY.GT.IYI2) THEN
+            IF (ANY(ABS(AC2(:,:,IP)).GT.EPS)) RETURN
+         ELSE
+            IF (HOT2(IP)) RETURN
+         END IF
+      END DO
+   END DO
+   CALM_STENCIL = .TRUE.
+END FUNCTION CALM_STENCIL
+
 !****************************************************************
 
 SUBROUTINE SWPRSET (SPCSIG,SPCDIR,TCOLL)
@@ -4935,12 +5161,12 @@ SUBROUTINE SACCUR (DEP2       ,KGRPNT     , &
    IF ( LMYF ) THEN
       IY1 = I1MYC
    ELSE
-      IY1 = 1+IHALOY
+      IY1 = MAX(I1MYC, 1+IHALOY)
    END IF
    IF ( LMYL ) THEN
       IY2 = I2MYC
    ELSE
-      IY2 = MYC-IHALOY
+      IY2 = MIN(I2MYC, MYC-IHALOY)
    END IF
 
 !     *** If the computation is non steady : check the gridpoints ***
@@ -5334,12 +5560,12 @@ SUBROUTINE INSAC (AC2      ,SPCSIG   ,DEP2     , &
    IF ( LMYF ) THEN
       IY1 = I1MYC
    ELSE
-      IY1 = 1+IHALOY
+      IY1 = MAX(I1MYC, 1+IHALOY)
    END IF
    IF ( LMYL ) THEN
       IY2 = I2MYC
    ELSE
-      IY2 = MYC-IHALOY
+      IY2 = MIN(I2MYC, MYC-IHALOY)
    END IF
 
    do IX = IX1, IX2
@@ -10489,12 +10715,12 @@ SUBROUTINE SWSTPC ( HSACC0, HSACC1, HSACC2, SACC0 , SACC1, &
    IF ( LMYF ) THEN
       IY1 = I1MYC
    ELSE
-      IY1 = 1+IHALOY
+      IY1 = MAX(I1MYC, 1+IHALOY)
    END IF
    IF ( LMYL ) THEN
       IY2 = I2MYC
    ELSE
-      IY2 = MYC-IHALOY
+      IY2 = MIN(I2MYC, MYC-IHALOY)
    END IF
 
 !     --- store Hs and Tm as old values and count number of wet grid points

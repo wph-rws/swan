@@ -3,8 +3,10 @@ module swan_sweep_exchange_backend
    use swan_computational_grid, only: MCGRD, MXC, MYC
    use M_PARALL, only: IBLKAD, PARLL, SWMPI_CHECK, SWREAL
    use swan_mpi_backend, only: mpi_backend_enabled, mpi_backend_irecv_real, &
-      mpi_backend_isend_real, mpi_backend_wait_all
-   use swan_parallel, only: SWEXCHG_WFR, SWRECVAC, SWSENDAC
+      mpi_backend_isend_real, mpi_backend_receive_real_matrix, &
+      mpi_backend_receive_real_vector, mpi_backend_send_real_matrix, &
+      mpi_backend_send_real_vector, mpi_backend_wait_all
+   use swan_parallel, only: SWEXCHG_WFR
    use swan_service_interfaces, only: STPNOW, SWTSTA, SWTSTO
    use swan_spectral_grid, only: MDC, MSC
    implicit none(type, external)
@@ -27,7 +29,7 @@ module swan_sweep_exchange_backend
 
    public :: complete_sweep, complete_sweep_iteration
    public :: configure_sweep_layout, configured_sweep_direction
-   public :: exchange_swan_field, map_sweep_point
+   public :: exchange_swan_field, exchange_swan_fields, map_sweep_point
    public :: propagation_stencil_length
    public :: receive_sweep_row, send_sweep_row
 
@@ -158,62 +160,138 @@ subroutine receive_sweep_row(layout, row_token, sweep_direction, stencil, &
    action_density, group_points, stop_requested)
    type(sweep_layout_t), intent(in) :: layout
    integer, intent(in) :: row_token, sweep_direction, stencil
-   real, intent(inout) :: action_density(*)
-   integer, intent(in) :: group_points(*)
+   real, intent(inout) :: action_density(MDC,MSC,MCGRD)
+   integer, intent(in) :: group_points(MXC,MYC)
    logical, intent(out) :: stop_requested
 
-   integer :: offset, row
+   integer, parameter :: ipr(2,4) = reshape((/2,4, 2,3, 1,3, 1,4/), (/2,4/))
+   integer :: offset, row, ip, nact, ip_list(3), inb, ipnb, idom, tag, ierr, k
+   real, allocatable :: buf(:)
+   integer :: stride
 
    stop_requested = .false.
-   if (.not.mpi_backend_enabled) return
+   if (.not.mpi_backend_enabled .or. .not.PARLL) return
    row = row_token - layout%node + 1
-   if (timing_enabled) call SWTSTA(213)
-   if (.not.layout%transpose) then
-      do offset = stencil, 1, -1
-         call SWRECVAC(action_density, &
-            layout%inner_first-offset*layout%inner_step, row, &
-            sweep_direction, group_points)
-      end do
-   else
-      do offset = stencil, 1, -1
-         call SWRECVAC(action_density, row, &
-            layout%inner_first-offset*layout%inner_step, &
-            sweep_direction, group_points)
-      end do
-   end if
-   if (timing_enabled) call SWTSTO(213)
-   stop_requested = STPNOW()
+!  Each row has its own tag, so that the rows that several threads send at
+!  the same time are not confused. MPI only guarantees tags up to 32767;
+!  rows 32000 apart are never in flight together.
+   tag = 100 + mod(row, 32000)
+   stride = MDC * MSC
+   do inb = 1, IBLKAD(1)
+      ipnb = IBLKAD(3*inb)
+      if (ipnb == ipr(1,sweep_direction) .or. ipnb == ipr(2,sweep_direction)) then
+         nact = 0
+         if (.not.layout%transpose) then
+            do offset = stencil, 1, -1
+               ip = group_points(layout%inner_first-offset*layout%inner_step, row)
+               if (ip > 1) then
+                  nact = nact + 1
+                  ip_list(nact) = ip
+               end if
+            end do
+         else
+            do offset = stencil, 1, -1
+               ip = group_points(row, layout%inner_first-offset*layout%inner_step)
+               if (ip > 1) then
+                  nact = nact + 1
+                  ip_list(nact) = ip
+               end if
+            end do
+         end if
+         if (nact == 0) cycle
+         if (timing_enabled) call SWTSTA(213)
+         idom = IBLKAD(3*inb-1)
+         if (nact == 1) then
+            call mpi_backend_receive_real_matrix(action_density(:,:,ip_list(1)), &
+               stride, SWREAL, idom-1, tag, ierr)
+            call SWMPI_CHECK(ierr, 'MPI_RECV')
+         else
+            if (.not.allocated(buf)) allocate(buf(stride*nact))
+            call mpi_backend_receive_real_vector(buf, stride*nact, SWREAL, &
+               idom-1, tag, ierr)
+            call SWMPI_CHECK(ierr, 'MPI_RECV')
+            if (.not.STPNOW()) then
+               do k = 1, nact
+                  action_density(:,:,ip_list(k)) = &
+                     reshape(buf((k-1)*stride+1:k*stride), (/MDC, MSC/))
+               end do
+            end if
+         end if
+         if (timing_enabled) call SWTSTO(213)
+         if (STPNOW()) then
+            stop_requested = .true.
+            return
+         end if
+      end if
+   end do
 end subroutine receive_sweep_row
 
 subroutine send_sweep_row(layout, row_token, sweep_direction, stencil, &
    action_density, group_points, stop_requested)
    type(sweep_layout_t), intent(in) :: layout
    integer, intent(in) :: row_token, sweep_direction, stencil
-   real, intent(inout) :: action_density(*)
-   integer, intent(in) :: group_points(*)
+   real, intent(inout) :: action_density(MDC,MSC,MCGRD)
+   integer, intent(in) :: group_points(MXC,MYC)
    logical, intent(out) :: stop_requested
 
-   integer :: offset, row
+   integer, parameter :: ips(2,4) = reshape((/1,3, 1,4, 2,4, 2,3/), (/2,4/))
+   integer :: offset, row, ip, nact, ip_list(3), inb, ipnb, idom, tag, ierr, k
+   real, allocatable :: buf(:)
+   integer :: stride
 
    stop_requested = .false.
-   if (.not.mpi_backend_enabled) return
+   if (.not.mpi_backend_enabled .or. .not.PARLL) return
    row = row_token - layout%node + 1
-   if (timing_enabled) call SWTSTA(213)
-   if (.not.layout%transpose) then
-      do offset = stencil-1, 0, -1
-         call SWSENDAC(action_density, &
-            layout%inner_last-offset*layout%inner_step, row, &
-            sweep_direction, group_points)
-      end do
-   else
-      do offset = stencil-1, 0, -1
-         call SWSENDAC(action_density, row, &
-            layout%inner_last-offset*layout%inner_step, &
-            sweep_direction, group_points)
-      end do
-   end if
-   if (timing_enabled) call SWTSTO(213)
-   stop_requested = STPNOW()
+!  Same tag per row as in receive_sweep_row.
+   tag = 100 + mod(row, 32000)
+   stride = MDC * MSC
+   do inb = 1, IBLKAD(1)
+      ipnb = IBLKAD(3*inb)
+      if (ipnb == ips(1,sweep_direction) .or. ipnb == ips(2,sweep_direction)) then
+         nact = 0
+         if (.not.layout%transpose) then
+            do offset = stencil-1, 0, -1
+               ip = group_points(layout%inner_last-offset*layout%inner_step, row)
+               if (ip > 1) then
+                  nact = nact + 1
+                  ip_list(nact) = ip
+               end if
+            end do
+         else
+            do offset = stencil-1, 0, -1
+               ip = group_points(row, layout%inner_last-offset*layout%inner_step)
+               if (ip > 1) then
+                  nact = nact + 1
+                  ip_list(nact) = ip
+               end if
+            end do
+         end if
+         if (nact == 0) cycle
+         if (timing_enabled) call SWTSTA(213)
+         idom = IBLKAD(3*inb-1)
+         if (nact == 1) then
+            call mpi_backend_send_real_matrix(action_density(:,:,ip_list(1)), &
+               stride, SWREAL, idom-1, tag, ierr)
+            call SWMPI_CHECK(ierr, 'MPI_SEND')
+         else
+            if (.not.allocated(buf)) then
+               allocate(buf(stride*nact))
+               do k = 1, nact
+                  buf((k-1)*stride+1:k*stride) = &
+                     reshape(action_density(:,:,ip_list(k)), (/stride/))
+               end do
+            end if
+            call mpi_backend_send_real_vector(buf, stride*nact, SWREAL, &
+               idom-1, tag, ierr)
+            call SWMPI_CHECK(ierr, 'MPI_SEND')
+         end if
+         if (timing_enabled) call SWTSTO(213)
+         if (STPNOW()) then
+            stop_requested = .true.
+            return
+         end if
+      end if
+   end do
 end subroutine send_sweep_row
 
 subroutine exchange_swan_field(field, group_points)
@@ -222,6 +300,68 @@ subroutine exchange_swan_field(field, group_points)
 
    call SWEXCHG_WFR(field, group_points)
 end subroutine exchange_swan_field
+
+!  Exchange all columns of a point-indexed field array (such as COMPDA) with
+!  each neighbouring subdomain in a single non-blocking message per neighbour
+!  instead of one blocking exchange per column.
+subroutine exchange_swan_fields(fields, nfields, group_points)
+   integer, intent(in) :: nfields
+   real, intent(inout) :: fields(MCGRD, nfields)
+   integer, intent(in) :: group_points(MXC*MYC)
+
+   integer, parameter :: tag = 3
+   integer :: neighbour, neighbours, domain, start, count, k, j, ierr
+   integer, allocatable :: first(:), requests(:)
+   real, allocatable :: incoming(:,:), outgoing(:,:)
+
+   if (.not.mpi_backend_enabled .or. .not.PARLL) return
+   neighbours = IBLKAD(1)
+   allocate(first(neighbours+1), requests(2*neighbours))
+   first(1) = 1
+   do neighbour = 1, neighbours
+      start = IBLKAD(3*neighbour+1)
+      first(neighbour+1) = first(neighbour) + IBLKAD(start)
+   end do
+   allocate(incoming(nfields, first(neighbours+1)))
+   allocate(outgoing(nfields, first(neighbours+1)))
+
+   do neighbour = 1, neighbours
+      domain = IBLKAD(3*neighbour-1)
+      start = IBLKAD(3*neighbour+1)
+      count = IBLKAD(start)
+      call mpi_backend_irecv_real(incoming(1, first(neighbour)), &
+         nfields*count, SWREAL, domain-1, tag, requests(neighbour), ierr)
+      call SWMPI_CHECK(ierr, 'MPI_IRECV')
+   end do
+   do neighbour = 1, neighbours
+      domain = IBLKAD(3*neighbour-1)
+      start = IBLKAD(3*neighbour+1)
+      count = IBLKAD(start)
+      do j = 1, nfields
+         do k = 1, count
+            outgoing(j, first(neighbour)+k-1) = &
+               fields(group_points(IBLKAD(start+k)), j)
+         end do
+      end do
+      call mpi_backend_isend_real(outgoing(1, first(neighbour)), &
+         nfields*count, SWREAL, domain-1, tag, &
+         requests(neighbours+neighbour), ierr)
+      call SWMPI_CHECK(ierr, 'MPI_ISEND')
+   end do
+   call mpi_backend_wait_all(2*neighbours, requests, ierr)
+   call SWMPI_CHECK(ierr, 'MPI_WAITALL')
+
+   do neighbour = 1, neighbours
+      start = IBLKAD(3*neighbour+1)
+      count = IBLKAD(start)
+      do j = 1, nfields
+         do k = 1, count
+            fields(group_points(IBLKAD(start+count+k)), j) = &
+               incoming(j, first(neighbour)+k-1)
+         end do
+      end do
+   end do
+end subroutine exchange_swan_fields
 
 subroutine complete_sweep(sweep_index, action_density, group_points, &
    stop_requested)

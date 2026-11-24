@@ -293,14 +293,117 @@ or nonstationary), four broader areas remain unexplored:
    coordinates (`KSPHER > 0`, where `SORDUP` and `SPROSD` fall back to
    scalar paths with extra trigonometry; see
    [vectorization-audit.md](vectorization-audit.md)).
-4. **Nonstationary calm/unchanged point skipping.** `FREEZE` currently
-   applies only to stationary runs. In coastal nonstationary runs with large
+4. **Nonstationary calm/unchanged point skipping.** `FREEZE` previously
+   applied only to stationary runs. In coastal nonstationary runs with large
    sheltered areas (harbours, back-barrier basins or calm periods), every
-   wet point is still updated in full at every time step even when its
-   forcing and neighbours have barely changed. A conservative nonstationary
-   skip criterion (or multi-rate update) could save substantial work on
-   large coastal domains, though it requires careful conservation and
-   accuracy checks.
+   wet point was still updated in full at every time step even when its
+   forcing and neighbours had barely changed. A conservative nonstationary
+   skip criterion saves substantial work on large coastal domains.
+
+**Status (24 November 2026, branch `speed-opportunities`).** Three options
+were implemented and measured against the unmodified baseline `5e8ab66`
+(`gfortran 16.2`, `-O3`, `SWAN_LTO=OFF`, WSL2 with `taskset`):
+
+1. **Spherical coordinates (`KSPHER > 0`) brought to Cartesian speed**
+   (`src/swancom1.f90`, `src/swancom5.f90`): precomputed `COS(lat)` and
+   `TAN(lat)/REARTH` once in `SWCOMP`, enabled the SIMD `DIRECT_ADV` fast
+   path and `SPROXY` caching for `KSPHER > 0` in `STRSXY`, `SORDUP` and
+   `SANDL` (scaling `Y1`/`Y2` by `st_cos(IC)/st_cos(1)` while keeping the
+   exact `KSPHER == 0` Cartesian expression untouched), and windowed `DSPHER`
+   over active directions.
+   - Voordelta 131×141 stationary (8 iters, 1T): spherical dropped from
+     `2.24 s` to `1.84 s` (**1.22× faster**, matching Cartesian `1.96 s`,
+     within 1 ULP `1e-4` m); Cartesian stationary remained byte-identical.
+   - Voordelta 131×141 nonstationary S&L (10 steps, 1T): spherical dropped
+     from `3.62 s` to `2.93 s` (**1.24× faster**, byte-identical to
+     `5e8ab66`); Cartesian nonstationary remained byte-identical.
+   - On `examples/spherical/spherical.swn`, 1–2 iterations match to 0.000 m;
+     after 15 unsettled iterations 2 of 273 points shift by 1 mm (`0.001 m`)
+     from 1-ULP rounding in the fused spherical advection.
+
+2. **Less common physics routes** (`src/swancom4.f90`, `src/swancom5.f90`,
+   `src/SwanBraggScat.f90`):
+   - `FAC3WW`: hoisted spectral-grid interpolation `QTRI1` out of the spatial
+     loop for `ITRIAD = 2, 3`, parallelised `DO IP = 2, MCGRD` with OpenMP
+     for all triad methods (`1, 11, 2, 3, 5`), skipped dry points, and
+     reused per-thread `QTRI2` rows when consecutive points share depth.
+   - `SWFTIM` (`SPB`/`FTIM`): precomputed active-direction spectra and
+     vectorised the inner loop with `!$OMP SIMD` in identical accumulation
+     order.
+   - `SWSNL3` / `SWSNL4` (full-circle DIA and MDIA): inverted frequency and
+     direction loops for unit-stride SIMD on `UE`/`SA1`/`SA2`/`SFNL`.
+   - `DIFPAR`: dropped unused refractive-index outputs from `KSCIP1` and
+     cached dispersion across consecutive points of equal depth.
+   - `SWFBXY` (`SwanBraggScat.f90`): parallelised the grid-point loop with
+     OpenMP.
+   - Measured speedups (all **100% bit-identical** to `5e8ab66`):
+     `triad_spb` **1.21×** (1T: `0.055 s → 0.045 s`) and **1.41×** (4T:
+     `0.057 s → 0.041 s`); `src_fric_madsen` **1.32×** (`0.330 s → 0.249 s`);
+     `src_fric_ripples` **1.31×** (`0.395 s → 0.301 s`); `quad_mdia`
+     **1.07×** (`0.162 s → 0.151 s`).
+
+3. **MPI scaling, hybrid MPI+OpenMP, and nonstationary `FREEZE`**
+   (`src/CMakeLists.txt`, `src/parallel/swan_mpi_backend_*.f90`,
+   `src/parallel/swan_sweep_exchange_backend_*.f90`, `src/swancom1.f90`,
+   `src/swan_numerics.f90`, `src/swanpre1.f90`, `src/swanmain.f90`):
+   - **MPI wavefront + `COMPDA` batching**: replaced the ~45 per-column
+     blocking `COMPDA` halo exchanges at the end of every iteration with one
+     non-blocking `exchange_swan_fields` batch per neighbour; in
+     `receive_sweep_row`/`send_sweep_row`, skipped inactive (`KGRPNT == 1`)
+     boundary points, packed all active stencil points (1–3) per row into a
+     single message (zero-copy when 1 point), and used per-row tags
+     (`100 + MOD(row, 32000)`, within the 32767 that MPI guarantees).
+   - **Hybrid MPI+OpenMP (`-DMPI=ON -DOPENMP=ON`)**: removed the CMake
+     exclusion, initialised MPI with `MPI_INIT_THREAD(MPI_THREAD_MULTIPLE)`
+     when OpenMP is active (with more than one thread per process `SWCOMP`
+     stops with a message when the library does not provide it, since
+     worker threads then call MPI), fixed transposed `LLOCK` dependencies
+     (on a repeating grid the first column does not wait for the last, as in
+     the serial sweep) and
+     `INSAC`/`SACCUR`/`SWSTPC` halo bounds under hybrid execution, and
+     enabled tiled 2D OpenMP sweeps per rank under `JAC=ON`. On Voordelta
+     (16 iters, bit-identical across all modes): pure MPI 6 ranks had a
+     1.33× 1D-strip wavefront critical-path imbalance (`74.6 ms/iter`),
+     whereas hybrid `2 ranks × 3 threads` drops strip imbalance to 1.05× and
+     reaches **`69.7 ms/iter`**, matching pure OpenMP 6T (`70.3 ms/iter`);
+     on 4 workers hybrid `2R × 2T` reaches **`86.7 ms/iter`** (beating both
+     pure OpenMP 4T at `92.7 ms/iter` and pure MPI 4R at `95.0 ms/iter`).
+   - **Nonstationary `NUMERIC FREEZE [tol]`**: on by default like the
+     stationary option, and switched off by `FREEZE 0`. When a sweep reaches
+     a grid point without wind whose spectrum, and every spectrum its update
+     reads, has no bin above the level at which a spectrum with all bins at
+     that level has Hs = `[tol]` m, `SWCOMP` leaves the point out
+     (`CALM_STENCIL`). Because the test is made in the sweep, waves that come
+     in from upwind in the same time step, also after a jump of the boundary
+     with BSBT steps of more than ten cells, wake the point up at once; Hs
+     changes by no more than about `[tol]`. On Voordelta run nonstationary
+     from rest without wind (20 steps of 2 minutes, 4 threads): a third of
+     the point updates left out, `max |dHs| = 0.002 mm`, and a sixth less
+     processor time (under Linux on a busy machine, so no wall-clock time).
+
+**Assessment of Option 4 (`AC2` memory layout refactor) after Options 1–3.**
+Profiling the updated binary (`perf` on Voordelta, 1T) shows:
+
+| Kernel | Cart. Stat. | Spher. Stat. | Cart. Nonstat. S&L | Native stride of `AC2(MDC,MSC,MCGRD)` |
+| --- | ---: | ---: | ---: | --- |
+| `SANDL` / `SORDUP` + `STRSXY` | 8.2% | 7.7% | 25.3% | Unit-stride over `ID` (already optimal) |
+| `SWSNL2` (DIA) | 16.2% | 16.3% | 15.0% | Scratch `UE(IS,ID)`; transpose is ~1% |
+| `SINTGRL` | 13.3% | 12.9% | 8.2% | Unit-stride over `ID` (already optimal) |
+| `STRSD` + `RESCALE` + `SWPSEL` | 15.3% | 15.3% | 16.4% | Unit-stride over `ID` (already optimal) |
+| `SOLMAT_KERNEL` (`SWSIP`) | 6.1% | 5.5% | 5.7% | Runs on thread-local scratch |
+| `__memmove` (all copies incl. `AC1=AC2`) | 5.5% | 5.6% | 5.9% | Mostly `AC1=AC2` & scratch copies |
+| `SBOT` + `SWIND3` + `SWCAP` + `PHILIM` | 10.2% | 10.9% | 9.2% | Unit-stride over `ID` (already optimal) |
+| `SPROSD` | 3.5% | 3.3% | 2.8% | Frequency-shifting math |
+
+*Verdict: Option 4 is **not worthwhile**.* Roughly 60–75% of the hot loops
+already vectorise unit-stride along `ID` — the native fastest index of
+`AC2(MDC, MSC, MCGRD)`. Flipping to `(MSC, MDC, MCGRD)` would touch 726
+references across 35 source files, severely complicate future upstream
+imports, and yield at most 3–5% gross savings on `SWSNL2`/`SPROSD`/`SWSIP`
+while risking regressions in `SANDL`, `SORDUP`, `SINTGRL`, `STRSD` and the
+source terms (where `MSC` is often smaller than `MDC`). Better remaining
+targets are Areas 4–6 (`SETUP2D`, `XNL`, `QCM`) or targeted vectorisation of
+`SINTGRL` and `SANDL` within the existing layout.
 
 ---
 

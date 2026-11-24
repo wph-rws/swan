@@ -27,7 +27,7 @@ module swan_sweep_exchange_backend
 
    public :: complete_sweep, complete_sweep_iteration
    public :: configure_sweep_layout, configured_sweep_direction
-   public :: exchange_swan_field, map_sweep_point
+   public :: exchange_swan_field, exchange_swan_fields, map_sweep_point
    public :: propagation_stencil_length
    public :: receive_sweep_row, send_sweep_row
 
@@ -99,26 +99,26 @@ subroutine receive_sweep_row(layout, row_token, sweep_direction, stencil, &
    action_density, group_points, stop_requested)
    type(sweep_layout_t), intent(in) :: layout
    integer, intent(in) :: row_token, sweep_direction, stencil
-   real, intent(inout) :: action_density(*)
-   integer, intent(in) :: group_points(*)
+   real, intent(inout) :: action_density(MDC,MSC,MCGRD)
+   integer, intent(in) :: group_points(MXC,MYC)
    logical, intent(out) :: stop_requested
 
    stop_requested = .false.
    if (layout%node < 0 .and. row_token + sweep_direction + stencil < 0) &
-      action_density(1) = real(group_points(1))
+      action_density(1,1,1) = real(group_points(1,1))
 end subroutine receive_sweep_row
 
 subroutine send_sweep_row(layout, row_token, sweep_direction, stencil, &
    action_density, group_points, stop_requested)
    type(sweep_layout_t), intent(in) :: layout
    integer, intent(in) :: row_token, sweep_direction, stencil
-   real, intent(inout) :: action_density(*)
-   integer, intent(in) :: group_points(*)
+   real, intent(inout) :: action_density(MDC,MSC,MCGRD)
+   integer, intent(in) :: group_points(MXC,MYC)
    logical, intent(out) :: stop_requested
 
    stop_requested = .false.
    if (layout%node < 0 .and. row_token + sweep_direction + stencil < 0) &
-      action_density(1) = real(group_points(1))
+      action_density(1,1,1) = real(group_points(1,1))
 end subroutine send_sweep_row
 
 subroutine exchange_swan_field(field, group_points)
@@ -127,6 +127,65 @@ subroutine exchange_swan_field(field, group_points)
 
    call SWEXCHG_JAC(field, 0, group_points)
 end subroutine exchange_swan_field
+
+subroutine exchange_swan_fields(fields, nfields, group_points)
+   integer, intent(in) :: nfields
+   real, intent(inout) :: fields(MCGRD, nfields)
+   integer, intent(in) :: group_points(MXC*MYC)
+
+   integer, parameter :: tag = 3
+   integer :: neighbour, neighbours, domain, start, count, k, j, ierr
+   integer, allocatable :: first(:), requests(:)
+   real, allocatable :: incoming(:,:), outgoing(:,:)
+
+   if (.not.mpi_backend_enabled .or. .not.PARLL) return
+   neighbours = IBLKAD(1)
+   allocate(first(neighbours+1), requests(2*neighbours))
+   first(1) = 1
+   do neighbour = 1, neighbours
+      start = IBLKAD(3*neighbour+1)
+      first(neighbour+1) = first(neighbour) + IBLKAD(start)
+   end do
+   allocate(incoming(nfields, first(neighbours+1)))
+   allocate(outgoing(nfields, first(neighbours+1)))
+
+   do neighbour = 1, neighbours
+      domain = IBLKAD(3*neighbour-1)
+      start = IBLKAD(3*neighbour+1)
+      count = IBLKAD(start)
+      call mpi_backend_irecv_real(incoming(1, first(neighbour)), &
+         nfields*count, SWREAL, domain-1, tag, requests(neighbour), ierr)
+      call SWMPI_CHECK(ierr, 'MPI_IRECV')
+   end do
+   do neighbour = 1, neighbours
+      domain = IBLKAD(3*neighbour-1)
+      start = IBLKAD(3*neighbour+1)
+      count = IBLKAD(start)
+      do j = 1, nfields
+         do k = 1, count
+            outgoing(j, first(neighbour)+k-1) = &
+               fields(group_points(IBLKAD(start+k)), j)
+         end do
+      end do
+      call mpi_backend_isend_real(outgoing(1, first(neighbour)), &
+         nfields*count, SWREAL, domain-1, tag, &
+         requests(neighbours+neighbour), ierr)
+      call SWMPI_CHECK(ierr, 'MPI_ISEND')
+   end do
+   call mpi_backend_wait_all(2*neighbours, requests, ierr)
+   call SWMPI_CHECK(ierr, 'MPI_WAITALL')
+
+   do neighbour = 1, neighbours
+      start = IBLKAD(3*neighbour+1)
+      count = IBLKAD(start)
+      do j = 1, nfields
+         do k = 1, count
+            fields(group_points(IBLKAD(start+count+k)), j) = &
+               incoming(j, first(neighbour)+k-1)
+         end do
+      end do
+   end do
+end subroutine exchange_swan_fields
 
 subroutine complete_sweep(sweep_index, action_density, group_points, &
    stop_requested)
