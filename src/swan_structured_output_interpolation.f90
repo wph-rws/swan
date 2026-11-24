@@ -167,6 +167,10 @@ SUBROUTINE SWIPOL (FINP, EXCVAL, XC, YC, MIP, CROSS, FOUTP, &
    IF (ITEST.GE.150) WRITE (PRTEST, &
          "('   XC    , YC  ,', '   JX1, JY1, JX2,  JY2  SX1,  SY1, FOUTP(IP),', '    INDX1  INDX2  INDX3  INDX4')")
 
+   !$OMP PARALLEL DO DEFAULT(SHARED) &
+      !$OMP PRIVATE(IP, OUTSID, JX1, JX2, JY1, JY2, SX1, SX2, SY1, SY2, &
+      !$OMP JX, JY, WW, INDX, JC, SUMWW) &
+      !$OMP SCHEDULE(STATIC) IF(MIP.GE.256 .AND. ITEST.LT.150)
    do IP=1,MIP
       point_interpolation: BLOCK
          IF (XC(IP) .LE. -0.5 .OR. YC(IP) .LE. -0.5) THEN
@@ -255,6 +259,7 @@ SUBROUTINE SWIPOL (FINP, EXCVAL, XC, YC, MIP, CROSS, FOUTP, &
          XC(IP) , YC(IP) ,JX1, JY1, JX2,JY2, (WW(JC),JC=1,4), &
          (INDX(JC), JC=1,4), (FINP(INDX(JC)), JC=1,4)
    end do
+   !$OMP END PARALLEL DO
 
    RETURN
 ! * end of subroutine SWIPOL *
@@ -347,16 +352,15 @@ SUBROUTINE SWOINA (XC, YC, AC2, ACLOC, KGRPNT, DEPXY, CROSS,EXCPT)
    REAL :: SUMWW ! sum of the weights
    INTEGER :: INDX(1:4) ! grid counters for the 4 corners
    INTEGER :: JX(1:4), JY(1:4) ! grid counters for the 4 corners
-   INTEGER :: JC ! corner counter
+   INTEGER :: JC, JC1, NACT, IND1 ! corner counters
    INTEGER, SAVE :: IENT = 0
    INTEGER :: ID, ISIGM, JX1, JX2, JY1, JY2
-   REAL :: SX1, SX2, SY1, SY2
-   CALL STRACE (IENT, 'SWOINA')
+   REAL :: SX1, SX2, SY1, SY2, W1
+   IF (LTRACE) CALL STRACE (IENT, 'SWOINA')
 
    EXCPT = .FALSE.
    WW(1:4) = 0.
    SUMWW = 0.
-   ACLOC = 0.
    JX1 = INT(XC+3.) - 2
    JX2 = JX1+1
    SX2 = XC + 1. - FLOAT(JX1)
@@ -402,65 +406,109 @@ SUBROUTINE SWOINA (XC, YC, AC2, ACLOC, KGRPNT, DEPXY, CROSS,EXCPT)
 
 !      *** Using indirect addressing for AC2   ***
 
-   do ISIGM = 1, MSC
-      do ID  = 1, MDC
-         ACLOC(ID,ISIGM) = 0.
-      end do
-   end do
-
-   IF (.NOT.EXCPT) THEN
-      JX(1) = JX1
-      JY(1) = JY1
-      WW(1) = SX1*SY1
-      JX(2) = JX2
-      JY(2) = JY1
-      WW(2) = SX2*SY1
-      JX(3) = JX1
-      JY(3) = JY2
-      WW(3) = SX1*SY2
-      JX(4) = JX2
-      JY(4) = JY2
-      WW(4) = SX2*SY2
-      DO JC = 1, 4
-         INDX(JC) = KGRPNT(JX(JC),JY(JC))
-         IF (WW(JC).LT.0.01) THEN
+   JX(1) = JX1
+   JY(1) = JY1
+   WW(1) = SX1*SY1
+   JX(2) = JX2
+   JY(2) = JY1
+   WW(2) = SX2*SY1
+   JX(3) = JX1
+   JY(3) = JY2
+   WW(3) = SX1*SY2
+   JX(4) = JX2
+   JY(4) = JY2
+   WW(4) = SX2*SY2
+   DO JC = 1, 4
+      INDX(JC) = KGRPNT(JX(JC),JY(JC))
+      IF (WW(JC).LT.0.01) THEN
+         WW(JC) = 0.
+      ELSE
+         IF (INDX(JC).LE.1) THEN
             WW(JC) = 0.
-         ELSE
-            IF (INDX(JC).LE.1) THEN
-               WW(JC) = 0.
-            ELSE IF (DEPXY(INDX(JC)).LE.DEPMIN) THEN
-!              dry point
-               EXCPT =  .TRUE.
-            ELSE IF (CROSS(JC) .AND. WW(JC).LT.0.999) THEN
-!              obstacle
-               WW(JC) = 0.
-            ENDIF
+         ELSE IF (DEPXY(INDX(JC)).LE.DEPMIN) THEN
+!           dry point
+            EXCPT =  .TRUE.
+         ELSE IF (CROSS(JC) .AND. WW(JC).LT.0.999) THEN
+!           obstacle
+            WW(JC) = 0.
          ENDIF
-      ENDDO
-      SUMWW = SUM(WW(1:4))
-      IF (.NOT.EXCPT) THEN
-         IF (SUMWW.GT.0.01) THEN
-            DO JC = 1, 4
+      ENDIF
+   ENDDO
+   SUMWW = SUM(WW(1:4))
+   IF (.NOT.EXCPT) THEN
+      IF (SUMWW.GT.0.01) THEN
+         NACT = 0
+         JC1  = 0
+         DO JC = 1, 4
+            IF (WW(JC).GT.1.E-6) THEN
+               NACT = NACT + 1
+               IF (NACT.EQ.1) JC1 = JC
+            ENDIF
+         ENDDO
+         IF (NACT.EQ.1) THEN
+            W1   = WW(JC1)
+            IND1 = INDX(JC1)
+            IF (W1.EQ.1. .AND. SUMWW.GE.0.999999) THEN
+               DO ISIGM = 1, MSC
+                  !$OMP SIMD
+                  DO ID = 1, MDC
+                     ACLOC(ID,ISIGM) = AC2(ID,ISIGM,IND1)
+                  ENDDO
+               ENDDO
+            ELSE IF (SUMWW.LT.0.999999) THEN
+               DO ISIGM = 1, MSC
+                  !$OMP SIMD
+                  DO ID = 1, MDC
+                     ACLOC(ID,ISIGM) = (W1*AC2(ID,ISIGM,IND1)) / SUMWW
+                  ENDDO
+               ENDDO
+            ELSE
+               DO ISIGM = 1, MSC
+                  !$OMP SIMD
+                  DO ID = 1, MDC
+                     ACLOC(ID,ISIGM) = W1*AC2(ID,ISIGM,IND1)
+                  ENDDO
+               ENDDO
+            ENDIF
+         ELSE IF (NACT.GT.1) THEN
+            W1   = WW(JC1)
+            IND1 = INDX(JC1)
+            DO ISIGM = 1, MSC
+               !$OMP SIMD
+               DO ID = 1, MDC
+                  ACLOC(ID,ISIGM) = W1*AC2(ID,ISIGM,IND1)
+               ENDDO
+            ENDDO
+            DO JC = JC1 + 1, 4
                IF (WW(JC).GT.1.E-6) THEN
+                  W1   = WW(JC)
+                  IND1 = INDX(JC)
                   DO ISIGM = 1, MSC
+                     !$OMP SIMD
                      DO ID = 1, MDC
                         ACLOC(ID,ISIGM) = ACLOC(ID,ISIGM) + &
-                           WW(JC)*AC2(ID,ISIGM,INDX(JC))
+                           W1*AC2(ID,ISIGM,IND1)
                      ENDDO
                   ENDDO
                ENDIF
             ENDDO
             IF (SUMWW.LT.0.999999) THEN
                DO ISIGM = 1, MSC
+                  !$OMP SIMD
                   DO ID = 1, MDC
                      ACLOC(ID,ISIGM) = ACLOC(ID,ISIGM) / SUMWW
                   ENDDO
                ENDDO
             ENDIF
          ELSE
-            EXCPT =  .TRUE.
+            ACLOC = 0.
          ENDIF
+      ELSE
+         EXCPT =  .TRUE.
+         ACLOC = 0.
       ENDIF
+   ELSE
+      ACLOC = 0.
    ENDIF
    IF (ITEST.GE. 10) WRITE (PRTEST, "(' SWOINA ', 2F9.3, 4(2X, 2I5, F6.3, 1X, I4, 1X, L1), 2X, F6.3)") &
       XC, YC, (JX(JC), JY(JC), WW(JC), INDX(JC), CROSS(JC), JC=1,4), &

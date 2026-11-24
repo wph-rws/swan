@@ -24,7 +24,8 @@
   "single-routine-common": "The COMMON block was used by this one routine only, and every call sets the values before it reads them, so an ordinary local variable does the same job.",
   "split-shared-state": "The upstream shared modules were taken apart: what nobody used was removed, what had one user moved to that user, and the rest went to small modules by topic, each with an owner that clears it between runs (doc/run-state-ownership.md). A variable that sits in exactly one fork module is found automatically.",
   "separate-computation": "Moved out of swancom1 into a module of its own (November 2026). The set-up is a computation of its own: SWCOMP calls it once the wave field is known, and it shares no data with the rest of swan_computation. The routines are otherwise unchanged.",
-  "build-variant": "The routine stays in the file of its upstream name. A build without the feature compiles a second, empty version from another file instead, so that the callers need no switch."
+  "build-variant": "The routine stays in the file of its upstream name. A build without the feature compiles a second, empty version from another file instead, so that the callers need no switch.",
+  "inlined-fifo": "FIFO_ADD, FIFO_EMPTY and FIFO_FIRST were internal helpers of PT_FLD in SwanSpectPart.f90 that wrapped a circular index around the queue. The fork uses a linear queue per flooding level and updates the queue indices inline in PT_FLD."
  },
  "modules": {
   "SWCOMM1": {
@@ -367,6 +368,27 @@
    "reason": "cycle-diagnostics",
    "fork": [
     "src/swan_service_interfaces.f90"
+   ]
+  },
+  "FIFO_ADD": {
+   "status": "replaced",
+   "reason": "inlined-fifo",
+   "by": [
+    "PT_FLD"
+   ]
+  },
+  "FIFO_EMPTY": {
+   "status": "replaced",
+   "reason": "inlined-fifo",
+   "by": [
+    "PT_FLD"
+   ]
+  },
+  "FIFO_FIRST": {
+   "status": "replaced",
+   "reason": "inlined-fifo",
+   "by": [
+    "PT_FLD"
    ]
   },
   "FLFILE": {

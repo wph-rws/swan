@@ -173,6 +173,7 @@ MODULE SWPARTMD
 !     ---
 
    use swan_output_settings, only: OUTPAR
+   use swan_diagnostics_level, only: LTRACE
    IMPLICIT NONE(TYPE, EXTERNAL)
 
 !  5. Argument variables
@@ -228,7 +229,6 @@ SUBROUTINE SWPART ( SPEC, UABS, UDIR, DEPTH, WN, SPCSIG, SPCDIR, &
 !                                                                      *
 !************************************************************************
 
-   USE W3ODATMD, ONLY: WSCUT, FLCOMB
    USE swan_spectral_grid, ONLY: MSC, MDC
 
 !   --|-----------------------------------------------------------|--
@@ -314,14 +314,8 @@ SUBROUTINE SWPART ( SPEC, UABS, UDIR, DEPTH, WN, SPCSIG, SPCDIR, &
 !  7. Local variables
 
    INTEGER, SAVE :: IENT = 0
-   INTEGER                 :: ITH, IMI(MSC*MDC), &
-      IMO(MSC*MDC), IND(MSC*MDC), NP_MAX, &
-      IP, IT(1), INDEX(DIMXP), NWS, &
-      IPW, IPT, ISP
-   INTEGER                 :: PMAP(DIMXP)
-   REAL                    :: ZP(MSC*MDC), ZMIN, ZMAX, Z(MSC*MDC), &
-      FACT
-   REAL                    :: TP(7,DIMXP)
+   INTEGER                 :: ITH
+   REAL                    :: ZP(MSC*MDC)
 
 !  8. Subroutines and functions used
 !
@@ -350,10 +344,7 @@ SUBROUTINE SWPART ( SPEC, UABS, UDIR, DEPTH, WN, SPCSIG, SPCDIR, &
 !/ ------------------------------------------------------------------- /
 ! 0.  Initializations
 
-   CALL STRACE (IENT, 'SWPART')
-
-   NP     = 0
-   XP     = 0.
+   IF (LTRACE) CALL STRACE (IENT, 'SWPART')
 
 ! -------------------------------------------------------------------- /
 ! 1.  Process input spectrum
@@ -363,16 +354,90 @@ SUBROUTINE SWPART ( SPEC, UABS, UDIR, DEPTH, WN, SPCSIG, SPCDIR, &
       ZP(1+(ITH-1)*MSC:ITH*MSC) = SPEC(:,ITH)
    END DO
 
+   CALL SWPART_CORE ( ZP, UABS, UDIR, DEPTH, WN, SPCSIG, SPCDIR, &
+      NP, XP, DIMXP )
+
+   RETURN
+
+!     end of subroutine SWPART
+end subroutine SWPART
+
+!************************************************************************
+!                                                                      *
+SUBROUTINE SWPART_ACLOC ( ACLOC, UABS, UDIR, DEPTH, WN, SPCSIG, &
+   SPCDIR, NP, XP, DIMXP )
+!                                                                      *
+!************************************************************************
+
+   USE swan_spectral_grid, ONLY: MSC, MDC
+
+   IMPLICIT NONE(TYPE, EXTERNAL)
+
+   INTEGER, INTENT(OUT)          :: NP
+   INTEGER, INTENT(IN)           :: DIMXP
+   REAL, INTENT(IN)              :: ACLOC(MDC,MSC), WN(MSC), UABS, &
+      UDIR, DEPTH
+   REAL, INTENT(OUT)             :: XP(7,0:DIMXP)
+   REAL, INTENT(IN)              :: SPCDIR(MDC,6)
+   REAL, INTENT(IN)              :: SPCSIG(MSC)
+
+   INTEGER                       :: IS, ITH
+   REAL                          :: ZP(MSC*MDC)
+
+   DO IS = 1, MSC
+      DO ITH = 1, MDC
+         ZP(IS + (ITH - 1)*MSC) = ACLOC(ITH, IS)
+      END DO
+   END DO
+
+   CALL SWPART_CORE ( ZP, UABS, UDIR, DEPTH, WN, SPCSIG, SPCDIR, &
+      NP, XP, DIMXP )
+
+   RETURN
+end subroutine SWPART_ACLOC
+
+!************************************************************************
+!                                                                      *
+SUBROUTINE SWPART_CORE ( ZP, UABS, UDIR, DEPTH, WN, SPCSIG, SPCDIR, &
+   NP, XP, DIMXP )
+!                                                                      *
+!************************************************************************
+
+   USE W3ODATMD, ONLY: WSCUT, FLCOMB
+   USE swan_spectral_grid, ONLY: MSC, MDC
+
+   IMPLICIT NONE(TYPE, EXTERNAL)
+
+   INTEGER, INTENT(OUT)          :: NP
+   INTEGER, INTENT(IN)           :: DIMXP
+   REAL, INTENT(IN)              :: ZP(MSC*MDC), WN(MSC), UABS, &
+      UDIR, DEPTH
+   REAL, INTENT(OUT)             :: XP(7,0:DIMXP)
+   REAL, INTENT(IN)              :: SPCDIR(MDC,6)
+   REAL, INTENT(IN)              :: SPCSIG(MSC)
+
+   INTEGER                       :: IMI(MSC*MDC), &
+      IMO(MSC*MDC), IND(MSC*MDC), NP_MAX, &
+      IP, IT(1), INDEX(DIMXP), NWS, &
+      IPW, IPT, ISP, NSPC
+   INTEGER                       :: PMAP(DIMXP)
+   REAL                          :: ZMIN, ZMAX, FACT
+   REAL                          :: TP(7,DIMXP)
+
+   NP     = 0
+   XP     = 0.
+   NSPC   = MSC * MDC
+
 ! 1.b Invert spectrum and 'digitize'
 
    ZMIN   = MINVAL ( ZP )
    ZMAX   = MAXVAL ( ZP )
    IF ( ZMAX-ZMIN .LT. 1.E-9 ) RETURN
 
-   Z      = ZMAX - ZP
-
    FACT   = REAL(IHMAX-1) / ( ZMAX - ZMIN )
-   IMI    = MAX ( 1 , MIN ( IHMAX , NINT ( 1. + Z*FACT ) ) )
+   DO ISP = 1, NSPC
+      IMI(ISP) = MAX ( 1 , MIN ( IHMAX , NINT ( 1. + (ZMAX - ZP(ISP))*FACT ) ) )
+   END DO
 
 ! 1.c Sort digitized image
 
@@ -382,7 +447,7 @@ SUBROUTINE SWPART ( SPEC, UABS, UDIR, DEPTH, WN, SPCSIG, SPCDIR, &
 ! 2.  Perform partitioning
 ! 2.a Update nearest neighbor info as needed
 
-   CALL PTNGHB
+   IF ( MK .NE. MSC .OR. MTH .NE. MDC ) CALL PTNGHB
 
 ! 2.b Incremental flooding
 
@@ -419,7 +484,7 @@ SUBROUTINE SWPART ( SPEC, UABS, UDIR, DEPTH, WN, SPCSIG, SPCDIR, &
       IPW    = PMAP(INDEX(1))
       DO IP=2, NWS
          IPT    = PMAP(INDEX(IP))
-         DO ISP=1, MSC*MDC
+         DO ISP=1, NSPC
             IF ( IMO(ISP) .EQ. IPT ) IMO(ISP) = IPW
          END DO
       END DO
@@ -462,15 +527,8 @@ SUBROUTINE SWPART ( SPEC, UABS, UDIR, DEPTH, WN, SPCSIG, SPCDIR, &
       TP(1,IT(1)) = -1.
    END DO
 
-!>      IF (ALLOCATED(NEIGH )) DEALLOCATE(NEIGH )                           41.62
-!
-! -------------------------------------------------------------------- /
-! 4.  End of routine
-
    RETURN
-
-!     end of subroutine SWPART
-end subroutine SWPART
+end subroutine SWPART_CORE
 
 !************************************************************************
 !                                                                      *
@@ -546,9 +604,8 @@ SUBROUTINE PTSORT ( IMI, IND, IHMAX )
 !
 !  7. Local variables
 
-   INTEGER                 :: I, IN, IV
-   INTEGER                 :: NUMV(IHMAX), IADDR(IHMAX), &
-      IORDER(MSC*MDC)
+   INTEGER                 :: I, IN, IV, NSPC
+   INTEGER                 :: NUMV(IHMAX), IADDR(IHMAX)
 
 !  8. Subroutines and functions used
 !
@@ -575,8 +632,9 @@ SUBROUTINE PTSORT ( IMI, IND, IHMAX )
 ! -------------------------------------------------------------------- /
 ! a.  Occurences per height
 
+   NSPC   = MSC * MDC
    NUMV   = 0
-   DO I=1, MSC*MDC
+   DO I=1, NSPC
       NUMV(IMI(I)) = NUMV(IMI(I)) + 1
    END DO
 
@@ -589,20 +647,13 @@ SUBROUTINE PTSORT ( IMI, IND, IHMAX )
    END DO
 
 ! -------------------------------------------------------------------- /
-! c.  Order points
+! c.  Order and sort points directly
 
-   DO I=1, MSC*MDC
+   DO I=1, NSPC
       IV        = IMI(I)
       IN        = IADDR(IV)
-      IORDER(I) = IN
+      IND(IN)   = I
       IADDR(IV) = IN + 1
-   END DO
-
-! -------------------------------------------------------------------- /
-! d.  Sort points
-
-   DO I=1, MSC*MDC
-      IND(IORDER(I)) = I
    END DO
 
    RETURN
@@ -709,7 +760,7 @@ SUBROUTINE PTNGHB
 !
 ! 13. Source text
 
-   CALL STRACE (IENT, 'PTNGHB')
+   IF (LTRACE) CALL STRACE (IENT, 'PTNGHB')
 ! -------------------------------------------------------------------- /
 ! a.  Check on need of processing
 
@@ -917,11 +968,12 @@ SUBROUTINE PT_FLD ( IMI, IND, IMO, ZP, NPART )
 
    INTEGER, SAVE :: IENT = 0
    INTEGER                 :: MASK, INIT, IWSHED, IMD(MSC*MDC), &
-      IC_LABEL, IFICT_PIXEL, M, IH, MSAVE, &
-      IP, I, IPP, IC_DIST, IEMPTY, IPPP, &
+      IC_LABEL, IFICT_PIXEL, M, IH, MSAVE, MEND, NSPC, &
+      IP, I, IPP, IC_DIST, IPPP, &
       JL, JN, IPT, J
-   INTEGER                 :: IQ(MSC*MDC), IQ_START, IQ_END
+   INTEGER                 :: IQ(2*MSC*MDC+1), IQ_START, IQ_END
    REAL                    :: ZPMAX, EP1, DIFF
+   LOGICAL                 :: HAS_WSHED, HAS_ZERO
 
 !  8. Subroutines and functions used
 !
@@ -945,10 +997,11 @@ SUBROUTINE PT_FLD ( IMI, IND, IMO, ZP, NPART )
 !
 ! 13. Source text
 
-   CALL STRACE (IENT, 'PT_FLD')
+   IF (LTRACE) CALL STRACE (IENT, 'PT_FLD')
 ! -------------------------------------------------------------------- /
 ! 0.  Initializations
 
+   NSPC        = MSC * MDC
    MASK        = -2
    INIT        = -1
    IWSHED      =  0
@@ -959,6 +1012,7 @@ SUBROUTINE PT_FLD ( IMI, IND, IMO, ZP, NPART )
 
    IQ_START    =  1
    IQ_END      =  1
+   HAS_WSHED   = .FALSE.
 
    ZPMAX       = MAXVAL ( ZP )
 
@@ -968,7 +1022,11 @@ SUBROUTINE PT_FLD ( IMI, IND, IMO, ZP, NPART )
    M      =  1
 
    DO IH=1, IHMAX
-      MSAVE  = M
+      IF ( M .GT. NSPC ) EXIT
+      IF ( IMI(IND(M)) .NE. IH ) CYCLE
+      MSAVE    = M
+      IQ_START = 1
+      IQ_END   = 1
 
 ! 1.a Pixels at level IH
 
@@ -985,85 +1043,88 @@ SUBROUTINE PT_FLD ( IMI, IND, IMO, ZP, NPART )
 
          DO I=1, NEIGH(9,IP)
             IPP    = NEIGH(I,IP)
-            IF ( (IMO(IPP).GT.0) .OR. (IMO(IPP).EQ.IWSHED) ) THEN
+            IF ( IMO(IPP) .GE. 0 ) THEN
                IMD(IP) = 1
-               CALL FIFO_ADD (IP)
+               IQ(IQ_END) = IP
+               IQ_END = IQ_END + 1
                EXIT
             END IF
          END DO
 
-         IF ( M+1 .GT. MSC*MDC ) THEN
-            EXIT
-         ELSE
-            M = M + 1
-         END IF
+         M = M + 1
+         IF ( M .GT. NSPC ) EXIT
 
       END DO
+      MEND = M - 1
 
 ! 1.b Process the queue
 
-      IC_DIST = 1
-      CALL FIFO_ADD (IFICT_PIXEL)
+      IF ( IQ_START .NE. IQ_END ) THEN
+         IC_DIST = 1
+         IQ(IQ_END) = IFICT_PIXEL
+         IQ_END = IQ_END + 1
 
-      DO
-         CALL FIFO_FIRST (IP)
+         DO
+            IP = IQ(IQ_START)
+            IQ_START = IQ_START + 1
 
 !     Check for end of processing
 
-         IF ( IP .EQ. IFICT_PIXEL ) THEN
-            CALL FIFO_EMPTY (IEMPTY)
-            IF ( IEMPTY .EQ. 1 ) THEN
-               EXIT
-            ELSE
-               CALL FIFO_ADD (IFICT_PIXEL)
-               IC_DIST = IC_DIST + 1
-               CALL FIFO_FIRST (IP)
+            IF ( IP .EQ. IFICT_PIXEL ) THEN
+               IF ( IQ_START .EQ. IQ_END ) THEN
+                  EXIT
+               ELSE
+                  IQ(IQ_END) = IFICT_PIXEL
+                  IQ_END = IQ_END + 1
+                  IC_DIST = IC_DIST + 1
+                  IP = IQ(IQ_START)
+                  IQ_START = IQ_START + 1
+               END IF
             END IF
-         END IF
 
 !     Process queue
 
-         DO I=1, NEIGH(9,IP)
-            IPP = NEIGH(I,IP)
+            DO I=1, NEIGH(9,IP)
+               IPP = NEIGH(I,IP)
 
 !     Check for labeled watersheds or basins
 
-            IF ( (IMD(IPP).LT.IC_DIST) .AND. ( (IMO(IPP).GT.0) .OR. &
-               (IMO(IPP).EQ.IWSHED))) THEN
+               IF ( (IMD(IPP).LT.IC_DIST) .AND. (IMO(IPP).GE.0) ) THEN
 
-               IF ( IMO(IPP) .GT. 0 ) THEN
+                  IF ( IMO(IPP) .GT. 0 ) THEN
 
-                  IF ((IMO(IP) .EQ. MASK) .OR. (IMO(IP) .EQ. &
-                     IWSHED)) THEN
-                     IMO(IP) = IMO(IPP)
-                  ELSE IF (IMO(IP) .NE. IMO(IPP)) THEN
+                     IF ((IMO(IP) .EQ. MASK) .OR. (IMO(IP) .EQ. &
+                        IWSHED)) THEN
+                        IMO(IP) = IMO(IPP)
+                     ELSE IF (IMO(IP) .NE. IMO(IPP)) THEN
+                        IMO(IP) = IWSHED
+                        HAS_WSHED = .TRUE.
+                     END IF
+
+                  ELSE IF (IMO(IP) .EQ. MASK) THEN
+
                      IMO(IP) = IWSHED
+                     HAS_WSHED = .TRUE.
+
                   END IF
 
-               ELSE IF (IMO(IP) .EQ. MASK) THEN
+               ELSE IF ( (IMO(IPP).EQ.MASK) .AND. (IMD(IPP).EQ.0) ) THEN
 
-                  IMO(IP) = IWSHED
+                  IMD(IPP) = IC_DIST + 1
+                  IQ(IQ_END) = IPP
+                  IQ_END = IQ_END + 1
 
                END IF
 
-            ELSE IF ( (IMO(IPP).EQ.MASK) .AND. (IMD(IPP).EQ.0) ) THEN
-
-               IMD(IPP) = IC_DIST + 1
-               CALL FIFO_ADD (IPP)
-
-            END IF
+            END DO
 
          END DO
-
-      END DO
+      END IF
 
 ! 1.c Check for mask values in IMO to identify new basins
 
-      M = MSAVE
-
-      DO
+      DO M = MSAVE, MEND
          IP     = IND(M)
-         IF ( IMI(IP) .NE. IH ) EXIT
          IMD(IP) = 0
 
          IF (IMO(IP) .EQ. MASK) THEN
@@ -1071,20 +1132,22 @@ SUBROUTINE PT_FLD ( IMI, IND, IMO, ZP, NPART )
 ! ... New label for pixel
 
             IC_LABEL = IC_LABEL + 1
-            CALL FIFO_ADD (IP)
-            IMO(IP) = IC_LABEL
+            IQ_START = 1
+            IQ_END   = 2
+            IQ(1)    = IP
+            IMO(IP)  = IC_LABEL
 
 ! ... and all connected to it ...
 
-            DO
-               CALL FIFO_EMPTY (IEMPTY)
-               IF ( IEMPTY .EQ. 1 ) EXIT
-               CALL FIFO_FIRST (IPP)
+            DO WHILE ( IQ_START .NE. IQ_END )
+               IPP = IQ(IQ_START)
+               IQ_START = IQ_START + 1
 
                DO I=1, NEIGH(9,IPP)
                   IPPP   = NEIGH(I,IPP)
                   IF ( IMO(IPPP) .EQ. MASK ) THEN
-                     CALL FIFO_ADD (IPPP)
+                     IQ(IQ_END) = IPPP
+                     IQ_END = IQ_END + 1
                      IMO(IPPP) = IC_LABEL
                   END IF
                END DO
@@ -1093,13 +1156,8 @@ SUBROUTINE PT_FLD ( IMI, IND, IMO, ZP, NPART )
 
          END IF
 
-         IF ( M + 1 .GT. MSC*MDC ) THEN
-            EXIT
-         ELSE
-            M = M + 1
-         END IF
-
       END DO
+      M = MEND + 1
 
    END DO
 
@@ -1108,74 +1166,38 @@ SUBROUTINE PT_FLD ( IMI, IND, IMO, ZP, NPART )
 !     use original input to check which group to affiliate with 0
 !     Soring changes first in IMD to assure symetry in adjustment
 
-   DO J=1, 5
-      IMD    = IMO
-      DO JL=1 , MSC*MDC
-         IPT    = -1
-         IF ( IMO(JL) .EQ. 0 ) THEN
-            EP1    = ZPMAX
-            DO JN=1, NEIGH (9,JL)
-               DIFF   = ABS ( ZP(JL) - ZP(NEIGH(JN,JL)))
-               IF ( (DIFF.LE.EP1) .AND. (IMO(NEIGH(JN,JL)).NE.0) ) THEN
-                  EP1    = DIFF
-                  IPT    = JN
+   IF ( HAS_WSHED ) THEN
+      DO J=1, 5
+         HAS_ZERO = .FALSE.
+         DO JL=1 , NSPC
+            IF ( IMO(JL) .EQ. 0 ) THEN
+               IPT    = -1
+               EP1    = ZPMAX
+               DO JN=1, NEIGH (9,JL)
+                  DIFF   = ABS ( ZP(JL) - ZP(NEIGH(JN,JL)))
+                  IF ( (DIFF.LE.EP1) .AND. (IMO(NEIGH(JN,JL)).NE.0) ) THEN
+                     EP1    = DIFF
+                     IPT    = JN
+                  END IF
+               END DO
+               IF ( IPT .GT. 0 ) THEN
+                  IMD(JL) = IMO(NEIGH(IPT,JL))
+               ELSE
+                  IMD(JL) = 0
+                  HAS_ZERO = .TRUE.
                END IF
-            END DO
-            IF ( IPT .GT. 0 ) IMD(JL) = IMO(NEIGH(IPT,JL))
-         END IF
+            ELSE
+               IMD(JL) = IMO(JL)
+            END IF
+         END DO
+         IMO    = IMD
+         IF ( .NOT. HAS_ZERO ) EXIT
       END DO
-      IMO    = IMD
-      IF ( MINVAL(IMO) .GT. 0 ) EXIT
-   END DO
+   END IF
 
    NPART = IC_LABEL
 
    RETURN
-
-CONTAINS
-!/ ------------------------------------------------------------------- /
-SUBROUTINE FIFO_ADD ( IV )
-
-!     Add point to FIFO queue
-
-   INTEGER, INTENT(IN)      :: IV
-
-   IQ(IQ_END) = IV
-
-   IQ_END = IQ_END + 1
-   IF ( IQ_END .GT. MSC*MDC ) IQ_END = 1
-
-   RETURN
-end subroutine FIFO_ADD
-!/ ------------------------------------------------------------------- /
-SUBROUTINE FIFO_EMPTY ( IEMPTY )
-
-!     Check if queue is empty
-
-   INTEGER, INTENT(OUT)     :: IEMPTY
-
-   IF ( IQ_START .NE. IQ_END ) THEN
-      IEMPTY = 0
-   ELSE
-      IEMPTY = 1
-   END IF
-
-   RETURN
-end subroutine FIFO_EMPTY
-!/ ------------------------------------------------------------------- /
-SUBROUTINE FIFO_FIRST ( IV )
-
-!     Get point out of queue
-
-   INTEGER, INTENT(OUT)     :: IV
-
-   IV = IQ(IQ_START)
-
-   IQ_START = IQ_START + 1
-   IF ( IQ_START .GT. MSC*MDC ) IQ_START = 1
-
-   RETURN
-end subroutine FIFO_FIRST
 
 !     end of subroutine PT_FLD
 end subroutine PT_FLD
@@ -1280,7 +1302,7 @@ SUBROUTINE PTMEAN ( NPI, IMO, ZP, DEPTH, UABS, UDIR, WN, &
       EFPMAX(0:NPI), FCDIR(MDC)
    REAL                    :: SUMFK(MSC,0:NPI), SUMEK(0:NPI)
    REAL                    :: HS, XL, XH, XL2, XH2, EL, EH, DENOM, &
-      SIGP, UPAR, C(MSC), RD, FACT
+      SIGP, UPAR, C(MSC), RD, FACT, WNP(MSC), SIGMID
    REAL                    :: DS
 
 !  8. Subroutines and functions used
@@ -1305,7 +1327,7 @@ SUBROUTINE PTMEAN ( NPI, IMO, ZP, DEPTH, UABS, UDIR, WN, &
 !
 ! 13. Source text
 
-   CALL STRACE (IENT, 'PTMEAN')
+   IF (LTRACE) CALL STRACE (IENT, 'PTMEAN')
 ! -------------------------------------------------------------------- /
 ! 1.  Check on need of processing
 
@@ -1356,24 +1378,30 @@ SUBROUTINE PTMEAN ( NPI, IMO, ZP, DEPTH, UABS, UDIR, WN, &
 ! 3.a Integrals
 !     NOTE: Factor DDIR only used in Hs computation
 
+   DO IS = 2, MSC
+      WNP(IS) = WN(IS)**OUTPAR(3)
+   END DO
+
    DO IS=2, MSC
+      DS     = SPCSIG(IS) * FRINTF
+      SIGMID = 0.5*(SPCSIG(IS-1)+SPCSIG(IS))
       DO ITH=1, MDC
          ISP    = IS + (ITH-1)*MSC
+         IF ( ZP(ISP) .EQ. 0. ) CYCLE
          IP     = IMO(ISP)
-         DS     = SPCSIG(IS) * FRINTF
          FACT   = MAX ( 0. , MIN ( 1. , &
-            1.-( FCDIR(ITH) - 0.5*(SPCSIG(IS-1)+SPCSIG(IS)) )/DS) )
+            1.-( FCDIR(ITH) - SIGMID )/DS) )
          SUMF (IS, 0) = SUMF (IS, 0) + ZP(ISP)
          SUMFW(IS, 0) = SUMFW(IS, 0) + ZP(ISP) * FACT
          SUMFX(IS, 0) = SUMFX(IS, 0) + ZP(ISP) * SPCDIR(ITH,2)
          SUMFY(IS, 0) = SUMFY(IS, 0) + ZP(ISP) * SPCDIR(ITH,3)
-         SUMFK(IS, 0) = SUMFK(IS, 0) + ZP(ISP) * WN(IS)**OUTPAR(3)
+         SUMFK(IS, 0) = SUMFK(IS, 0) + ZP(ISP) * WNP(IS)
          IF ( IP .EQ. 0 ) CYCLE
          SUMF (IS,IP) = SUMF (IS,IP) + ZP(ISP)
          SUMFW(IS,IP) = SUMFW(IS,IP) + ZP(ISP) * FACT
          SUMFX(IS,IP) = SUMFX(IS,IP) + ZP(ISP) * SPCDIR(ITH,2)
          SUMFY(IS,IP) = SUMFY(IS,IP) + ZP(ISP) * SPCDIR(ITH,3)
-         SUMFK(IS,IP) = SUMFK(IS,IP) + ZP(ISP) * WN(IS)**OUTPAR(3)
+         SUMFK(IS,IP) = SUMFK(IS,IP) + ZP(ISP) * WNP(IS)
       END DO
    END DO
 !>      SUMF(MSC+1,:) = SUMF(MSC,:) * FACHFE                                41.62 !Tail addition deativated
@@ -1424,7 +1452,9 @@ SUBROUTINE PTMEAN ( NPI, IMO, ZP, DEPTH, UABS, UDIR, WN, &
          / SIGN ( MAX(ABS(DENOM),1.E-15) , DENOM ) )
 
       IF ( NPO .GE. DIMXP ) THEN
+         !$OMP CRITICAL(PTMEAN_ERR)
          WRITE (PRINTF,"(/' *** ERROR IN PTMEAN :'/ '     XP ARRAY TOO SMALL AT PARTITION',I6/)") NPO+1
+         !$OMP END CRITICAL(PTMEAN_ERR)
          RETURN
       END IF
       NPO       = NPO + 1

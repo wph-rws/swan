@@ -3166,9 +3166,9 @@ SUBROUTINE SWOEXA (OQPROC     ,BKC        , &
    INTEGER    MIP
    REAL       XC(MIP)        ,YC(MIP)       ,AC2(MDC,MSC,MCGRD), &
       VOQ(MIP,*)     , &
-      WK(*)          , &
-      CG(*)          ,ACLOC(MDC,MSC), &
-      NE(*)          ,NED(*)        ,DEPXY(MCGRD), ECS(MDC)
+      WK(MSC)        , &
+      CG(MSC)        ,ACLOC(MDC,MSC), &
+      NE(MSC)        ,NED(MSC)      ,DEPXY(MCGRD), ECS(MDC)
    LOGICAL    CROSS(4,MIP)
 
    INTEGER    VOQR(*), BKC, KGRPNT(MXC,MYC)
@@ -3202,18 +3202,22 @@ SUBROUTINE SWOEXA (OQPROC     ,BKC        , &
 
    REAL, ALLOCATABLE :: FLUX(:,:,:), FLOC(:,:)
    REAL, ALLOCATABLE :: EBLOC(:,:)
+   REAL              :: SIG_P(MSC)
 
    LOGICAL    OQPROC(*)
    LOGICAL :: EXCPT, VALID_OUTPUT ! interpolation status for this point
+   LOGICAL :: DO_PART, USE_OMP
    INTEGER    NOSWLL
-   CALL STRACE (IENT, 'SWOEXA')
+   IF (LTRACE) CALL STRACE (IENT, 'SWOEXA')
 
 !     in case of transport of energy, compute the energy flux in all grid points
 !     (energy flux will then be interpolated at output points!)
 
    IF (OQPROC(15).OR.OQPROC(19)) THEN
       IF(.NOT.ALLOCATED(FLUX)) ALLOCATE(FLUX(MDC,MSC,MCGRD))
-      IF(.NOT.ALLOCATED(FLOC)) ALLOCATE(FLOC(MDC,MSC))
+      !$OMP PARALLEL DO DEFAULT(SHARED) &
+         !$OMP PRIVATE(IP, DEPLOC, WK, CG, NE, NED, IS) &
+         !$OMP SCHEDULE(STATIC) IF(MCGRD.GE.64 .AND. .NOT.LTRACE)
       DO IP=1, MCGRD
          DEPLOC = DEPXY(IP)
          CALL KSCIP1 (MSC, SPCSIG, DEPLOC, WK, CG, NE, NED)
@@ -3221,14 +3225,53 @@ SUBROUTINE SWOEXA (OQPROC     ,BKC        , &
             FLUX(:,IS,IP) = CG(IS)*AC2(:,IS,IP)
          ENDDO
       ENDDO
+      !$OMP END PARALLEL DO
    ENDIF
 
 !     in case of surfbeat, allocate help array for interpolation of bound infragravity energy
 
    IF(OQPROC(81).AND..NOT.ALLOCATED(EBLOC)) ALLOCATE(EBLOC(MDC,ntf))
 
+!     prepare partition lookup table once so threads only read NEIGH
+   DO_PART = OQPROC(100).OR.OQPROC(110).OR.OQPROC(120).OR. &
+      OQPROC(130).OR.OQPROC(140).OR.OQPROC(150).OR. &
+      OQPROC(160)
+   IF (DO_PART) THEN
+      DIMXPT = ((MSC+1)/2) * ((MDC-1)/2)
+      CALL PTNGHB
+   ELSE
+      DIMXPT = 0
+   ENDIF
+
+   IF (OQPROC(42) .OR. OQPROC(43)) THEN
+      DO IS = 1, MSC
+         SIG_P(IS) = SPCSIG(IS) ** (OUTPAR(2) + 1.)
+      ENDDO
+   ENDIF
+
+   USE_OMP = (MIP.GE.64) .AND. (.NOT.LTRACE) .AND. (ITEST.LT.10) .AND. &
+      (IOUTES.LT.20) .AND. (.NOT.(LSRFB .AND. OQPROC(81))) .AND. &
+      (OPTG.NE.5 .OR. LCOMPGRD)
+
 !     loop over all output points
 
+   !$OMP PARALLEL DEFAULT(SHARED) &
+      !$OMP PRIVATE(ACLOC, WK, CG, NE, NED, ECS, FLOC, XPT, &
+      !$OMP NP, ITMP1, ID, IDIRM, II, IP, IPT, IPTSW, IS, ISC, ISIGM, &
+      !$OMP ITP, IVTYPE, NOSWLL, UABS, UDIR, A, AHFR, APTAIL, APTOT, &
+      !$OMP CETAIL, CEX, CEY, CGE, CIA, CIAC, CIAS, CIB, CIBC, CIBS, &
+      !$OMP CKTAIL, COSFN1, COSFN2, COSFND, CTAIL, DEP, DEPLOC, DIRDEG, &
+      !$OMP DS, DSIG, DSSW, E1, E2, E3, EAD, EADD, ECTAIL, ECTOT, ED, &
+      !$OMP EDI, EEX, EEY, EFTAIL, EFTOT, EHFR, EKTOT, EMAX, EMAXD, &
+      !$OMP EMAXU, EPTAIL, EPTOT, ESTOT, ETAIL, ETD, ETF, ETOT, FF, &
+      !$OMP FMAX, FMIN, FND, FSWELL, OMEG, OMEG1, OMEG1P, OMEG2, P, &
+      !$OMP PPTAIL, Q, QP, R, SIG, SIG1, SIG2, SIG2P, SIG3, SIGP, &
+      !$OMP SINFN1, SINFN2, SINFND, SKK, STPNS, SX, SY, T, THETA, TM02, &
+      !$OMP TPER, UXD, UXLOC, UYLOC, WLMEAN, XP, YP, EXCPT, VALID_OUTPUT) &
+      !$OMP IF(USE_OMP)
+   IF (OQPROC(15).OR.OQPROC(19)) ALLOCATE(FLOC(MDC,MSC))
+   ALLOCATE(XPT(7,0:DIMXPT))
+   !$OMP DO SCHEDULE(DYNAMIC, 64)
    do IP=1,MIP
       VALID_OUTPUT = .FALSE.
       point_output: BLOCK
@@ -3473,7 +3516,7 @@ SUBROUTINE SWOEXA (OQPROC     ,BKC        , &
                EPTOT = 0.
                DO ID=1, MDC
                   DO IS=1,MSC
-                     SIG2P = SPCSIG(IS) ** (OUTPAR(2)+1.)
+                     SIG2P = SIG_P(IS)
                      APTOT = APTOT + SIG2P * ACLOC(ID,IS)
                      EPTOT = EPTOT + SPCSIG(IS) * SIG2P * ACLOC(ID,IS)
                   ENDDO
@@ -3521,7 +3564,7 @@ SUBROUTINE SWOEXA (OQPROC     ,BKC        , &
                EPTOT = 0.
                DO ID=1, MDC
                   DO IS=1,MSC
-                     SIG2P = SPCSIG(IS) ** (OUTPAR(2)+1.)
+                     SIG2P = SIG_P(IS)
                      APTOT = APTOT + SIG2P * ACLOC(ID,IS)
                      EPTOT = EPTOT + SPCSIG(IS) * SIG2P * ACLOC(ID,IS)
                   ENDDO
@@ -4104,7 +4147,9 @@ SUBROUTINE SWOEXA (OQPROC     ,BKC        , &
                   CETAIL = 1. / (PPTAIL * (1. + PPTAIL * (FRINTH-1.)))
                   PPTAIL = PWTAIL(1) - 1. - 2.*OUTPAR(3)
                   IF (PPTAIL.LE.0.) THEN
+                     !$OMP CRITICAL(SWOEXA_MSGERR)
                      CALL MSGERR (2,'error tail computation')
+                     !$OMP END CRITICAL(SWOEXA_MSGERR)
                   ELSE
                      CKTAIL = 1. / (PPTAIL * (1. + PPTAIL * (FRINTH-1.)))
                      DO ID=1,MDC
@@ -4164,7 +4209,9 @@ SUBROUTINE SWOEXA (OQPROC     ,BKC        , &
                   CETAIL = 1. / (PPTAIL * (1. + PPTAIL * (FRINTH-1.)))
                   PPTAIL = PWTAIL(1) - 1. - 2.*OUTPAR(3)
                   IF (PPTAIL.LE.0.) THEN
+                     !$OMP CRITICAL(SWOEXA_MSGERR)
                      CALL MSGERR (2,'error tail computation')
+                     !$OMP END CRITICAL(SWOEXA_MSGERR)
                   ELSE
                      CKTAIL = 1. / (PPTAIL * (1. + PPTAIL * (FRINTH-1.)))
                      DO ID=1,MDC
@@ -4611,13 +4658,7 @@ SUBROUTINE SWOEXA (OQPROC     ,BKC        , &
 
 !       partitioning output according to Hanson and Phillips (2001)
 
-         IF ( OQPROC(100).OR.OQPROC(110).OR.OQPROC(120).OR. &
-            OQPROC(130).OR.OQPROC(140).OR.OQPROC(150).OR. &
-            OQPROC(160) ) THEN
-!         to achieve minimum storage but guaranteed storage of all        41.62
-!         partitions DIMXPT = ((MSC+1)/2) * ((MDC-1)/2)                   41.62
-            DIMXPT = ((MSC+1)/2) * ((MDC-1)/2)
-            ALLOCATE (XPT(7,0:DIMXPT))
+         IF ( DO_PART ) THEN
             XPT = 0.
 !         compute wind parameters, for partitioning routine               41.62
             UABS = SQRT(VOQ(IP,VOQR(26))**2+VOQ(IP,VOQR(26)+1)**2)
@@ -4625,7 +4666,7 @@ SUBROUTINE SWOEXA (OQPROC     ,BKC        , &
 !          IF (UDIR.LT.360.) UDIR = UDIR + 360.                            41.62   !Check the computation of UDIR. does this work only if comp is NAUT??
 !
 !         compute partitioning and integral parameters per partition      41.62
-            CALL SWPART (TRANSPOSE(ACLOC), UABS, UDIR, VOQ(IP,VOQR(4)), &
+            CALL SWPART_ACLOC (ACLOC, UABS, UDIR, VOQ(IP,VOQR(4)), &
                WK, SPCSIG, SPCDIR, NP, XPT, DIMXPT)
 
 !         requested number of swells
@@ -4723,7 +4764,6 @@ SUBROUTINE SWOEXA (OQPROC     ,BKC        , &
                   ENDDO
                ENDIF
             ENDIF
-            DEALLOCATE (XPT)
          ENDIF
 
          VALID_OUTPUT = .TRUE.
@@ -4743,9 +4783,12 @@ SUBROUTINE SWOEXA (OQPROC     ,BKC        , &
          end do
       END IF
    end do
+   !$OMP END DO
+   IF (ALLOCATED(XPT)) DEALLOCATE(XPT)
+   IF (ALLOCATED(FLOC)) DEALLOCATE(FLOC)
+   !$OMP END PARALLEL
 
    IF (ALLOCATED(FLUX)) DEALLOCATE(FLUX)
-   IF (ALLOCATED(FLOC)) DEALLOCATE(FLOC)
 
    IF (ALLOCATED(EBLOC)) DEALLOCATE(EBLOC)
 
@@ -4891,13 +4934,13 @@ SUBROUTINE SWOEXF (MIP      ,XC       ,YC       ,VOQR     , &
 
    INTEGER MIP, VOQR(*) ,KGRPNT(MXC,MYC)
    INTEGER IONOD(*)
-   REAL    AC2(MDC,MSC,MCGRD), CG(*), DEP2(MCGRD), NE(*), NED(*)
+   REAL    AC2(MDC,MSC,MCGRD), CG(MSC), DEP2(MCGRD), NE(MSC), NED(MSC)
    REAL    HS(MCGRD)
    REAL    SPCDIR(MDC,6)
    REAL    SPCSIG(MSC)
    REAL    XC(MIP), YC(MIP)
    REAL    XCGRID(MXC,MYC), YCGRID(MXC,MYC)
-   REAL    VOQ(MIP,*), WK(*)
+   REAL    VOQ(MIP,*), WK(MSC)
 
 !  5. Parameter variables
 !
@@ -5023,12 +5066,21 @@ SUBROUTINE SWOEXF (MIP      ,XC       ,YC       ,VOQR     , &
 !
 ! 13. Source text
 
-   CALL STRACE (IENT, 'SWOEXF')
+   IF (LTRACE) CALL STRACE (IENT, 'SWOEXF')
 
    IVTYPE = 20
 
 !     loop over all output points
 
+   !$OMP PARALLEL DO DEFAULT(SHARED) &
+      !$OMP PRIVATE(WK, CG, NE, NED, ACWAV, ACWI, ACWJ, ACWX, ACWY, DDET, DDI, &
+      !$OMP DDJ, DDX, DDY, DIX, DIY, DJX, DJY, DS2, DXI, DXJ, DYI, DYJ, &
+      !$OMP DEP, DEPLOC, FX, FY, FXADD, FYADD, NAX, NAY, RRDI, RRDJ, &
+      !$OMP SIG, SXLO, SXUP, SYLO, SYUP, CSLAT, ID, IND1, IND2, IND3, &
+      !$OMP IND4, IND5, IND6, IND7, IND8, IND9, IP, IS, JX, JXLO, JXUP, &
+      !$OMP JY, JYLO, JYUP, ONX, ONY, VALID_FORCE) &
+      !$OMP SCHEDULE(DYNAMIC, 64) &
+      !$OMP IF(MIP.GE.64 .AND. .NOT.LTRACE .AND. ITEST.LT.80 .AND. IOUTES.LT.20)
    do IP=1,MIP
       VALID_FORCE = .FALSE.
       force_point: BLOCK
@@ -5245,51 +5297,69 @@ SUBROUTINE SWOEXF (MIP      ,XC       ,YC       ,VOQR     , &
             end do
          ENDIF
 
-         do ID  = 1, MDC
-            do IS = 1, MSC
-               SIG = SPCSIG(IS)
+         IF (ONX .AND. ONY) THEN
+            do ID  = 1, MDC
+               do IS = 1, MSC
+                  SIG = SPCSIG(IS)
+                  ACWAV = AC2(ID,IS,IND9)
+                  ACWI  = RRDI * (AC2(ID,IS,IND6) - AC2(ID,IS,IND5))
+                  ACWJ  = RRDJ * (AC2(ID,IS,IND8) - AC2(ID,IS,IND7))
+                  ACWX  = ACWI*DIX + ACWJ*DJX
+                  ACWY  = ACWI*DIY + ACWJ*DJY
+                  NAX   = NE(IS) * ACWX + NED(IS) * DDX * ACWAV
+                  NAY   = NE(IS) * ACWY + NED(IS) * DDY * ACWAV
+                  FXADD = - ( (SPCDIR(ID,4) + 1.) * NAX - 0.5 * ACWX + &
+                     SPCDIR(ID,5) * NAY ) * SIG
+                  FYADD = - ( (SPCDIR(ID,6) + 1.) * NAY - 0.5 * ACWY + &
+                     SPCDIR(ID,5) * NAX ) * SIG
+                  FX = FX + SIG * FXADD
+                  FY = FY + SIG * FYADD
+               end do
+            end do
+         ELSE
+            do ID  = 1, MDC
+               do IS = 1, MSC
+                  SIG = SPCSIG(IS)
 
 !           ACWAV is local action density
 
-               IF (ONX.AND.ONY) THEN
-                  ACWAV = AC2(ID,IS,IND9)
-               ELSE IF (ONX) THEN
-                  ACWAV = SYLO * AC2(ID,IS,IND7) + &
-                     SYUP * AC2(ID,IS,IND8)
-               ELSE IF (ONY) THEN
-                  ACWAV = SXLO * AC2(ID,IS,IND5) + &
-                     SXUP * AC2(ID,IS,IND6)
-               ELSE
-                  ACWAV = SXLO * (SYLO * AC2(ID,IS,IND1) + &
-                     SYUP * AC2(ID,IS,IND4)) + &
-                     SXUP * (SYLO * AC2(ID,IS,IND2) + &
-                     SYUP * AC2(ID,IS,IND3))
-               ENDIF
+                  IF (ONX) THEN
+                     ACWAV = SYLO * AC2(ID,IS,IND7) + &
+                        SYUP * AC2(ID,IS,IND8)
+                  ELSE IF (ONY) THEN
+                     ACWAV = SXLO * AC2(ID,IS,IND5) + &
+                        SXUP * AC2(ID,IS,IND6)
+                  ELSE
+                     ACWAV = SXLO * (SYLO * AC2(ID,IS,IND1) + &
+                        SYUP * AC2(ID,IS,IND4)) + &
+                        SXUP * (SYLO * AC2(ID,IS,IND2) + &
+                        SYUP * AC2(ID,IS,IND3))
+                  ENDIF
 
 !           ACWX is X-gradient of local action density, ACWY is Y-gradient
 
-               IF (ONY) THEN
-                  ACWI = RRDI * (AC2(ID,IS,IND6) - &
-                     AC2(ID,IS,IND5))
-               ELSE
-                  ACWI = RRDI * (SYLO * (AC2(ID,IS,IND2) - &
-                     AC2(ID,IS,IND1)) + &
-                     SYUP * (AC2(ID,IS,IND3) - &
-                     AC2(ID,IS,IND4)))
-               ENDIF
-               IF (ONX) THEN
-                  ACWJ = RRDJ * (AC2(ID,IS,IND8) - &
-                     AC2(ID,IS,IND7))
-               ELSE
-                  ACWJ = RRDJ * (SXLO * (AC2(ID,IS,IND4) - &
-                     AC2(ID,IS,IND1)) + &
-                     SXUP * (AC2(ID,IS,IND3) - &
-                     AC2(ID,IS,IND2)))
-               ENDIF
+                  IF (ONY) THEN
+                     ACWI = RRDI * (AC2(ID,IS,IND6) - &
+                        AC2(ID,IS,IND5))
+                  ELSE
+                     ACWI = RRDI * (SYLO * (AC2(ID,IS,IND2) - &
+                        AC2(ID,IS,IND1)) + &
+                        SYUP * (AC2(ID,IS,IND3) - &
+                        AC2(ID,IS,IND4)))
+                  ENDIF
+                  IF (ONX) THEN
+                     ACWJ = RRDJ * (AC2(ID,IS,IND8) - &
+                        AC2(ID,IS,IND7))
+                  ELSE
+                     ACWJ = RRDJ * (SXLO * (AC2(ID,IS,IND4) - &
+                        AC2(ID,IS,IND1)) + &
+                        SXUP * (AC2(ID,IS,IND3) - &
+                        AC2(ID,IS,IND2)))
+                  ENDIF
 
 !           spatial action density gradients:                             30.55
-               ACWX = ACWI*DIX + ACWJ*DJX
-               ACWY = ACWI*DIY + ACWJ*DJY
+                  ACWX = ACWI*DIX + ACWJ*DJX
+                  ACWY = ACWI*DIY + ACWJ*DJY
 
 !           NAX is the derivative of N * Ac.dens.  w.r.t. X
 !           So NAX = @(N*Ac)/@X =Ac*@N/@X +N*@Ac/@X
@@ -5301,19 +5371,20 @@ SUBROUTINE SWOEXF (MIP      ,XC       ,YC       ,VOQR     , &
 !
 !           Anologously for NAY.
 
-               NAX = NE(IS) * ACWX + NED(IS) * DDX * ACWAV
-               NAY = NE(IS) * ACWY + NED(IS) * DDY * ACWAV
-               FXADD = - ( (SPCDIR(ID,4) + 1.) * NAX - 0.5 * ACWX + &
-                  SPCDIR(ID,5) * NAY ) * SIG
-               FYADD = - ( (SPCDIR(ID,6) + 1.) * NAY - 0.5 * ACWY + &
-                  SPCDIR(ID,5) * NAX ) * SIG
+                  NAX = NE(IS) * ACWX + NED(IS) * DDX * ACWAV
+                  NAY = NE(IS) * ACWY + NED(IS) * DDY * ACWAV
+                  FXADD = - ( (SPCDIR(ID,4) + 1.) * NAX - 0.5 * ACWX + &
+                     SPCDIR(ID,5) * NAY ) * SIG
+                  FYADD = - ( (SPCDIR(ID,6) + 1.) * NAY - 0.5 * ACWY + &
+                     SPCDIR(ID,5) * NAX ) * SIG
 
 !           integration
 
-               FX = FX + SIG * FXADD
-               FY = FY + SIG * FYADD
+                  FX = FX + SIG * FXADD
+                  FY = FY + SIG * FYADD
+               end do
             end do
-         end do
+         END IF
 
          FX = RHO * GRAV * FX * DDIR * FRINTF
          FY = RHO * GRAV * FY * DDIR * FRINTF
@@ -5330,6 +5401,7 @@ SUBROUTINE SWOEXF (MIP      ,XC       ,YC       ,VOQR     , &
       END IF
 
    end do
+   !$OMP END PARALLEL DO
 
    RETURN
 !     end of subroutine SWOEXF

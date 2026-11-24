@@ -125,6 +125,74 @@ thread-local scratch) and vectorising the spectral sums can speed up heavy
 output steps by 3 to 6× without changing a printed digit. Buffering ASCII
 and NetCDF writes can reduce I/O stalls on large time series.
 
+**Baseline measurements (24 November 2026, commit `5e8ab66`).** Measured
+under WSL2 (`taskset` on pinned logical CPUs, OpenMP+NetCDF Release build
+with `gfortran 16.2`, `SWAN_LTO=OFF`) on the nonstationary Voordelta deck
+(131 × 141 = 18,471 grid points, 9,072 wet points, 36 directions, 25
+frequencies, 10 steps of 1 min with output at all 11 timestamps):
+
+| Variant | 1 thread total | 1T output | 4 threads total | 4T output | Output share (4T) | Main cost (`perf`) |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| `no_output` (compute only) | 2.79–2.92 s | 0.00 s | 1.23–1.31 s | 0.00 s | 0% | — |
+| `block_nc` (12 quantities, NetCDF) | 3.51 s | 0.60 s | 1.75 s | 0.43 s | 24.8% | `SWOEXA` (14.4% 1T), `SWOINA` (1.3%) |
+| `block_mat` (12 quantities incl. `TRANSP`+`FORCE`, `.mat`) | 4.16 s | 1.37 s | 2.40 s | 1.17 s | 48.8% | `SWOEXA`, `SWOEXF`, `FLUX`, `SWOINA` |
+| `block_ascii` (same, ASCII) | 4.79 s | 2.00 s | 2.82 s | 1.59 s | 56.4% | Same + ASCII formatting (`__printf_fp_buffer`, ~0.4 s) |
+| `partition_nc` (`HSIGN` + `PTHSIGN/PTRTP/PTDIR/PTDSPR`, NetCDF) | 6.09 s | 3.18 s | 3.97 s | 2.66 s | 66.9% | `PT_FLD` (29.6%), `PTSORT` (5.3%), `PTMEAN` (4.9%), `SWPART` (4.3%) |
+| `partition_ascii` (same + `PTWLEN`/`PTWFRAC`, ASCII) | 7.33 s | 4.41 s | 5.44 s | 4.13 s | 75.9% | `SWPART` (~3.2 s) + ASCII writes (~1.2 s) |
+| `spec_2500_ascii` (`FRAME` 50×50, ASCII `.sp2`) | 3.55 s | 0.64 s | 1.90 s | 0.59 s | 30.9% | `WRSPEC` (ASCII formatting) + `SWOINA` |
+| `spec_2500_nc` (`FRAME` 50×50, NetCDF `.nc`) | 2.96 s | 0.04 s | 1.24 s | ~0.0 s | ~0–3% | NetCDF spectral writes are already negligible |
+
+NetCDF writing itself takes almost no time here; the bottleneck is serial
+computation of output fields (`SWOEXA`, `SWOEXF`, `SWOINA`) and watershed
+partitioning (`SWPART`), plus serial ASCII formatting for `.blk`/`.sp2`.
+
+**Concrete options for Area 3 (minimal to larger):**
+
+1. **Option 1 — OpenMP over output points (`SWOEXA`, `SWOEXF`, `SWIPOL`,
+   `SWPART`) and removal of per-point heap allocations.** Initialise
+   `NEIGH` in `PTNGHB` once before the loop, parallelise `IP = 1 .. MIP`
+   with thread-private scratch (`ACLOC`, `WK`, `CG`, `NE`, `NED`, `XPT`)
+   and safe guards for `LTRACE`/`ITEST`/surfbeat, and remove per-point
+   `ALLOCATE(XPT)` and temporary `TRANSPOSE(ACLOC)`. Expected 2.5–3.5×
+   faster output on 4–6 cores, bit-identical; little single-thread gain.
+2. **Option 2 — Option 1 plus single-thread speedups in `SWPART`, `SWOINA`
+   and `SWOEXA`.** Hoist `WN(IS)**OUTPAR(3)` out of the double loop in
+   `PTMEAN` (currently 1,728 `powf` calls per grid point), inline the FIFO
+   queue operations in `PT_FLD`, fill `ZP` directly without transposing
+   `ACLOC`, remove the redundant `ACLOC = 0.` pass in `SWOINA` and add a
+   direct copy fast path for exact grid points (`COMPGRID` without
+   obstacles), and avoid unnecessary `KSCIP1` work in `SWOEXA`. Expected
+   1.5–2× extra single-thread speedup and 4–6× overall output speedup on
+   4–6 cores while preserving bit-identical output.
+3. **Option 3 — Option 2 plus parallel ASCII formatting (`SBLKPT`,
+   `WRSPEC`).** Format rows/blocks into per-line text buffers in parallel
+   and write sequentially. Cuts the remaining 0.4–1.2 s of ASCII
+   formatting by 2–3× on 4+ cores, at the cost of extra I/O buffer code;
+   no benefit for NetCDF or MATLAB outputs.
+4. **Option 4 — Option 2 (or 3) plus caching `SWOEXC` (`CVMESH`) across
+   time steps and optional `NF90_SYNC` control.** Reuse fixed output point
+   lookups (`XC`, `YC`, `CROSS`, `IONOD`) and `VOQ` buffers across time
+   steps, and make per-step `NF90_SYNC` configurable for slow or networked
+   storage (trading crash-safety of partial `.nc` files for throughput).
+
+**Status (24 November 2026, branch `speed-opportunities`).** Options 1 and 2
+are implemented in `src/swanout1.f90`, `src/SwanSpectPart.f90` and
+`src/swan_structured_output_interpolation.f90`. Measured on the same
+nonstationary Voordelta deck (WSL2, `taskset`, OpenMP+NetCDF Release build
+with `gfortran 16.2`, `SWAN_LTO=OFF`, 10 steps / 11 output timestamps):
+
+| Variant | Before (4T out / tot) | After (4T out / tot) | After (6T tot) | Output speedup (4T) | Bit-identical to `5e8ab66` |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `block_mat` (12 quantities incl. `TRANSP`+`FORCE`) | 1.17 s / 2.40 s | 0.24 s / 1.56 s | 1.43 s | 4.9× | Yes (1T, 4T, 6T) |
+| `block_ascii` (same, ASCII) | 1.59 s / 2.82 s | 0.60 s / 1.93 s | 1.79 s | 2.7× | Yes (1T, 4T, 6T) |
+| `partition_nc` (`HSIGN` + 4 partition fields) | 2.66 s / 3.97 s | 0.73 s / 2.06 s | 1.69 s | 3.6× | Yes (1T, 4T, 6T) |
+| `partition_ascii` (`HSIGN` + 6 partition fields) | 4.13 s / 5.44 s | 2.22 s / 3.55 s | 3.15 s | 1.9× | Yes (1T, 4T, 6T) |
+
+On one thread, `partition_nc` output dropped from 3.18 s to 2.25 s (1.4×)
+and `block_mat` output from 1.37 s to 1.04 s (1.3×). What remains in
+`block_ascii` and `partition_ascii` is mostly serial ASCII formatting
+(Option 3).
+
 ---
 
 ## 4. Wave-induced set-up
