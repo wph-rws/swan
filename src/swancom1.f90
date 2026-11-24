@@ -4239,7 +4239,9 @@ SUBROUTINE SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, DT, XIS, SWTSDA, INOCNV, 
          IF (timing_enabled) CALL SWTSTA(119)
          CALL SOLPRE(AC2, SWMATR(1,1,JAOLD), SYSTEM_MATRIX, WINDOW, LSWMAT(1,1,JABIN), IDTOT, ISTOT, &
                SPCSIG, st_kc(1), TESTFL, &
-               SECTOR_ONLY=(WINDOW%exact_sector .AND. FULCIR))
+               SECTOR_ONLY=(WINDOW%exact_sector .AND. FULCIR), &
+               SIP_NEXT=(.NOT.(IREFR.EQ.0 .AND. ITFRE.EQ.0) .AND. (DYNDEP .OR. ICUR.EQ.1) .AND. &
+               INT(PNUMS(PNUMS_SCHEMEFR)).EQ.1))
          IF (timing_enabled) CALL SWTSTO(119)
 
          IF ( IREFR.EQ.0 .AND. ITFRE.EQ.0 ) THEN
@@ -6745,7 +6747,7 @@ end subroutine SINTGRL
 !****************************************************************
 
 SUBROUTINE SOLPRE (AC2, AC2OLD, SYSTEM_MATRIX, WINDOW, ANYBIN, IDTOT, ISTOT, SPCSIG, IGP, TESTFL, &
-      SECTOR_ONLY)
+      SECTOR_ONLY, SIP_NEXT)
 
 !****************************************************************
 
@@ -6838,6 +6840,8 @@ SUBROUTINE SOLPRE (AC2, AC2OLD, SYSTEM_MATRIX, WINDOW, ANYBIN, IDTOT, ISTOT, SPC
 !     TESTFL : whether the grid point is a test point
    LOGICAL, INTENT(IN) :: TESTFL
    LOGICAL, INTENT(IN), OPTIONAL :: SECTOR_ONLY
+!     SIP_NEXT : SWSIP solves the system next
+   LOGICAL, INTENT(IN), OPTIONAL :: SIP_NEXT
    TYPE(system_matrix_t) :: SYSTEM_MATRIX
    TYPE(spectral_window_t) :: WINDOW
    INTEGER, INTENT(IN) :: IGP
@@ -6922,6 +6926,14 @@ SUBROUTINE SOLPRE (AC2, AC2OLD, SYSTEM_MATRIX, WINDOW, ANYBIN, IDTOT, ISTOT, SPC
             END IF
          END DO
       END IF
+   END IF
+!     SWSIP reads the matrix only inside the range of each frequency, and
+!     PHILIM, HJLIM and ADDDIS only the active bins, which SOLPRE_OUTSIDE
+!     leaves as they are. When the active bins are exactly those ranges,
+!     the bins outside them need no equation before SWSIP. ACTION and
+!     SwanTranspAc clear the matrix at the next point.
+   IF (NEED_OUTSIDE .AND. PRESENT(SIP_NEXT)) THEN
+      IF (SIP_NEXT .AND. WINDOW%exact_sector) NEED_OUTSIDE = .FALSE.
    END IF
    IF (NEED_OUTSIDE) THEN
       CALL SOLPRE_OUTSIDE (MDC*MSC, ANYBIN, AC2(1,1,IGP), SYSTEM_MATRIX%imatla, SYSTEM_MATRIX%imatda, &
@@ -9396,13 +9408,18 @@ end subroutine SWSIP
 
 !************************************************************************
 
-SUBROUTINE SWSIP_SAME_RANGE (ND, NS, ID_MIN, ID_MAX, AC2, IMATLA, IMATDA, IMATUA, IMATRA, &
-      IMAT5L, IMAT6U, REPS, MAXIT, INOCNV, IGP, &
+SUBROUTINE SWSIP_SAME_RANGE (ND, NS, ID_MIN, ID_MAX, KLO, KHI, AC2, IMATLA, IMATDA, IMATUA, &
+      IMATRA, IMAT5L, IMAT6U, REPS, MAXIT, INOCNV, IGP, &
       DA, LA, UA, L5, U6, RA, X, CD, CU, C6, R)
 
-!  Fast path of SWSIP for a rectangular non-periodic spectral window
-!  (every frequency 1..NS has the same range ID_MIN..ID_MAX, which holds
-!  at every grid point without a current and at most points with one).
+!  Fast path of SWSIP for a non-periodic spectral window. ID_MIN..ID_MAX
+!  covers the directions of all frequencies 1..NS; frequency S has its own
+!  range, the packed columns KLO(S)..KHI(S) of the ND columns. Without a
+!  current every frequency has the whole range; with one the ranges differ
+!  at most points. A column outside the range of its frequency is packed as
+!  the row x = AC2 with no coupling: it keeps its value, and its neighbours
+!  read it as SIP reads a direction outside the window, as a fixed value.
+!  At the ends of each range the coupling in theta is dropped, as in SIP.
 !
 !  Packs the active ND x NS sector transposed into (0:NS+1, 0:ND+1) arrays
 !  so that the frequency index S is stride-1 (length 20-35, SIMD-friendly)
@@ -9423,6 +9440,7 @@ SUBROUTINE SWSIP_SAME_RANGE (ND, NS, ID_MIN, ID_MAX, AC2, IMATLA, IMATDA, IMATUA
    IMPLICIT NONE(TYPE, EXTERNAL)
 
    INTEGER, INTENT(IN) :: ND, NS, ID_MIN, ID_MAX, MAXIT, IGP
+   INTEGER, INTENT(IN) :: KLO(NS), KHI(NS)
    REAL, INTENT(IN) :: REPS
    INTEGER, INTENT(INOUT) :: INOCNV
    REAL, INTENT(INOUT) :: AC2(MDC,MSC,MCGRD)
@@ -9435,7 +9453,7 @@ SUBROUTINE SWSIP_SAME_RANGE (ND, NS, ID_MIN, ID_MAX, AC2, IMATLA, IMATDA, IMATUA
 
    REAL, PARAMETER :: SMALL = 1.E-15, UNDFLW = 1.E-15
    INTEGER :: NSEG, ISEG, IDFIRST(2), IDLAST(2), OFF(2), SEG_LEN(2)
-   INTEGER :: S, K, K1, K2, W, IT, ICONV, ID
+   INTEGER :: S, K, K1, K2, W, IT, ICONV, ID, KK
    REAL :: BNORM, EPSLIN, UEPS, RNORM, RNORM_PREV, P3, CD_VAL, RV, SIG_MAX
    LOGICAL :: LINE_OK, ABORTED, CONVERGED
 
@@ -9462,7 +9480,14 @@ SUBROUTINE SWSIP_SAME_RANGE (ND, NS, ID_MIN, ID_MAX, AC2, IMATLA, IMATDA, IMATUA
    IF (NSEG.EQ.1) THEN
       ID = IDFIRST(1) - 1
       DO S = 1, NS
-         DO K = 1, ND
+         DO K = 1, KLO(S) - 1
+            CALL OUTSIDE_RANGE(S, K, AC2(ID+K,S,IGP))
+         END DO
+         DO K = KHI(S) + 1, ND
+            CALL OUTSIDE_RANGE(S, K, AC2(ID+K,S,IGP))
+         END DO
+         DO K = KLO(S), KHI(S)
+            X(S,K)  = AC2(ID+K,S,IGP)
             DA(S,K) = IMATDA(ID+K,S)
             LA(S,K) = IMATLA(ID+K,S)
             UA(S,K) = IMATUA(ID+K,S)
@@ -9470,7 +9495,6 @@ SUBROUTINE SWSIP_SAME_RANGE (ND, NS, ID_MIN, ID_MAX, AC2, IMATLA, IMATDA, IMATUA
             U6(S,K) = IMAT6U(ID+K,S)
             RV      = IMATRA(ID+K,S)
             RA(S,K) = RV
-            X(S,K)  = AC2(ID+K,S,IGP)
             BNORM   = BNORM + RV*RV
             SIG_MAX = MAX(SIG_MAX, ABS(L5(S,K)), ABS(U6(S,K)))
          END DO
@@ -9479,25 +9503,35 @@ SUBROUTINE SWSIP_SAME_RANGE (ND, NS, ID_MIN, ID_MAX, AC2, IMATLA, IMATDA, IMATUA
       DO S = 1, NS
          DO ISEG = 1, NSEG
             ID = IDFIRST(ISEG) - 1
-            DO K = 1, SEG_LEN(ISEG)
-               DA(S,OFF(ISEG)+K) = IMATDA(ID+K,S)
-               LA(S,OFF(ISEG)+K) = IMATLA(ID+K,S)
-               UA(S,OFF(ISEG)+K) = IMATUA(ID+K,S)
-               L5(S,OFF(ISEG)+K) = IMAT5L(ID+K,S)
-               U6(S,OFF(ISEG)+K) = IMAT6U(ID+K,S)
-               RV                = IMATRA(ID+K,S)
-               RA(S,OFF(ISEG)+K) = RV
-               X(S,OFF(ISEG)+K)  = AC2(ID+K,S,IGP)
-               BNORM             = BNORM + RV*RV
-               SIG_MAX = MAX(SIG_MAX, ABS(L5(S,OFF(ISEG)+K)), ABS(U6(S,OFF(ISEG)+K)))
+            DO K = 1, MIN(SEG_LEN(ISEG), KLO(S) - 1 - OFF(ISEG))
+               CALL OUTSIDE_RANGE(S, OFF(ISEG)+K, AC2(ID+K,S,IGP))
+            END DO
+            DO K = MAX(1, KHI(S) + 1 - OFF(ISEG)), SEG_LEN(ISEG)
+               CALL OUTSIDE_RANGE(S, OFF(ISEG)+K, AC2(ID+K,S,IGP))
+            END DO
+            DO K = MAX(1, KLO(S) - OFF(ISEG)), MIN(SEG_LEN(ISEG), KHI(S) - OFF(ISEG))
+               KK = OFF(ISEG) + K
+               X(S,KK)  = AC2(ID+K,S,IGP)
+               DA(S,KK) = IMATDA(ID+K,S)
+               LA(S,KK) = IMATLA(ID+K,S)
+               UA(S,KK) = IMATUA(ID+K,S)
+               L5(S,KK) = IMAT5L(ID+K,S)
+               U6(S,KK) = IMAT6U(ID+K,S)
+               RV       = IMATRA(ID+K,S)
+               RA(S,KK) = RV
+               BNORM    = BNORM + RV*RV
+               SIG_MAX = MAX(SIG_MAX, ABS(L5(S,KK)), ABS(U6(S,KK)))
             END DO
          END DO
       END DO
    END IF
 
-!     Boundary off-diagonals are outside the non-periodic sector.
-   LA(1:NS, 1)  = 0.
-   UA(1:NS, ND) = 0.
+!     Boundary off-diagonals are outside the non-periodic sector, and
+!     outside the range of each frequency.
+   DO S = 1, NS
+      LA(S,KLO(S)) = 0.
+      UA(S,KHI(S)) = 0.
+   END DO
    L5(1, 1:ND)  = 0.
    U6(NS, 1:ND) = 0.
 
@@ -9769,7 +9803,7 @@ SUBROUTINE SWSIP_SAME_RANGE (ND, NS, ID_MIN, ID_MAX, AC2, IMATLA, IMATDA, IMATUA
    ELSE IF (NSEG.EQ.1) THEN
       ID = IDFIRST(1) - 1
       DO S = 1, NS
-         DO K = 1, ND
+         DO K = KLO(S), KHI(S)
             AC2(ID+K,S,IGP) = X(S,K)
          END DO
       END DO
@@ -9777,7 +9811,7 @@ SUBROUTINE SWSIP_SAME_RANGE (ND, NS, ID_MIN, ID_MAX, AC2, IMATLA, IMATDA, IMATUA
       DO S = 1, NS
          DO ISEG = 1, NSEG
             ID = IDFIRST(ISEG) - 1
-            DO K = 1, SEG_LEN(ISEG)
+            DO K = MAX(1, KLO(S) - OFF(ISEG)), MIN(SEG_LEN(ISEG), KHI(S) - OFF(ISEG))
                AC2(ID+K,S,IGP) = X(S,OFF(ISEG)+K)
             END DO
          END DO
@@ -9785,6 +9819,20 @@ SUBROUTINE SWSIP_SAME_RANGE (ND, NS, ID_MIN, ID_MAX, AC2, IMATLA, IMATDA, IMATUA
    END IF
 
 contains
+
+!  A column outside the range of frequency S: the row x = AC2, which the
+!  solvers leave as it is (its residual and its corrections are zero).
+subroutine OUTSIDE_RANGE(S_, K_, VALUE)
+   INTEGER, INTENT(IN) :: S_, K_
+   REAL, INTENT(IN) :: VALUE
+   X(S_,K_)  = VALUE
+   DA(S_,K_) = 1.
+   LA(S_,K_) = 0.
+   UA(S_,K_) = 0.
+   L5(S_,K_) = 0.
+   U6(S_,K_) = 0.
+   RA(S_,K_) = VALUE
+end subroutine OUTSIDE_RANGE
 
 !  Sum of squares of the residual of the five-point system for X.
 subroutine SAME_RANGE_RESIDUAL(SUMSQ)
@@ -9961,7 +10009,7 @@ SUBROUTINE SWSIP_SOLVE (AC2, IMATLA, IMATDA, IMATUA, IMATRA, IMAT5L, IMAT6U, AC2
 
    INTEGER, SAVE :: IENT = 0
    INTEGER ICONV, ID, IDDL, IDDT, IDDUM, IDM, IDP, &
-      IS, ISM, ISP, IT, NS, ND, ID_MIN, ID_MAX, STRIDE
+      IS, ISM, ISP, IT, NS, ND, ID_MIN, ID_MAX, STRIDE, SHIFT, CREF
    LOGICAL :: ANY_PERIODIC, SAME_RANGE
 !     IDMIN, IDMAX, RES, CMATDA, CMAT6U, CMATUA, LOPERI and UPPERI are
 !     work arrays of the calling thread (see SWSIP)
@@ -10025,24 +10073,44 @@ SUBROUTINE SWSIP_SOLVE (AC2, IMATLA, IMATDA, IMATUA, IMATRA, IMAT5L, IMAT6U, AC2
       END IF
    END DO
 
+!     The packed solver takes every system whose frequencies each have a
+!     range of at least two directions, none of them the full circle, and
+!     whose ranges together cover less than the circle. A direction outside
+!     the range of its own frequency is packed as a row x = AC2 without
+!     coupling, so that it keeps its value, as it does here, where SIP
+!     reads it as a fixed neighbour. Ranges that wrap past MDC are written
+!     by SWPSEL from IDCLOW-MDC; each is first shifted by a multiple of MDC
+!     to lie nearest the range of the first frequency.
+   SAME_RANGE = (.NOT.ANY_PERIODIC) .AND. NS.GE.2 .AND. MAXIT.GE.1 .AND. &
+      IAMOUT.EQ.0 .AND. .NOT.(TESTFL .AND. ITEST.GE.120)
    ID_MIN = IDMIN(1)
    ID_MAX = IDMAX(1)
-   ND = ID_MAX - ID_MIN + 1
-   SAME_RANGE = (.NOT.ANY_PERIODIC) .AND. ND.GE.2 .AND. NS.GE.2 .AND. MAXIT.GE.1 .AND. &
-      IAMOUT.EQ.0 .AND. .NOT.(TESTFL .AND. ITEST.GE.120)
+   CREF = IDMIN(1) + IDMAX(1)
    IF (SAME_RANGE) THEN
-      DO IS = 2, NS
-         IF (IDMIN(IS).NE.ID_MIN .OR. IDMAX(IS).NE.ID_MAX) THEN
+      DO IS = 1, NS
+         IF (WINDOW%IDCMIN(IS).GE.WINDOW%IDCMAX(IS)) THEN
             SAME_RANGE = .FALSE.
             EXIT
          END IF
+         SHIFT = MDC * NINT(REAL(IDMIN(IS) + IDMAX(IS) - CREF) / REAL(2*MDC))
+         ID_MIN = MIN(ID_MIN, IDMIN(IS) - SHIFT)
+         ID_MAX = MAX(ID_MAX, IDMAX(IS) - SHIFT)
       END DO
    END IF
+   ND = ID_MAX - ID_MIN + 1
+   IF (SAME_RANGE) SAME_RANGE = ND.GE.2 .AND. ND.LT.MDC
 
    IF (SAME_RANGE) THEN
+!     From here IDMIN and IDMAX hold the first and last packed column of
+!     each frequency.
+      DO IS = 1, NS
+         SHIFT = MDC * NINT(REAL(IDMIN(IS) + IDMAX(IS) - CREF) / REAL(2*MDC))
+         IDMAX(IS) = IDMAX(IS) - SHIFT - ID_MIN + 1
+         IDMIN(IS) = IDMIN(IS) - SHIFT - ID_MIN + 1
+      END DO
       STRIDE = (ND + 2) * (NS + 2)
-      CALL SWSIP_SAME_RANGE (ND, NS, ID_MIN, ID_MAX, AC2, IMATLA, IMATDA, IMATUA, IMATRA, &
-         IMAT5L, IMAT6U, REPS, MAXIT, INOCNV, IGP, &
+      CALL SWSIP_SAME_RANGE (ND, NS, ID_MIN, ID_MAX, IDMIN, IDMAX, AC2, IMATLA, IMATDA, &
+         IMATUA, IMATRA, IMAT5L, IMAT6U, REPS, MAXIT, INOCNV, IGP, &
          PACK_BUF(1           :  STRIDE), &
          PACK_BUF(STRIDE+1    :2*STRIDE), &
          PACK_BUF(2*STRIDE+1  :3*STRIDE), &

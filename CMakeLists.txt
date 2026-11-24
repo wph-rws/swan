@@ -1220,6 +1220,24 @@ if( BUILD_TESTING )
             ${CMAKE_SOURCE_DIR}/tests/test_shoaling.py -q
   )
 
+  # Waves on a current along the wave direction against linear theory: the
+  # only stationary test of the frequency shift (SWSIP and SOLMT1). The
+  # self-check requires that the gate rejects a run with OFF FSHIFT.
+  add_test(
+    NAME current_gradient
+    COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_SOURCE_DIR}/examples/current_gradient/run.py
+            --swan-executable $<TARGET_FILE:${EXE}>
+            --work-directory ${CMAKE_CURRENT_BINARY_DIR}/test-runs/current_gradient
+            --self-check
+  )
+  set_tests_properties( current_gradient PROPERTIES RUN_SERIAL TRUE TIMEOUT 300 )
+  add_test(
+    NAME current_gradient_units
+    COMMAND ${Python3_EXECUTABLE} -m pytest
+            ${CMAKE_SOURCE_DIR}/tests/test_current_gradient.py -q
+  )
+
   # Grid convergence test (first-order theory as reference).
   add_test(
     NAME grid_convergence
@@ -1276,6 +1294,20 @@ if( BUILD_TESTING )
               ${CMAKE_SOURCE_DIR}/scripts/triad_dewit_determinism_smoke.py
               --exe $<TARGET_FILE:${EXE}>
     )
+  endif()
+
+  # The same answer on every thread count where SWSIP solves the spectrum
+  # (opposing current, whole grid); six threads may exceed the CPUs.
+  if( OPENMP )
+    add_test(
+      NAME current_gradient_determinism
+      COMMAND ${Python3_EXECUTABLE}
+              ${CMAKE_SOURCE_DIR}/examples/current_gradient/run.py
+              --swan-executable $<TARGET_FILE:${EXE}>
+              --work-directory ${CMAKE_CURRENT_BINARY_DIR}/test-runs/current_gradient_threads
+              --threads 1 2 4 6
+    )
+    set_tests_properties( current_gradient_determinism PROPERTIES RUN_SERIAL TRUE TIMEOUT 300 )
   endif()
 
   # Keep the small OpenMP reference runs deterministic while still exercising

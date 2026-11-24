@@ -1896,6 +1896,14 @@ SUBROUTINE SPROSD (SPCSIG     ,KWAVE      ,CAS        , &
          END IF
          CYCLE
       END IF
+!     With a current and no diffraction: the same values as the loop
+!     below, over the same directions in contiguous pieces, so that the
+!     compiler can vectorize them.
+      IF (ICUR.EQ.1 .AND. IDIFFR.EQ.0) THEN
+         CALL CURRENT_BINS(IDFIRST, MIN(IDLAST,MDC))
+         IF (IDLAST.GT.MDC) CALL CURRENT_BINS(1, IDLAST-MDC)
+         CYCLE
+      END IF
 
 !       loop over spectral directions
 
@@ -2066,6 +2074,28 @@ SUBROUTINE SPROSD (SPCSIG     ,KWAVE      ,CAS        , &
 
 !     end of the subroutine SPROSD
    RETURN
+
+contains
+
+!  CAS and CAD of frequency IS with a current, for directions ID1_..ID2_.
+subroutine CURRENT_BINS(ID1_, ID2_)
+   INTEGER, INTENT(IN) :: ID1_, ID2_
+   INTEGER :: ID_
+   REAL :: CAD_TMP_
+   !$OMP SIMD PRIVATE(CAD_TMP_)
+   DO ID_ = ID1_, ID2_
+      CAD_TMP_ = REFR_COEF*(ESIN(ID_)*REFR_DX-ECOS(ID_)*REFR_DY)
+      CAS(ID_,IS,1) = CAST1*(CAST2+CAST3+CAST4) - &
+         CAST5* &
+         (COSCOS(ID_)*DUXDX + &
+         SINCOS(ID_)*(DUXDY+DUYDX) + &
+         SINSIN(ID_)*DUYDY)
+      CAD(ID_,IS,1) = CAD_TMP_ + &
+         SINCOS(ID_)*(DUXDX-DUYDY) + &
+         SINSIN(ID_)*DUYDX - &
+         COSCOS(ID_)*DUXDY
+   END DO
+end subroutine CURRENT_BINS
 end subroutine SPROSD
 !****************************************************************
 
@@ -4292,6 +4322,7 @@ SUBROUTINE STRSSI(SPCSIG  , &
       C3      ,A1      ,A3      ,PCD1    ,PCD2    ,PCD3, RHS12   , &
       RHS23   ,DIAG12  ,DIAG23
    REAL     TC12    ,TC23    ,S1      ,S3
+   REAL     A_PREV  ,A_NEXT
 
    LOGICAL  BIN1    ,BIN3
 
@@ -4412,6 +4443,14 @@ SUBROUTINE STRSSI(SPCSIG  , &
 !     With a current (or Courant limiter) and no transport budget output:
 !     loop IS outer and contiguous ID inner for stride-1 cache access and
 !     compute 1/(2*DS) once per frequency instead of per (ID, IS) bin.
+!     A weight is PN2 or PN1 when both velocities are above 1E-8 or both
+!     below -1E-8, else PNH; MIN and MAX of the two make that test, and the
+!     neighbouring action densities are read before the choice. Written
+!     with logical temporaries, with .AND. of two comparisons, or with a
+!     read that only one branch of a MERGE needs, gfortran 16.2 does not
+!     vectorize these loops (checked with -fopt-info-vec on 24 November
+!     2026). For velocities that are not NaN the weights are those of the
+!     upstream branches; with a NaN the product is NaN either way.
       DO IS = 1, WINDOW%ISSTOP
          IS_M = MAX(1, IS - 1)
          IF (WINDOW%IDCMIN(IS).GT.WINDOW%IDCMAX(IS)) CYCLE
@@ -4432,16 +4471,14 @@ SUBROUTINE STRSSI(SPCSIG  , &
                   C2 = CAS(ID,1,1)
                   C3 = CAS(ID,2,1)
                   DIAG12 = -(PNH * C2)
-                  POS = C2.GT.1.E-8 .AND. C3.GT.1.E-8
-                  NEG = C2.LT.-1.E-8 .AND. C3.LT.-1.E-8
-                  PCD2 = MERGE(PN2, MERGE(PN1, PNH, NEG), POS) * C2
-                  PCD3 = MERGE(PN1, MERGE(PN2, PNH, NEG), POS) * C3
+                  PCD2 = MERGE(PN2, MERGE(PN1, PNH, MAX(C2,C3).LT.-1.E-8), MIN(C2,C3).GT.1.E-8) * C2
+                  PCD3 = MERGE(PN1, MERGE(PN2, PNH, MAX(C2,C3).LT.-1.E-8), MIN(C2,C3).GT.1.E-8) * C3
                   DIAG23 = PCD2
-                  IF (ANYBIN(ID,2)) THEN
-                     IMAT6U(ID,1) = IMAT6U(ID,1) + PCD3
-                  ELSE
-                     IMATRA(ID,1) = IMATRA(ID,1) - PCD3 * AC2(ID,2,st_kc1)
-                  END IF
+!                 a coupling to an inactive bin goes to the right-hand side;
+!                 adding zero to the other array leaves it as it is
+                  A_NEXT = AC2(ID,2,st_kc1)
+                  IMAT6U(ID,1) = IMAT6U(ID,1) + MERGE(PCD3, 0., ANYBIN(ID,2))
+                  IMATRA(ID,1) = IMATRA(ID,1) - MERGE(0., PCD3 * A_NEXT, ANYBIN(ID,2))
                   IMATDA(ID,1) = IMATDA(ID,1) + DIAG12 + DIAG23
                END DO
             END DO
@@ -4450,23 +4487,14 @@ SUBROUTINE STRSSI(SPCSIG  , &
                DO ID = IDFIRST(ISEG), IDLAST(ISEG)
                   C1 = CAS(ID,MSC-1,1)
                   C2 = CAS(ID,MSC,1)
-                  POS = C1.GT.1.E-8 .AND. C2.GT.1.E-8
-                  NEG = C1.LT.-1.E-8 .AND. C2.LT.-1.E-8
-                  PCD1 = MERGE(PN2, MERGE(PN1, PNH, NEG), POS) * C1
-                  PCD2 = MERGE(PN1, MERGE(PN2, PNH, NEG), POS) * C2
+                  PCD1 = MERGE(PN2, MERGE(PN1, PNH, MAX(C1,C2).LT.-1.E-8), MIN(C1,C2).GT.1.E-8) * C1
+                  PCD2 = MERGE(PN1, MERGE(PN2, PNH, MAX(C1,C2).LT.-1.E-8), MIN(C1,C2).GT.1.E-8) * C2
                   DIAG12 = -PCD2
-                  IF (ANYBIN(ID,MSC-1)) THEN
-                     IMAT5L(ID,MSC) = IMAT5L(ID,MSC) - PCD1
-                  ELSE
-                     IMATRA(ID,MSC) = IMATRA(ID,MSC) + PCD1 * AC2(ID,MSC-1,st_kc1)
-                  END IF
-                  IF (C2.GT.1.E-8) THEN
-                     DIAG23 = PN2*C2 + PN1*C2
-                  ELSE IF (C2.LT.-1.E-8) THEN
-                     DIAG23 = PN1 * C2
-                  ELSE
-                     DIAG23 = MERGE(2.*PNH*C2, PNH*C2, C2.GT.0.)
-                  END IF
+                  A_PREV = AC2(ID,MSC-1,st_kc1)
+                  IMAT5L(ID,MSC) = IMAT5L(ID,MSC) - MERGE(PCD1, 0., ANYBIN(ID,MSC-1))
+                  IMATRA(ID,MSC) = IMATRA(ID,MSC) + MERGE(0., PCD1 * A_PREV, ANYBIN(ID,MSC-1))
+                  DIAG23 = MERGE(PN2*C2 + PN1*C2, MERGE(PN1 * C2, MERGE(2.*PNH*C2, PNH*C2, C2.GT.0.), &
+                     C2.LT.-1.E-8), C2.GT.1.E-8)
                   IMATDA(ID,MSC) = IMATDA(ID,MSC) + DIAG12 + DIAG23
                END DO
             END DO
@@ -4476,28 +4504,18 @@ SUBROUTINE STRSSI(SPCSIG  , &
                   C1 = CAS(ID,IS-1,1)
                   C2 = CAS(ID,IS,1)
                   C3 = CAS(ID,IS+1,1)
-                  POS = C1.GT.1.E-8 .AND. C2.GT.1.E-8
-                  NEG = C1.LT.-1.E-8 .AND. C2.LT.-1.E-8
-                  PCD1 = MERGE(PN2, MERGE(PN1, PNH, NEG), POS) * C1
-                  PCD2 = MERGE(PN1, MERGE(PN2, PNH, NEG), POS) * C2
+                  PCD1 = MERGE(PN2, MERGE(PN1, PNH, MAX(C1,C2).LT.-1.E-8), MIN(C1,C2).GT.1.E-8) * C1
+                  PCD2 = MERGE(PN1, MERGE(PN2, PNH, MAX(C1,C2).LT.-1.E-8), MIN(C1,C2).GT.1.E-8) * C2
                   DIAG12 = -PCD2
-                  RHS12 = 0.
-                  IF (ANYBIN(ID,IS-1)) THEN
-                     IMAT5L(ID,IS) = IMAT5L(ID,IS) - PCD1
-                  ELSE
-                     RHS12 = PCD1 * AC2(ID,IS-1,st_kc1)
-                  END IF
-                  POS = C2.GT.1.E-8 .AND. C3.GT.1.E-8
-                  NEG = C2.LT.-1.E-8 .AND. C3.LT.-1.E-8
-                  PCD2 = MERGE(PN2, MERGE(PN1, PNH, NEG), POS) * C2
-                  PCD3 = MERGE(PN1, MERGE(PN2, PNH, NEG), POS) * C3
+                  A_PREV = AC2(ID,IS-1,st_kc1)
+                  A_NEXT = AC2(ID,IS+1,st_kc1)
+                  IMAT5L(ID,IS) = IMAT5L(ID,IS) - MERGE(PCD1, 0., ANYBIN(ID,IS-1))
+                  RHS12 = MERGE(0., PCD1 * A_PREV, ANYBIN(ID,IS-1))
+                  PCD2 = MERGE(PN2, MERGE(PN1, PNH, MAX(C2,C3).LT.-1.E-8), MIN(C2,C3).GT.1.E-8) * C2
+                  PCD3 = MERGE(PN1, MERGE(PN2, PNH, MAX(C2,C3).LT.-1.E-8), MIN(C2,C3).GT.1.E-8) * C3
                   DIAG23 = PCD2
-                  RHS23 = 0.
-                  IF (ANYBIN(ID,IS+1)) THEN
-                     IMAT6U(ID,IS) = IMAT6U(ID,IS) + PCD3
-                  ELSE
-                     RHS23 = -PCD3 * AC2(ID,IS+1,st_kc1)
-                  END IF
+                  IMAT6U(ID,IS) = IMAT6U(ID,IS) + MERGE(PCD3, 0., ANYBIN(ID,IS+1))
+                  RHS23 = MERGE(0., -PCD3 * A_NEXT, ANYBIN(ID,IS+1))
                   IMATDA(ID,IS) = IMATDA(ID,IS) + DIAG12 + DIAG23
                   IMATRA(ID,IS) = IMATRA(ID,IS) + RHS12 + RHS23
                END DO

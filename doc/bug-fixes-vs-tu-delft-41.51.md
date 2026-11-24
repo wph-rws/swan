@@ -270,6 +270,29 @@ are:
   without whitecapping) by up to 19 mm; and on all other small example
   decks by at most 0.3 mm. The delta inventory lists these decks under
   `deliberate_differences`;
+- **the spectral systems of a current on one packed block.** With a current
+  or a depth that changes in time, `SWSIP` solves the action balance in
+  spectral space at every grid point. The fork solved it with vectorised
+  line-Jacobi sweeps only where every frequency had the same range of
+  directions; with a current that held at about one point in ten, and the
+  rest went through the scalar SIP of upstream. Now the packed block covers
+  the ranges of all frequencies together. A direction outside the range of
+  its own frequency is a row that keeps its action density, which is also
+  how SIP treats it; only a range that is the full circle, a single
+  direction or empty still goes to SIP. `SOLPRE` no longer fills the matrix
+  outside the ranges before `SWSIP`, which reads only inside them. Both
+  solvers stop when the residual is below `[eps2]` of `SIGIMPL`, at
+  different places within that margin. That is a matter of speed, not a bug
+  in the model: on the test model `sphys` with a current added
+  (`doc/measurements/current_decks.py`) the solver counts 38% fewer
+  instructions. Measured on 24 November 2026 with gfortran 16.2 at `-O3`
+  against `5e8ab66`: on that deck, stopping on its own criterion after 14
+  iterations as before, Hs differs by up to 1.4 mm (rms 0.2 mm) and Tm01 by
+  up to 0.008 s; against the same deck solved with `SIGIMPL EPS2=1.E-7` the
+  fork lies up to 1.7 mm away (rms 0.21 mm) and `5e8ab66` up to 2.4 mm (rms
+  0.19 mm). Among the example decks one of the 77 values of Tm01 in
+  `current_box` changes, by 0.001 s. The delta inventory lists it under
+  `deliberate_differences`;
 - the extension of CMake, CI, tests, examples and verification tools, as far
   as no upstream bug was fixed in the process;
 - removed dead code and compiler warnings without a demonstrated bug in

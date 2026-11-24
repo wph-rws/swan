@@ -119,6 +119,8 @@ COMMON_REQUIRED = {
     "spectrum_reuse",
     "shoaling",
     "shoaling_units",
+    "current_gradient",
+    "current_gradient_units",
     "grid_convergence",
     "grid_convergence_units",
     "time_convergence",
