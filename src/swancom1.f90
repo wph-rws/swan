@@ -6388,13 +6388,29 @@ SUBROUTINE SINTGRL(SPCDIR, KWAVE, AC2, DEP2, POINT_INTEGRALS, RDX, RDY, AC2TOT, 
 !     ACTOT_DSIG first holds the action density summed over the
 !     directions. The integrals further down need the same sum, and it
 !     is made again only when the spectrum is reduced in between.
-      ACTOT_DSIG(:) = SUM(AC2(:,:,IGP),DIM=1)
-!     One frequency at a time: the two are pointers, and in an array
-!     expression gfortran cannot tell that they do not overlap, so it would
-!     take a temporary array from the heap at every visit of a grid point.
-      DO IS_SUM = 1, MSC
-         ETOT_DSIG(IS_SUM) = ACTOT_DSIG(IS_SUM) * SIGPOW(IS_SUM,2) * FRINTF_X_DDIR
-      END DO
+      BLOCK
+         INTEGER :: IS, ID, K
+         REAL :: ACTION_SUM(4)
+
+!        Interleave four independent sums. The directions still enter each
+!        sum in their original order.
+         DO IS = 1, MSC - 3, 4
+            ACTION_SUM = 0.
+            DO ID = 1, MDC
+               DO K = 1, 4
+                  ACTION_SUM(K) = ACTION_SUM(K) + AC2(ID,IS+K-1,IGP)
+               END DO
+            END DO
+            DO K = 1, 4
+               ACTOT_DSIG(IS+K-1) = ACTION_SUM(K)
+               ETOT_DSIG(IS+K-1) = ACTION_SUM(K) * SIGPOW(IS+K-1,2) * FRINTF_X_DDIR
+            END DO
+         END DO
+         DO IS_SUM = IS, MSC
+            ACTOT_DSIG(IS_SUM) = SUM(AC2(:,IS_SUM,IGP))
+            ETOT_DSIG(IS_SUM) = ACTOT_DSIG(IS_SUM) * SIGPOW(IS_SUM,2) * FRINTF_X_DDIR
+         END DO
+      END BLOCK
       POINT_INTEGRALS%etot          = SUM(ETOT_DSIG)
 
 !     --- add high frequency tail

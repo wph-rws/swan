@@ -1,8 +1,8 @@
 # Further speed opportunities in SWAN
 
-This note records the parts of SWAN that have received little or no speed
-work so far, and where large gains are still open. It was written on
-24 November 2026 against commit `5e8ab66` on `main`.
+This note records the parts of SWAN that had received little or no speed
+work up to commit `5e8ab66` on `main`, what has since been implemented on
+branch `speed-opportunities`, and where large gains are still open.
 
 ## What has already been sped up
 
@@ -17,21 +17,23 @@ upstream `43e9bbb` at `-O3` on those decks (see
 [benchmarks/speed-vs-upstream.md](../benchmarks/speed-vs-upstream.md),
 measured on commits `d596a10` and `22fedc8`).
 
-Several other parts of the code were barely touched during that work. The
-table below summarises them; each section explains what is happening, how we
-know from the code and earlier timings, and what a fix would look like.
+On this branch, commit `8586b3b` sped up output and partitioning (Area 3,
+Options 1–2). Commit `52270ec` covers the spherical grid, secondary physics
+and parallel changes in Area 7. Both changes passed all six gates. Area 8
+covers spectral integration and S&L propagation without a current.
 
 ## Overview
 
-| Area | Runs that benefit | Main bottleneck | Rough potential | Scope and risk |
-| --- | --- | --- | --- | --- |
-| 1. Unstructured grids | Triangle meshes (coastal/estuary) | Front-by-front OpenMP barriers, per-bin MPI exchange, no `FREEZE`/SIMD | 2–4× | Medium |
-| 2. ST6 source terms | `GEN3 ST6` decks | Per-point heap allocations, scalar loops, repeated tail tables | 2–4× | Small to medium |
-| 3. Output and partitioning | Long nonstationary runs, NetCDF, `PARTITION` | Fully serial post-processing and watershed partitioning | 3–6× on output | Small to medium |
-| 4. Wave-induced set-up | Coastal runs with `SETUP` | Serial point-SOR solver ($O(N)$ iterations on large grids) | 5–50× on set-up | Medium |
-| 5. Exact quadruplets (XNL) | `QUAD IQUAD=8` (WRT) | Fully serial, unvectorised, many allocations | 5–20× | Medium to large |
-| 6. Quasi-Coherent Mode (QCM) | Phase-resolving diffraction/scatter (`QCM`) | Fully serial, unvectorised DFT/Wigner and scatter kernels | 3–10× | Medium |
-| 7. Cross-cutting architecture | All structured operational runs | `AC2(MDC,MSC,MCGRD)` layout, scaling beyond 6 cores, rare physics, nonstationary `FREEZE` | Varies (1.2–2×+) | Medium to large |
+| Area | Status | Runs that benefit | Main bottleneck | Rough potential | Scope and risk |
+| --- | --- | --- | --- | --- | --- |
+| 1. Unstructured grids | Open | Triangle meshes (coastal/estuary) | Front-by-front OpenMP barriers, per-bin MPI exchange, no `FREEZE`/SIMD | 2–4× | Medium |
+| 2. ST6 source terms | Open | `GEN3 ST6` decks | Per-point heap allocations, scalar loops, repeated tail tables | 2–4× | Small to medium |
+| 3. Output and partitioning | Options 1–2 done (`8586b3b`); ASCII formatting open | Long nonstationary runs, NetCDF, `PARTITION` | Remaining serial ASCII formatting (output/partitioning itself now 3.6–4.9× faster on 4T) | 2–3× on ASCII only | Small |
+| 4. Wave-induced set-up | Open | Coastal runs with `SETUP` | Serial point-SOR solver ($O(N)$ iterations on large grids) | 5–50× on set-up | Medium |
+| 5. Exact quadruplets (XNL) | Open | `QUAD IQUAD=8` (WRT) | Fully serial, unvectorised, many allocations | 5–20× | Medium to large |
+| 6. Quasi-Coherent Mode (QCM) | Open | Phase-resolving diffraction/scatter (`QCM`) | Fully serial, unvectorised DFT/Wigner and scatter kernels | 3–10× | Medium |
+| 7. Cross-cutting architecture | Options 1–3 done (`52270ec`); Option 4 (`AC2` layout) rejected | Spherical, rare physics, MPI/hybrid, calm nonstationary runs | Spherical/rare physics/MPI-hybrid/nonstat `FREEZE` implemented; `AC2` layout refactor not worthwhile | Closed | Closed |
+| 8. Structured hot spots (`SINTGRL`, `SANDL`) | Implemented and checked | Spectral integration and nonstationary S&L without a current | Dependent additions in the direction sums and repeated products in the S&L stencil | 7–9% shorter S&L runs on Voordelta | Small |
 
 ---
 
@@ -175,11 +177,12 @@ partitioning (`SWPART`), plus serial ASCII formatting for `.blk`/`.sp2`.
    steps, and make per-step `NF90_SYNC` configurable for slow or networked
    storage (trading crash-safety of partial `.nc` files for throughput).
 
-**Status (24 November 2026, branch `speed-opportunities`).** Options 1 and 2
-are implemented in `src/swanout1.f90`, `src/SwanSpectPart.f90` and
-`src/swan_structured_output_interpolation.f90`. Measured on the same
-nonstationary Voordelta deck (WSL2, `taskset`, OpenMP+NetCDF Release build
-with `gfortran 16.2`, `SWAN_LTO=OFF`, 10 steps / 11 output timestamps):
+**Status (24 November 2026, commit `8586b3b` on `speed-opportunities`).**
+Options 1 and 2 are implemented in `src/swanout1.f90`, `src/SwanSpectPart.f90`
+and `src/swan_structured_output_interpolation.f90` (all six gates green).
+Measured on the same nonstationary Voordelta deck (WSL2, `taskset`,
+OpenMP+NetCDF Release build with `gfortran 16.2`, `SWAN_LTO=OFF`, 10 steps /
+11 output timestamps):
 
 | Variant | Before (4T out / tot) | After (4T out / tot) | After (6T tot) | Output speedup (4T) | Bit-identical to `5e8ab66` |
 | --- | ---: | ---: | ---: | ---: | --- |
@@ -261,48 +264,41 @@ SIMD vectorisation and precomputed tables or FFT reuse where possible.
 
 ## 7. Cross-cutting and architectural options
 
-Even for regular structured operational runs (Komen/Westhuysen, stationary
-or nonstationary), four broader areas remain unexplored:
+At commit `5e8ab66`, four broader areas remained open for regular structured
+operational runs (Komen/Westhuysen, stationary or nonstationary):
 
 1. **Memory layout of the spectrum (`AC2`).** SWAN stores the action density
    as `AC2(MDC, MSC, MCGRD)`, with direction as the fastest-varying index.
-   Many physics kernels, frequency-shifting loops and the SIMD `SWSIP`
-   solver work naturally across frequencies or direction segments, forcing
-   repeated copies and transposes into scratch buffers (for example in
-   `SWSIP`, `SORDUP`, `SPROSD` and `SWSNL2`). Changing the storage order to
-   `(MSC, MDC, MCGRD)` or adopting a tile/point-packed layout would touch
-   much of the codebase, so it is a high-effort refactor, but it addresses
-   the root cause of memory-bandwidth and vectorisation limits across the
-   whole sweep.
-2. **Parallel scaling beyond 4–6 cores (OpenMP and MPI).** On six
-   performance cores the structured sweep scales by about 3.5 to 4.7×. On
-   larger workstations or cluster nodes, two design limits show up:
-   - In OpenMP, the row pipeline (`SCHEDULE(STATIC,1)`) ties every thread to
-     the slowest row ahead of it. A dynamic task/wavefront scheduler or
-     asynchronous tile queue has not yet been tested at 16–64 cores.
-   - In MPI (`src/swanparll.f90`, 4,822 lines), SWAN uses a 1D strip
-     decomposition along one grid axis, with no OpenMP inside MPI ranks
-     tested systematically and no overlap of halo communication with
-     interior computation. Moving to 2D domain decomposition or hybrid
-     MPI+OpenMP becomes important at high core counts.
-3. **Less common physics routes.** Several source and propagation terms have
-   had little or no attention: diffraction (`DIFPAR`, spatial smoothing on
-   every iteration), `MDIA` quadruplets (`SWSNL3`/`SWSNL4`), `SPB` triads,
-   `Madsen` and `Ripples` bottom friction, Bragg scattering
-   (`src/SwanBraggScat.f90`, 1,546 lines, no OpenMP/SIMD), and spherical
-   coordinates (`KSPHER > 0`, where `SORDUP` and `SPROSD` fall back to
-   scalar paths with extra trigonometry; see
-   [vectorization-audit.md](vectorization-audit.md)).
+   Changing the storage order to `(MSC, MDC, MCGRD)` was considered as a way
+   to eliminate scratch copies and transposes, at the cost of touching 726
+   references across 35 source files. Profiled and **rejected** below after
+   Options 1–3.
+2. **Parallel scaling beyond 4–6 cores (OpenMP and MPI).** In MPI
+   (`src/swanparll.f90`), SWAN used 1D strip decomposition with ~45 separate
+   blocking `COMPDA` halo exchanges per iteration, per-point wavefront
+   messages (including inactive land points), and a CMake block forbidding
+   `-DMPI=ON -DOPENMP=ON`. **Addressed in Option 3a** (commit `52270ec`);
+   dynamic OpenMP scheduling at 16–64 cores remains open to test on larger
+   hardware.
+3. **Less common physics routes and spherical coordinates.** Diffraction
+   (`DIFPAR`), `MDIA` quadruplets (`SWSNL3`/`SWSNL4`), `SPB`/`FTIM` triads
+   (`FAC3WW`/`SWFTIM`), `Madsen`/`Ripples` runs (`IQUAD >= 3`), Bragg
+   scattering (`SWFBXY`), and spherical grids (`KSPHER > 0`, where `SORDUP`,
+   `STRSXY`, `SANDL` and `DSPHER` fell back to scalar paths; see
+   [vectorization-audit.md](vectorization-audit.md)). **Addressed in Options
+   1 and 2** (commit `52270ec`).
 4. **Nonstationary calm/unchanged point skipping.** `FREEZE` previously
-   applied only to stationary runs. In coastal nonstationary runs with large
-   sheltered areas (harbours, back-barrier basins or calm periods), every
-   wet point was still updated in full at every time step even when its
-   forcing and neighbours had barely changed. A conservative nonstationary
-   skip criterion saves substantial work on large coastal domains.
+   applied only to stationary runs, leaving calm or steady areas in coastal
+   nonstationary runs computed in full at every time step. **Addressed in
+   Option 3b**: in a nonstationary run `NUMERIC FREEZE [tol]` leaves out
+   the grid points without waves (commit `52270ec`).
 
-**Status (24 November 2026, branch `speed-opportunities`).** Three options
-were implemented and measured against the unmodified baseline `5e8ab66`
-(`gfortran 16.2`, `-O3`, `SWAN_LTO=OFF`, WSL2 with `taskset`):
+**Status (24 November 2026, commit `52270ec` on `speed-opportunities`).**
+Options 1 to 3 were implemented, verified across all six gates (`serial`
+75/75, `openmp` 80/80, `mpi` 84/84, `strict` 0 untriaged warnings, `pytest`
+523 passed, `upstream_delta` 45/45 against `43e9bbb`), and measured against
+the unmodified baseline `5e8ab66` (`gfortran 16.2`, `-O3`, `SWAN_LTO=OFF`,
+WSL2 with `taskset`):
 
 1. **Spherical coordinates (`KSPHER > 0`) brought to Cartesian speed**
    (`src/swancom1.f90`, `src/swancom5.f90`): precomputed `COS(lat)` and
@@ -379,10 +375,12 @@ were implemented and measured against the unmodified baseline `5e8ab66`
      changes by no more than about `[tol]`. On Voordelta run nonstationary
      from rest without wind (20 steps of 2 minutes, 4 threads): a third of
      the point updates left out, `max |dHs| = 0.002 mm`, and a sixth less
-     processor time (under Linux on a busy machine, so no wall-clock time).
+     processor time (commit `52270ec`, under Linux on a busy machine, so no
+     wall-clock time).
 
 **Assessment of Option 4 (`AC2` memory layout refactor) after Options 1–3.**
-Profiling the updated binary (`perf` on Voordelta, 1T) shows:
+Profiling the updated binary (commit `52270ec`, `perf` on Voordelta, 1T)
+shows:
 
 | Kernel | Cart. Stat. | Spher. Stat. | Cart. Nonstat. S&L | Native stride of `AC2(MDC,MSC,MCGRD)` |
 | --- | ---: | ---: | ---: | --- |
@@ -402,14 +400,95 @@ references across 35 source files, severely complicate future upstream
 imports, and yield at most 3–5% gross savings on `SWSNL2`/`SPROSD`/`SWSIP`
 while risking regressions in `SANDL`, `SORDUP`, `SINTGRL`, `STRSD` and the
 source terms (where `MSC` is often smaller than `MDC`). Better remaining
-targets are Areas 4–6 (`SETUP2D`, `XNL`, `QCM`) or targeted vectorisation of
-`SINTGRL` and `SANDL` within the existing layout.
+targets were Areas 4–6 (`SETUP2D`, `XNL`, `QCM`) and Area 8 (`SINTGRL` and
+`SANDL` within the existing `AC2` layout).
+
+---
+
+## 8. Remaining structured hot spots (`SINTGRL` and `SANDL`)
+
+In the Voordelta profile at `52270ec`, `SINTGRL` took 13.3% of the
+stationary run and 8.2% of the nonstationary S&L run. `SANDL` took 23.6%
+of the nonstationary S&L run. The measurements below compare the changes
+in this section with `52270ec`.
+
+### What changed
+
+At every sweep visit, `SINTGRL` needs the action summed over all directions
+for each frequency. It now advances four independent sums together while
+adding the directions in their original order within each sum. If the
+breaker limit rescales the full spectrum, it sums the new spectrum.
+
+`SANDL` projects the spatial weights of the stencil onto each direction
+once per point when there is no current. The loop over frequencies then
+multiplies each projected weight by the group speed and action density of
+the corresponding neighbour. The latitude factors enter the projection on
+spherical grids. Grouping the multiplications and additions changes
+floating-point rounding. The solve uses the same stencil when an output
+request reads the transport budget.
+
+### Runtime
+
+The Windows tests on 24 November 2026 used OpenMP Release builds with
+MSYS2 gfortran 16.2 and `OMP_WAIT_POLICY=PASSIVE`. The stationary and
+nonstationary decks used the same Voordelta bathymetry. Each thread had a
+logical CPU on a separate physical performance core. [Stationary deck](../examples/voordelta/voordelta.swn),
+[S&L timing deck](../benchmarks/windows/decks/voordelta_nonstat/INPUT)
+
+| Threads | Logical CPUs | Stationary Voordelta, before / after | Voordelta S&L without current, before / after | Change in S&L time |
+| ---: | --- | ---: | ---: | ---: |
+| 1 | 12 | 5.50 / 5.17 s | 7.90 / 7.28 s | 8% shorter |
+| 2 | 12, 14 | 2.87 / 2.90 s | 4.54 / 4.15 s | 9% shorter |
+| 4 | 12, 14, 16, 18 | 1.65 / 1.65 s | 2.76 / 2.57 s | 7% shorter |
+| 6 | 12, 14, 16, 18, 10, 0 | 1.35 / 1.37 s | 2.17 / 2.01 s | 7% shorter |
+
+The table gives medians of two alternating runs per build, except for
+S&L on six cores. In its first series, the two runs after the change took
+1.92 and 3.00 s. A separate series of five runs per build gave the six-core
+median in the table, with a range of 2.10–3.24 s before and 1.92–2.16 s
+after. The stationary wall times varied between series.
+
+On `quick_test`, Callgrind counted 7,628,810 instructions in `SINTGRL` at
+`52270ec` and 6,995,207 after the change (8.3% fewer). On
+`nonstationary_regular`, the `SANDL` count went from 949,191,600 to
+570,600,240 (39.9% fewer). Both comparisons used serial gfortran 16.2
+Release builds.
+
+The trial that cached the square root of the wavenumber gave mixed timings.
+On four threads it took 2.05 s on stationary Voordelta versus 1.91 s with
+the frequency sums alone. The trial that also projected the current gave
+mixed timings and changed printed Hsig by up to 1 mm on the Voordelta
+current deck.
+
+### Output and checks
+
+Against `52270ec`, 44 of the 45 decks in the regular upstream delta check
+produced byte-identical output files in serial. The two output files of
+`nonstationary_regular` changed. Across 1,617 common wet Hsig values, the
+largest printed difference was 1 mm (0.085 mm RMS). At the output point
+Tm01 changed by up to 0.0043 s. The stored reference records the new output
+with the existing tolerance. [Upstream delta inventory](upstream-delta.json)
+
+On Windows, the stationary Voordelta output was byte-identical to the
+baseline. On the S&L deck without current, 38 of the 36,288 common wet
+Hsig values changed across four output times, by up to 1 mm (0.027 mm
+RMS). For each deck, the output files were byte-identical across one,
+two, four and six threads. Two Linux repeats of the regular nonstationary
+example with six threads on three CPUs gave the same files as well.
+
+The final code passed 75 serial, 80 OpenMP and 84 MPI CTest tests, the
+strict compiler check and the regular comparison with upstream
+`43e9bbb`. The CTest suites include the byte comparison of runs with
+different transport budget requests.
 
 ---
 
 ## Recommended way to pick the next step
 
-Before changing code in any of the areas above:
+The highest-yield open areas now are **Area 4** (`SETUP2D` solver for
+`SETUP` decks), **Area 5** (`XNL`), **Area 6** (`QCM`), **Area 1**
+(unstructured grids), and **Area 2** (`ST6`). Before changing code in any
+of these areas:
 
 1. Pick one representative deck that matches real production or research
    work.
@@ -418,5 +497,5 @@ Before changing code in any of the areas above:
    against upstream `43e9bbb`).
 3. Lay out 2 to 4 concrete options — from minimal low-risk fixes (such as
    removing per-point allocations or packing MPI messages) to larger
-   algorithmic changes (such as replacing the `SETUP2D` solver or changing
-   `AC2` layout) — before editing source files.
+   algorithmic changes (such as replacing the `SETUP2D` solver or
+   parallelising `XNL`/`QCM`) — before editing source files.

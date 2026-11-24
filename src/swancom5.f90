@@ -3693,9 +3693,11 @@ SUBROUTINE SANDL ( WINDOW  ,CGO     ,CAX     , &
       END IF
    END IF
 
+!  With no current, use the same stencil for the solve and the budget so
+!  requesting transport cannot change the action density.
    IF (IDIFFR.EQ.0 .AND. MDC.LE.256 .AND. &
-      .NOT.(TESTFL .AND. ITEST.GE.100) .AND. .NOT.KEEP_TRAN .AND. &
-      PRESENT(CGO1) .AND. (ICUR.EQ.0 .OR. (PRESENT(UX1) .AND. PRESENT(UY1) .AND. &
+      .NOT.(TESTFL .AND. ITEST.GE.100) .AND. PRESENT(CGO1) .AND. &
+      (ICUR.EQ.0 .OR. (.NOT.KEEP_TRAN .AND. PRESENT(UX1) .AND. PRESENT(UY1) .AND. &
       PRESENT(UX2) .AND. PRESENT(UY2)))) THEN
       BLOCK
          REAL :: R1, R2, Y1, Y2, R12, Y12, R1_125, Y1_125, R2_125, Y2_125
@@ -3707,6 +3709,8 @@ SUBROUTINE SANDL ( WINDOW  ,CGO     ,CAX     , &
          REAL :: UX_1, UY_1, UX_2, UY_2, UX_3, UY_3, UX_6, UY_6, UX_7, UY_7, UX_8, UY_8, UX_9, UY_9
          REAL :: VX_2, VY_2, VX_3, VY_3, VX_4, VY_4, VX_5, VY_5
          REAL :: R11, R12_G, R22, T11, T12, T22, S11, S12, S22
+         REAL :: W1(256), W2(256), W3(256), W6(256), W7(256), W8(256), W9(256)
+         REAL :: WOLD2(256), WOLD3(256), WOLD4(256), WOLD5(256)
          INTEGER :: NSEG, ISEG, SEG_LO(2), SEG_HI(2), IS_M
          LOGICAL :: DO_GSE
 
@@ -3773,6 +3777,24 @@ SUBROUTINE SANDL ( WINDOW  ,CGO     ,CAX     , &
          END IF
 
          IF (ICUR.EQ.0) THEN
+!           With no current, each velocity is group speed times direction.
+!           Project the stencil weights onto that direction once per point.
+            DO ISEG = 1, NSEG
+               !$OMP SIMD
+               DO ID = SEG_LO(ISEG), SEG_HI(ISEG)
+                  W1(ID) = R12 * SPCDIR(ID,2) + Y12 * SPCDIR(ID,3)
+                  W2(ID) = R1_125 * SPCDIR(ID,2) + Y1_125_2 * SPCDIR(ID,3)
+                  W3(ID) = R2_125 * SPCDIR(ID,2) + Y2_125_3 * SPCDIR(ID,3)
+                  W6(ID) = R1_05 * SPCDIR(ID,2) + Y1_05_6 * SPCDIR(ID,3)
+                  W7(ID) = R2_05 * SPCDIR(ID,2) + Y2_05_7 * SPCDIR(ID,3)
+                  W8(ID) = R1_08 * SPCDIR(ID,2) + Y1_08_8 * SPCDIR(ID,3)
+                  W9(ID) = R2_08 * SPCDIR(ID,2) + Y2_08_9 * SPCDIR(ID,3)
+                  WOLD2(ID) = R1_25 * SPCDIR(ID,2) + Y1_25_2 * SPCDIR(ID,3)
+                  WOLD3(ID) = R2_25 * SPCDIR(ID,2) + Y2_25_3 * SPCDIR(ID,3)
+                  WOLD4(ID) = R2_25 * SPCDIR(ID,2) + Y2_25_4 * SPCDIR(ID,3)
+                  WOLD5(ID) = R1_25 * SPCDIR(ID,2) + Y1_25_5 * SPCDIR(ID,3)
+               END DO
+            END DO
             DO IS = 1, WINDOW%ISSTOP
                IS_M = MAX(1, IS - 1)
                IF (DO_GSE) THEN
@@ -3800,32 +3822,18 @@ SUBROUTINE SANDL ( WINDOW  ,CGO     ,CAX     , &
                DO ISEG = 1, NSEG
                   !$OMP SIMD PRIVATE(FXY1, FXY2, DXX, DYY, DXY, D11AC, D12AC, D22AC, ACOLD)
                   DO ID = SEG_LO(ISEG), SEG_HI(ISEG)
-                     FXY1 = R12 * (C1*SPCDIR(ID,2)) + Y12 * (C1*SPCDIR(ID,3))
-                     FXY2 = R1_125 * (C2*SPCDIR(ID,2)) * AC2(ID,IS,IND2) + &
-                        Y1_125_2 * (C2*SPCDIR(ID,3)) * AC2(ID,IS,IND2) + &
-                        R2_125 * (C3*SPCDIR(ID,2)) * AC2(ID,IS,IND3) + &
-                        Y2_125_3 * (C3*SPCDIR(ID,3)) * AC2(ID,IS,IND3) - &
-                        R1_05  * (C6*SPCDIR(ID,2)) * AC2(ID,IS,IND6) - &
-                        Y1_05_6  * (C6*SPCDIR(ID,3)) * AC2(ID,IS,IND6) - &
-                        R2_05  * (C7*SPCDIR(ID,2)) * AC2(ID,IS,IND7) - &
-                        Y2_05_7  * (C7*SPCDIR(ID,3)) * AC2(ID,IS,IND7) + &
-                        R1_08  * (C8*SPCDIR(ID,2)) * AC2(ID,IS,IND8) + &
-                        Y1_08_8  * (C8*SPCDIR(ID,3)) * AC2(ID,IS,IND8) + &
-                        R2_08  * (C9*SPCDIR(ID,2)) * AC2(ID,IS,IND9) + &
-                        Y2_08_9  * (C9*SPCDIR(ID,3)) * AC2(ID,IS,IND9)
-                     IF (KSPHER.EQ.0) THEN
-                        FXY2 = FXY2 + ( &
-                           R1_25 * ((O2*SPCDIR(ID,2))*AC1(ID,IS,IND2) - (O5*SPCDIR(ID,2))*AC1(ID,IS,IND5)) + &
-                           Y1_25 * ((O2*SPCDIR(ID,3))*AC1(ID,IS,IND2) - (O5*SPCDIR(ID,3))*AC1(ID,IS,IND5)) + &
-                           R2_25 * ((O3*SPCDIR(ID,2))*AC1(ID,IS,IND3) - (O4*SPCDIR(ID,2))*AC1(ID,IS,IND4)) + &
-                           Y2_25 * ((O3*SPCDIR(ID,3))*AC1(ID,IS,IND3) - (O4*SPCDIR(ID,3))*AC1(ID,IS,IND4)) )
-                     ELSE
-                        FXY2 = FXY2 + ( &
-                           R1_25 * ((O2*SPCDIR(ID,2))*AC1(ID,IS,IND2) - (O5*SPCDIR(ID,2))*AC1(ID,IS,IND5)) + &
-                           (Y1_25_2*(O2*SPCDIR(ID,3))*AC1(ID,IS,IND2) - Y1_25_5*(O5*SPCDIR(ID,3))*AC1(ID,IS,IND5)) + &
-                           R2_25 * ((O3*SPCDIR(ID,2))*AC1(ID,IS,IND3) - (O4*SPCDIR(ID,2))*AC1(ID,IS,IND4)) + &
-                           (Y2_25_3*(O3*SPCDIR(ID,3))*AC1(ID,IS,IND3) - Y2_25_4*(O4*SPCDIR(ID,3))*AC1(ID,IS,IND4)) )
-                     END IF
+                     FXY1 = C1 * W1(ID)
+                     FXY2 = C2 * W2(ID) * AC2(ID,IS,IND2) + &
+                        C3 * W3(ID) * AC2(ID,IS,IND3) - &
+                        C6 * W6(ID) * AC2(ID,IS,IND6) - &
+                        C7 * W7(ID) * AC2(ID,IS,IND7) + &
+                        C8 * W8(ID) * AC2(ID,IS,IND8) + &
+                        C9 * W9(ID) * AC2(ID,IS,IND9)
+                     FXY2 = FXY2 + ( &
+                        O2 * WOLD2(ID) * AC1(ID,IS,IND2) - &
+                        O5 * WOLD5(ID) * AC1(ID,IS,IND5) + &
+                        O3 * WOLD3(ID) * AC1(ID,IS,IND3) - &
+                        O4 * WOLD4(ID) * AC1(ID,IS,IND4) )
                      IF (DO_GSE) THEN
                         DXX = DSS*SPCDIR(ID,4) + DNN*SPCDIR(ID,6)
                         DYY = DSS*SPCDIR(ID,6) + DNN*SPCDIR(ID,4)
@@ -3845,6 +3853,10 @@ SUBROUTINE SANDL ( WINDOW  ,CGO     ,CAX     , &
                      END IF
                      IMATRA(ID,IS) = REAL(DBLE(IMATRA(ID,IS) + FXY2) + DBLE(ACOLD)*RDTIM)
                      IMATDA(ID,IS) = REAL(DBLE(IMATDA(ID,IS) + FXY1) + RDTIM)
+                     IF (KEEP_TRAN) THEN
+                        TRAC0(ID,IS,1) = REAL(DBLE(TRAC0(ID,IS,1) - FXY2) - DBLE(ACOLD)*RDTIM)
+                        TRAC1(ID,IS,1) = REAL(DBLE(TRAC1(ID,IS,1) + FXY1) + RDTIM)
+                     END IF
                   END DO
                END DO
             END DO
