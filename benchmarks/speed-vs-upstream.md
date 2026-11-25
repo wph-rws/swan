@@ -1644,6 +1644,46 @@ builds, which solve as often. It drops out of the difference of 40 s, which
 is about half of the 85 s that the whole run gains without timers; the
 factors 3.1 and 5.6 are, if anything, too low.
 
+## Puerto Rico and Columbia River, 24 November 2026
+
+Two validation cases timed against upstream on a quiet machine, under
+Windows on six workers, one per performance core (logical CPUs 12, 14, 16,
+18, 10, 0), the two programs in turn. Upstream is `43e9bbb` at `-O3`, the
+fork the source of `70e397a` (`windows/build_m1124.cmd`: OpenMP, Release,
+default options), both built by MSYS2 gfortran 16.2. Other programs used
+1.7 to 2.0 of the 22 logical CPUs during the runs, on CPUs of their own.
+
+**Puerto Rico** (the 12-hour deck of the section above,
+`windows/prico_2026_11_24.ps1`), three runs each:
+
+| program | run 1 | run 2 | run 3 | median |
+|---|---|---|---|---|
+| upstream | 75.37 s | 77.37 s | 75.24 s | 75.37 s |
+| fork | 16.26 s | 15.94 s | 17.07 s | 16.26 s |
+
+The fork is 4.6 times as fast, against 2.3 times at `14c4d25` on
+23 November. Each program gave the same output in all three runs.
+
+**Columbia River** (`validation/cases/columbia_river.json`): the 21
+stationary hours, each a chain of four nested decks (`pnw`, `pnw_250`,
+`cr_80`, `gh_80`), run as the validation runner runs them
+(`windows/columbia_2026_11_24.ps1`, decks written by
+`doc/measurements/columbia_decks.py`). Two rounds, the sum over the 21
+hours per grid:
+
+| grid | upstream, rounds 1 and 2 | fork, rounds 1 and 2 | factor |
+|---|---:|---:|---:|
+| `pnw` | 206.4, 225.4 s | 43.6, 43.7 s | 4.95 |
+| `pnw_250` | 689.4, 751.1 s | 137.6, 149.9 s | 5.01 |
+| `cr_80` | 782.1, 833.3 s | 159.1, 173.4 s | 4.86 |
+| `gh_80` | 316.7, 334.5 s | 72.6, 76.4 s | 4.37 |
+| whole chain | 1994.6, 2144.2 s | 412.9, 443.4 s | 4.83 |
+
+The factor is the sum of both rounds of upstream over that of the fork.
+Every deck ended normally, and each program gave the same spectra at the
+buoys in both rounds. Hm0 at the four buoys differs between fork and
+upstream by at most 5.9 mm.
+
 ## Windows against Linux
 
 The Windows build does not give the output of the Linux build bit for bit.

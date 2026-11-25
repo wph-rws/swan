@@ -255,3 +255,18 @@ python3 doc/measurements/coarse_start.py deck examples/voordelta/voordelta.swn v
     --reference "ref400=NUMERIC STOPC NPNTS=101 STAT MXITST=400" \
     "plain=" "coarse4=NUMERIC COARSE 4" "coarse2=NUMERIC COARSE 2"
 ```
+
+### Columbia River under Windows
+
+Used for the timing of the validation case `columbia_river` against upstream
+(benchmarks/windows/columbia_2026_11_24.ps1).
+
+- `columbia_decks.py`: copies the prepared input of the case from the cache
+  of scripts/validate.py to a directory of its own and writes, for each of
+  the 84 decks of the 21 hours, the deck as the runner gives it to SWAN
+  (`prep_<deck>`), and `chain.txt` with their order. Run the validation of
+  the case once first, so that the prepared input exists.
+
+```sh
+python3 doc/measurements/columbia_decks.py /mnt/c/temp/swan-speed-1117/decks-cr
+```

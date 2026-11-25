@@ -1,8 +1,9 @@
 # Further speed opportunities in SWAN
 
 This note records the parts of SWAN that had received little or no speed
-work up to commit `5e8ab66` on `main`, what has since been implemented on
-branch `speed-opportunities`, and where large gains are still open.
+work up to commit `5e8ab66` on `main`, what has been implemented since
+then, and where large gains are still open. All the changes described here
+are on `main`.
 
 ## What has already been sped up
 
@@ -17,10 +18,12 @@ upstream `43e9bbb` at `-O3` on those decks (see
 [benchmarks/speed-vs-upstream.md](../benchmarks/speed-vs-upstream.md),
 measured on commits `d596a10` and `22fedc8`).
 
-On this branch, commit `8586b3b` sped up output and partitioning (Area 3,
+Since then, commit `8586b3b` sped up output and partitioning (Area 3,
 Options 1–2). Commit `52270ec` covers the spherical grid, secondary physics
 and parallel changes in Area 7. Both changes passed all six gates. Area 8
-covers spectral integration and S&L propagation without a current.
+covers spectral integration and S&L propagation without a current (commit
+`8ca311f`), and Area 9 the solution in spectral space with a current
+(commit `70e397a`).
 
 ## Overview
 
@@ -34,6 +37,7 @@ covers spectral integration and S&L propagation without a current.
 | 6. Quasi-Coherent Mode (QCM) | Open | Phase-resolving diffraction/scatter (`QCM`) | Fully serial, unvectorised DFT/Wigner and scatter kernels | 3–10× | Medium |
 | 7. Cross-cutting architecture | Options 1–3 done (`52270ec`); Option 4 (`AC2` layout) rejected | Spherical, rare physics, MPI/hybrid, calm nonstationary runs | Spherical/rare physics/MPI-hybrid/nonstat `FREEZE` implemented; `AC2` layout refactor not worthwhile | Closed | Closed |
 | 8. Structured hot spots (`SINTGRL`, `SANDL`) | Implemented and checked | Spectral integration and nonstationary S&L without a current | Dependent additions in the direction sums and repeated products in the S&L stencil | 7–9% shorter S&L runs on Voordelta | Small |
+| 9. Runs with a current | `SWSIP`, `SPROSD` and `STRSSI` done (`70e397a`); `SANDL` with a current open | Decks with a current or a depth that changes in time | Not profiled since the change; the S&L stencil with a current is still computed per frequency | 1.12–1.27× measured so far, on a laptop in light use | Small to medium |
 
 ---
 
@@ -177,7 +181,7 @@ partitioning (`SWPART`), plus serial ASCII formatting for `.blk`/`.sp2`.
    steps, and make per-step `NF90_SYNC` configurable for slow or networked
    storage (trading crash-safety of partial `.nc` files for throughput).
 
-**Status (24 November 2026, commit `8586b3b` on `speed-opportunities`).**
+**Status (24 November 2026, commit `8586b3b`).**
 Options 1 and 2 are implemented in `src/swanout1.f90`, `src/SwanSpectPart.f90`
 and `src/swan_structured_output_interpolation.f90` (all six gates green).
 Measured on the same nonstationary Voordelta deck (WSL2, `taskset`,
@@ -293,7 +297,7 @@ operational runs (Komen/Westhuysen, stationary or nonstationary):
    Option 3b**: in a nonstationary run `NUMERIC FREEZE [tol]` leaves out
    the grid points without waves (commit `52270ec`).
 
-**Status (24 November 2026, commit `52270ec` on `speed-opportunities`).**
+**Status (24 November 2026, commit `52270ec`).**
 Options 1 to 3 were implemented, verified across all six gates (`serial`
 75/75, `openmp` 80/80, `mpi` 84/84, `strict` 0 untriaged warnings, `pytest`
 523 passed, `upstream_delta` 45/45 against `43e9bbb`), and measured against
@@ -483,15 +487,109 @@ different transport budget requests.
 
 ---
 
+## 9. Runs with a current
+
+**What is going on.** When the deck has a current, or a depth that changes
+in time, the waves change their relative frequency as they travel. SWAN
+then solves the action balance in directions and frequencies together at
+every grid point, in `SWSIP`. Before commit `70e397a` the fork solved that
+system with its vectorised line-Jacobi sweeps on a packed block only where
+every frequency had the same range of directions. With a current that held
+at about one grid point in ten; the other points went through the scalar
+SIP solver of upstream. `SPROSD` (the propagation velocity in frequency) and
+`STRSSI` (the terms of the shift in frequency) also took a scalar path with
+a current.
+
+### What changed
+
+- **One packed block for all frequencies** (commit `70e397a`). The packed
+  block now covers the direction ranges of all frequencies together. A
+  direction outside the range of its own frequency becomes a row that keeps
+  its action density, which is also how SIP treats it. Only a range that is
+  the full circle, a single direction or empty still goes to SIP. `SOLPRE`
+  no longer fills the matrix outside the ranges when `SWSIP` solves the
+  system next, because `SWSIP` reads only inside them. Both solvers stop
+  when the residual is below `[eps2]` of `SIGIMPL`, but at different places
+  within that margin. This is a deliberate difference from upstream for
+  speed, not a bug fix; the bug-fix table and
+  [upstream-delta.json](upstream-delta.json) list it as such.
+- **`SPROSD` and `STRSSI` vectorise with a current** (commit `70e397a`),
+  with the same arithmetic per bin, so the output is byte for byte the same.
+  gfortran does not vectorise a loop that tests two comparisons of reals
+  joined by `.AND.`; `MIN` and `MAX` give the same selection and do.
+- **A test against theory** (commit `70e397a`).
+  `examples/current_gradient` runs waves on a current that grows linearly
+  along a channel, following and opposing, with both `SIGIMPL` and
+  `SIGEXPL`, and compares Hs and the mean relative period with the
+  conservation of absolute frequency and action flux. Before this, no
+  example deck checked the shift in frequency against theory.
+
+### Runtime
+
+Under Windows on the performance cores (MSYS2 gfortran 16.2, OpenMP
+Release, the code of `8ca311f` and of `70e397a` in turn, median of three
+runs; `benchmarks/windows/bench_b2_1124.ps1` and `build_b2_1124.cmd`). The
+laptop was in light use during these runs, so they are not yet in
+[speed-vs-upstream.md](../benchmarks/speed-vs-upstream.md).
+[Voordelta with a current](../benchmarks/windows/decks/voordelta_nonstat_current/INPUT)
+
+| Workers | Voordelta nonstationary with a current, before / after | Speed-up |
+| ---: | ---: | ---: |
+| 1 | 14.83 / 12.55 s | 1.18× |
+| 2 | 9.48 / 7.88 s | 1.20× |
+| 4 | 5.31 / 4.18 s | 1.27× |
+| 6 | 3.60 / 3.22 s | 1.12× |
+
+The test model `sphys` with a current added
+(`doc/measurements/current_decks.py`) took 1.46 s before and 1.24 s after
+on one worker, and Callgrind counts 38% fewer instructions in the solver
+(2.5E9 against 4.0E9). Voordelta without a current took 8.33 s before and
+8.39 s after on one worker, with the same output.
+
+### Output and checks
+
+On `sphys` with a current, stopping on its own criterion after 14
+iterations as before, Hs differs from `5e8ab66` by up to 1.4 mm (rms
+0.2 mm) and Tm01 by up to 0.008 s. Against the same deck solved with
+`SIGIMPL EPS2=1.E-7`, the fork lies up to 1.7 mm away (rms 0.21 mm) and
+`5e8ab66` up to 2.4 mm (rms 0.19 mm), so the new solve is no further from
+the tighter solution than the old one. Among the example decks one of the
+77 values of Tm01 in `current_box` changes, by 0.001 s.
+`examples/current_gradient` stays within 0.5% of theory. The output is the
+same on 1, 2, 4 and 6 workers.
+
+### What is still open
+
+- **Time again on a quiet machine**, and then record the times in
+  `speed-vs-upstream.md`, with a comparison against upstream `43e9bbb`.
+- **Profile the current deck after the change.** Where the time goes now
+  has not been measured; the steps below are guesses until it has.
+- **`SANDL` with a current.** Area 8 projects the stencil weights onto the
+  directions once per point only without a current. A trial that also
+  projected the current gave mixed timings and changed printed Hsig by up
+  to 1 mm on the Voordelta current deck, so it was left out.
+- **The ranges that still go to SIP** (full circle, a single direction,
+  empty). How often they occur on real decks with a current has not been
+  counted.
+
+---
+
 ## Recommended way to pick the next step
 
 The highest-yield open areas now are **Area 4** (`SETUP2D` solver for
 `SETUP` decks), **Area 5** (`XNL`), **Area 6** (`QCM`), **Area 1**
-(unstructured grids), and **Area 2** (`ST6`). Before changing code in any
-of these areas:
+(unstructured grids), and **Area 2** (`ST6`). The rest of **Area 9**
+(runs with a current) is smaller, but it touches many operational decks.
+Before changing code in any of these areas:
 
 1. Pick one representative deck that matches real production or research
-   work.
+   work. Two validation cases now also serve as speed tests against
+   upstream, with scripts in `benchmarks/windows/`: the
+   nonstationary Puerto Rico deck (12 hours with a changing water level)
+   and the 21 stationary hours of Columbia River, a chain of four nested
+   grids. On 24 November 2026, at the source of `70e397a`, the fork ran
+   them 4.6 and 4.8 times as fast as upstream on six workers
+   ([speed-vs-upstream.md](../benchmarks/speed-vs-upstream.md)).
 2. Profile it on the current `main` (Linux `perf` / Callgrind for
    instruction breakdown, native Windows P-cores for wall-clock baseline
    against upstream `43e9bbb`).
