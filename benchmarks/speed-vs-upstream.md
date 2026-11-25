@@ -1684,6 +1684,58 @@ Every deck ended normally, and each program gave the same spectra at the
 buoys in both rounds. Hm0 at the four buoys differs between fork and
 upstream by at most 5.9 mm.
 
+## The nonstationary work of 25 November 2026
+
+Main at `471f379`, with the work on nonstationary S&L runs of `22bc76d`,
+against main at `70e397a`, the two in turn under Windows on the performance
+cores (logical CPUs 12, 14, 16, 18, 10, 0), both OpenMP Release builds by
+MSYS2 gfortran 16.2 (`windows/build_m1125.cmd`, `windows/build_m1124.cmd`),
+median of three runs, one for so-rp (`windows/round_2026_11_25.ps1`; the
+runs are in `windows/results/round-2026-11-25.csv`). Upstream was not run
+again; its factors below use the upstream times of 21, 23 and 24 November
+above. `70e397a` ran Puerto Rico on six workers in 15.09 s, against 16.26 s
+on the evening of 24 November, so the machine was about 7% faster than
+then, and a factor against those upstream times is that much too high.
+
+| Deck | Workers | `70e397a` | `471f379` | Change |
+|---|---:|---:|---:|---:|
+| Voordelta nonstationary, S&L, water level, obstacles (`windows/decks/voordelta_nonstat_wlev`) | 1 | 10.27 s | 8.81 s | 14.2% less |
+| | 2 | 6.04 s | 5.40 s | 10.7% less |
+| | 4 | 3.24 s | 2.78 s | 14.2% less |
+| | 6 | 2.37 s | 2.08 s | 12.2% less |
+| Voordelta nonstationary with a current (`windows/decks/voordelta_nonstat_current`) | 1 | 13.38 s | 11.90 s | 11.1% less |
+| | 2 | 7.86 s | 7.17 s | 8.8% less |
+| | 4 | 4.26 s | 3.82 s | 10.2% less |
+| | 6 | 3.25 s | 2.82 s | 13.2% less |
+| Puerto Rico, 12 hours | 1 | 71.79 s | 68.02 s | 5.3% less |
+| | 2 | 38.34 s | 36.03 s | 6.0% less |
+| | 4 | 20.14 s | 19.41 s | 3.6% less |
+| | 6 | 15.09 s | 14.25 s | 5.6% less |
+| Voordelta stationary | 1 | 5.21 s | 5.13 s | the same |
+| | 6 | 1.34 s | 1.33 s | the same |
+| operational so-rp deck | 6 | 22.20 s | 22.50 s | the same (one run) |
+
+Puerto Rico runs with BSBT, which the S&L work does not touch; its gain
+comes from the solver in spectral space and the row pipeline. Each program
+gave the same output in all its runs, and the two programs the same output
+on every deck except Puerto Rico, where 17 of the 639,000 Hs values differ
+by 0.1 mm (the early exit of `SWSIP_SAME_RANGE`).
+
+Against upstream `43e9bbb` at `-O3`, from the times of upstream above:
+
+| Deck | Workers | Upstream | `471f379` | Factor |
+|---|---:|---:|---:|---:|
+| Puerto Rico | 1 | 290.6 s (23 Nov) | 68.02 s | 4.3x |
+| | 2 | 198.4 s (23 Nov) | 36.03 s | 5.5x |
+| | 4 | 111.9 s (23 Nov) | 19.41 s | 5.8x |
+| | 6 | 75.37 s (24 Nov) | 14.25 s | 5.3x |
+| Voordelta stationary | 1 | 28.95 s (21 Nov) | 5.13 s | 5.6x |
+| | 6 | 7.88 s (21 Nov) | 1.33 s | 5.9x |
+| operational so-rp deck | 6 | 192.9 s (23 Nov) | 22.50 s | 8.6x |
+
+With the machine 7% faster than on 24 November, Puerto Rico on six
+workers is about 4.9 times as fast as upstream, against 4.6 times then.
+
 ## Windows against Linux
 
 The Windows build does not give the output of the Linux build bit for bit.

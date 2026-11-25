@@ -38,7 +38,7 @@ covers spectral integration and S&L propagation without a current (commit
 | 7. Cross-cutting architecture | Options 1–3 done (`52270ec`); Option 4 (`AC2` layout) rejected | Spherical, rare physics, MPI/hybrid, calm nonstationary runs | Spherical/rare physics/MPI-hybrid/nonstat `FREEZE` implemented; `AC2` layout refactor not worthwhile | Closed | Closed |
 | 8. Structured hot spots (`SINTGRL`, `SANDL`) | Implemented and checked | Spectral integration and nonstationary S&L without a current | Dependent additions in the direction sums and repeated products in the S&L stencil | 7–9% shorter S&L runs on Voordelta | Small |
 | 9. Runs with a current | `SWSIP`, `SPROSD` and `STRSSI` done (`70e397a`); `SANDL` with a current open | Decks with a current or a depth that changes in time | Not profiled since the change; the S&L stencil with a current is still computed per frequency | 1.12–1.27× measured so far, on a laptop in light use | Small to medium |
-| 10. Nonstationary S&L with a changing depth | Implemented and checked (`22bc76d`) | Nonstationary decks with a water level that changes in time, obstacles, triads | Copies of stencil arrays, unvectorised S&L, BSBT fallback at obstacles, row locks | 13–15% on one thread, 14–16% on four (WSL, Voordelta) | Medium |
+| 10. Nonstationary S&L with a changing depth | Implemented and checked (`22bc76d`) | Nonstationary decks with a water level that changes in time, obstacles, triads | Copies of stencil arrays, unvectorised S&L, BSBT fallback at obstacles, row locks | 11–14% (Windows, Voordelta S&L with water level), 4–6% on Puerto Rico | Medium |
 
 ---
 
@@ -633,9 +633,12 @@ Measured under WSL2 (`taskset`, median of three runs in turn against
 `50be2c5`, OpenMP Release) on Voordelta nonstationary, 6 steps of 5
 iterations with a changing water level and three obstacles: 13.5% less time
 on one thread and 14.3% on four; 13.7% and 14.5% with triads; 14.6% and
-15.6% with a current. These are not Windows times; time
-again under Windows on the performance cores before recording them in
-[speed-vs-upstream.md](../benchmarks/speed-vs-upstream.md).
+15.6% with a current. Under Windows on the performance cores, against
+`70e397a`: 11 to 14% less on the S&L deck with a changing water level and
+9 to 13% less with a current on 1 to 6 workers, 4 to 6% less on Puerto
+Rico, and the same on Voordelta stationary and the so-rp deck (25 November
+2026, `471f379`, section "The nonstationary work of 25 November 2026" of
+[speed-vs-upstream.md](../benchmarks/speed-vs-upstream.md)).
 
 ---
 
