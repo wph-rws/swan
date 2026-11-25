@@ -9,7 +9,12 @@ have a regular, a curvilinear and an unstructured grid, a current, a sector
 of directions, an obstacle, refraction or the frequency shift switched off,
 the explicit frequency shift, the limiters on c_theta and c_sigma, set-up,
 other generation modes, the budgets as output, a test point, nonstationary
-runs with BSBT, S&L and the GSE correction, and spherical coordinates.
+runs with BSBT, S&L and the GSE correction, and spherical coordinates. The
+nonstationary decks also have a water level that changes in time (rising,
+steady, falling until part of the grid is dry, and rising again), alone and
+with an obstacle, a current, triads, a mud layer, the depth gradient for
+refraction and a curvilinear grid, and a wind field with calm parts, no
+wind at all, and a start from rest.
 
 Each deck is run with the serial reference build, and its output is compared
 with that of the serial build under test, of the OpenMP reference build on
@@ -52,6 +57,7 @@ CIRCLE = "CIRCLE 36 0.04 1.0 24"
 SECTOR = "SECTOR 190. 320. 13 0.04 1.0 24"
 BOTTOM_GRID = "REGULAR -500. -500. 0. 20 12 400. 640."
 CURRENT = f"INPGRID CURRENT {BOTTOM_GRID}\nREADINP CURRENT 1.0 'cur.dat' 3 0 FREE"
+ITER3 = "NUMERIC STOPC NONSTAT MXITNS=3"
 BUDGETS = "DISS LEA QB GENE GENW REDI REDQ REDT PROPA PROPX PROPT PROPS RADS DISB DISSU DISW"
 OBSTACLE = "OBSTACLE TRANS 0.4 REFL 0.3 LINE 3000. 1000. 3000. 4000."
 
@@ -115,27 +121,84 @@ STOP
 """)
 
 
+#  Water levels at 0, 6, 12, 18, 24 and 30 minutes: a rise, a level that
+#  stays the same for six minutes, a fall that dries the east of the grid, a dry spell
+#  and a rise that wets it again.
+WATER_LEVELS = (0.0, 0.8, 0.8, -6.5, -6.5, 0.5)
+
+
+def water_level_file(partial: bool) -> str:
+    """A nonstationary water level on a 3 x 2 grid; partial keeps the west column at 0."""
+    blocks = []
+    for k, level in enumerate(WATER_LEVELS):
+        row = f"{0.0 if partial else level:.2f} {level:.2f} {level:.2f}"
+        blocks.append(f"202601{1:02d}.00{6 * k:02d}00\n{row}\n{row}\n")
+    return "".join(blocks)
+
+
+def wind_file() -> str:
+    """A nonstationary wind on a 3 x 2 grid: calm in the east at first, then
+    wind everywhere, then calm everywhere."""
+    fields = (((8.0, 0.0, 0.0), (2.0, 0.0, 0.0)),
+              ((10.0, 9.0, 8.0), (3.0, 2.0, 1.0)),
+              ((0.0, 0.0, 0.0), (0.0, 0.0, 0.0)))
+    blocks = []
+    for k, (u, v) in enumerate(fields):
+        text = f"20260101.00{12 * k:02d}00\n"
+        text += (" ".join(f"{x:.1f}" for x in u) + "\n") * 2
+        text += (" ".join(f"{x:.1f}" for x in v) + "\n") * 2
+        blocks.append(text)
+    return "".join(blocks)
+
+
+WLEVEL = ("INPGRID WLEVEL REGULAR 0. 0. 0. 2 1 3500. 6600. "
+          "NONSTATIONARY 20260101.000000 6 MIN 20260101.003000\n"
+          "READINP WLEVEL 1.0 'wlev.dat' 3 0 1 FREE")
+WIND_FIELD = ("INPGRID WIND REGULAR 0. 0. 0. 2 1 3500. 6600. "
+              "NONSTATIONARY 20260101.000000 12 MIN 20260101.002400\n"
+              "READINP WIND 1.0 'wind.dat' 3 0 1 0 FREE")
+
+
 def nonstationary(directory: Path, current="", extra="", generation="GEN3 KOMEN", quantities="",
-                  propagation="") -> None:
+                  propagation="", water_level="", wind="WIND 12. 260.",
+                  initial="INITIAL PAR 0.5 5.0 250.0 25.0", numeric="", curvilinear=False) -> None:
+    """A nonstationary deck; water_level is '', 'full' or 'partial'."""
     write_fields(directory)
+    (directory / "wind.dat").write_text(wind_file())
+    level = ""
+    if water_level:
+        (directory / "wlev.dat").write_text(water_level_file(water_level == "partial"))
+        level = WLEVEL
+    if curvilinear:
+        (directory / "grid.crd").write_text(
+            rows(lambda i, j: LX * i / NX + 150.0 * math.sin(math.pi * j / NY))
+            + rows(lambda i, j: LY * j / NY + 120.0 * math.sin(math.pi * i / NX))
+        )
+        grid = f"CGRID CURVILINEAR {NX} {NY} {CIRCLE}\nREADGRID COORDINATES 1. 'grid.crd' 3 0 0 FREE"
+        west, south = "SEGMENT IJ 0 0 0 12", "SEGMENT IJ 0 0 20 0"
+    else:
+        grid = f"CGRID REGULAR 0. 0. 0. {LX} {LY} {NX} {NY} {CIRCLE}"
+        west, south = "SIDE WEST", "SIDE SOUTH"
     (directory / "v.swn").write_text(f"""PROJECT 'VARN' '001'
 SET LEVEL 0.0 NAUTICAL
 MODE NONSTATIONARY TWODIMENSIONAL
 COORDINATES CARTESIAN
-CGRID REGULAR 0. 0. 0. {LX} {LY} {NX} {NY} {CIRCLE}
+{grid}
 INPGRID BOTTOM {BOTTOM_GRID}
 READINP BOTTOM 1.0 'bot.bot' 3 0 FREE
 {current}
+{level}
 BOUND SHAPESPEC JONSWAP 3.3 PEAK DSPR DEGREES
-BOUNDSPEC SIDE WEST CONSTANT PAR 2.0 9.0 250.0 25.0
-BOUNDSPEC SIDE SOUTH CONSTANT PAR 2.0 9.0 250.0 25.0
-INITIAL PAR 0.5 5.0 250.0 25.0
+BOUNDSPEC {west} CONSTANT PAR 2.0 9.0 250.0 25.0
+BOUNDSPEC {south} CONSTANT PAR 2.0 9.0 250.0 25.0
+{initial}
 {generation}
-WIND 12. 260.
+{wind}
 BREAKING CONSTANT 1.0 0.73
 FRICTION JONSWAP CONSTANT 0.038
 {propagation}
 {extra}
+{numeric}
 BLOCK 'COMPGRID' NOHEADER 'v_hs.blk' LAYOUT 3 HSIGN DIR TM01 {quantities} OUTPUT 20260101.000000 10 MIN
 POINTS 'MID' 3500. 3300.
 SPECOUT 'MID' SPEC2D ABSOLUTE 'v_mid.sp2' OUTPUT 20260101.003000 30 MIN
@@ -233,6 +296,7 @@ def write_small_decks(root: Path) -> list[tuple[str, Path, str]]:
         "s_westhuysen": lambda d: s(d, generation="GEN3 WESTH"),
         "s_gen1": lambda d: s(d, generation="GEN1"),
         "s_triad": lambda d: s(d, extra="TRIAD"),
+        "s_mud_triad": lambda d: s(d, extra="MUD LAYER=0.3\nTRIAD ITRIAD=1"),
         "s_residual": lambda d: s(d, numeric="RESIDUAL 0"),
         "s_testpoint": lambda d: s(
             d, extra="TEST 1 0 POINTS XY 3500. 3300. S1D 'v_s1d.spc' S2D 'v_s2d.spc'"),
@@ -248,6 +312,35 @@ def write_small_decks(root: Path) -> list[tuple[str, Path, str]]:
         "n_janssen": lambda d: n(d, generation="GEN3 JANSSEN"),
         "n_bsbt_current": lambda d: n(d, current=CURRENT, propagation="PROP BSBT"),
         "n_gse": lambda d: n(d, propagation="PROP GSE 1 HR"),
+        #  a water level that changes in time, three iterations per step
+        "n_wlev": lambda d: n(d, water_level="full", numeric=ITER3),
+        "n_wlev_partial": lambda d: n(d, water_level="partial", numeric=ITER3),
+        "n_wlev_1iter": lambda d: n(d, water_level="full"),
+        "n_wlev_obstacle": lambda d: n(d, water_level="full", extra=OBSTACLE, numeric=ITER3),
+        "n_wlev_obstacle_bsbt": lambda d: n(d, water_level="full", extra=OBSTACLE,
+                                            propagation="PROP BSBT", numeric=ITER3),
+        "n_wlev_current": lambda d: n(d, water_level="full", current=CURRENT, numeric=ITER3),
+        "n_wlev_current_obstacle": lambda d: n(d, water_level="full", current=CURRENT,
+                                               extra=OBSTACLE, numeric=ITER3),
+        "n_wlev_triad": lambda d: n(d, water_level="full", extra="TRIAD", numeric=ITER3),
+        "n_wlev_lta": lambda d: n(d, water_level="full", extra="TRIAD ITRIAD=1", numeric=ITER3),
+        "n_wlev_mud": lambda d: n(d, water_level="full", extra="MUD LAYER=0.3", numeric=ITER3),
+        "n_wlev_mud_triad": lambda d: n(d, water_level="full", extra="MUD LAYER=0.3\nTRIAD",
+                                        numeric=ITER3),
+        "n_wlev_gradk_dep": lambda d: n(d, water_level="full",
+                                        numeric=ITER3 + "\nNUMERIC DIRIMPL CDD=0.5 DEP"),
+        "n_wlev_gse": lambda d: n(d, water_level="full", propagation="PROP GSE 1 HR", numeric=ITER3),
+        "n_wlev_budgets": lambda d: n(d, water_level="full", quantities=BUDGETS, numeric=ITER3),
+        "n_wlev_testpoint": lambda d: n(
+            d, water_level="full", numeric=ITER3,
+            extra="TEST 1 0 POINTS XY 3500. 3300. S1D 'v_s1d.spc' S2D 'v_s2d.spc'"),
+        "n_wlev_curvilinear": lambda d: n(d, water_level="full", curvilinear=True, numeric=ITER3),
+        #  wind that varies in space and time, and no wind at all, from rest
+        "n_wind_field": lambda d: n(d, wind=WIND_FIELD, initial="", numeric=ITER3),
+        "n_wind_field_wlev": lambda d: n(d, wind=WIND_FIELD, initial="", water_level="full",
+                                         numeric=ITER3),
+        "n_calm": lambda d: n(d, wind="", initial="", generation="GEN3 KOMEN\nOFF QUAD", numeric=ITER3),
+        "n_uniform_wind_rest": lambda d: n(d, initial="", numeric=ITER3),
         "spherical_current": spherical,
         "u_base": lambda d: u(d, mesh),
         "u_norefr": lambda d: u(d, mesh, extra="OFF REFRAC"),

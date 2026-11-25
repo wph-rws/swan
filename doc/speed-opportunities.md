@@ -38,6 +38,7 @@ covers spectral integration and S&L propagation without a current (commit
 | 7. Cross-cutting architecture | Options 1–3 done (`52270ec`); Option 4 (`AC2` layout) rejected | Spherical, rare physics, MPI/hybrid, calm nonstationary runs | Spherical/rare physics/MPI-hybrid/nonstat `FREEZE` implemented; `AC2` layout refactor not worthwhile | Closed | Closed |
 | 8. Structured hot spots (`SINTGRL`, `SANDL`) | Implemented and checked | Spectral integration and nonstationary S&L without a current | Dependent additions in the direction sums and repeated products in the S&L stencil | 7–9% shorter S&L runs on Voordelta | Small |
 | 9. Runs with a current | `SWSIP`, `SPROSD` and `STRSSI` done (`70e397a`); `SANDL` with a current open | Decks with a current or a depth that changes in time | Not profiled since the change; the S&L stencil with a current is still computed per frequency | 1.12–1.27× measured so far, on a laptop in light use | Small to medium |
+| 10. Nonstationary S&L with a changing depth | Implemented and checked (`22bc76d`) | Nonstationary decks with a water level that changes in time, obstacles, triads | Copies of stencil arrays, unvectorised S&L, BSBT fallback at obstacles, row locks | 13–15% on one thread, 14–16% on four (WSL, Voordelta) | Medium |
 
 ---
 
@@ -571,6 +572,70 @@ same on 1, 2, 4 and 6 workers.
 - **The ranges that still go to SIP** (full circle, a single direction,
   empty). How often they occur on real decks with a current has not been
   counted.
+
+---
+
+## 10. Nonstationary S&L with a changing depth
+
+**What is going on.** A nonstationary run with the S&L scheme and a water
+level that changes in time cost about twice as much per iteration as a
+stationary one. A profile of Voordelta run nonstationary (6 steps of 5
+iterations, with a changing water level, three obstacles, triads or a
+current) showed where: `SWSIP` (16%), `SANDL` (11%, 15% with a current),
+which the compiler did not vectorise because of tests inside its
+direction loop, the BSBT fallback at obstacles (6%), copies of the
+stencil arrays in `SWAPAR` (5%), and on four threads the spin on the row
+locks of the sweep (17%).
+
+### What changed (commit `22bc76d`)
+
+- **The stencil reads the dispersion cache directly.** `SANDL`, `SORDUP`,
+  `STRSXY` and `SPROSD` take the group velocity and wave number of the
+  neighbours from `m_propcache` instead of a copy per point visit; `SWAPAR`
+  copies only the centre point. Between time steps `SWAPRE` swaps the
+  current and previous cache with `MOVE_ALLOC` when the old level equals
+  the previous new one, and `FAC3WW` takes the triad coefficients' wave
+  numbers from the cache, except with a mud layer, whose cache holds the
+  muddy wave number.
+- **`SANDL`, `STRSXY`, `SPROSD` and `SWPSEL` vectorise.** The tests moved
+  out of the direction loops; `STRSXY` handles an obstacle per point
+  (`OBREDF`) instead of leaving the fast path for the whole deck as soon as
+  it has one obstacle; the direction factors of `SPROSD` are worked out
+  once per direction instead of once per bin, and are added in the order of
+  the old loop, so the output stays the same to the last bit.
+- **`SWSIP`** keeps one row of frequency coupling when it is the same in
+  every direction, skips the last residual pass when the pivots and the
+  correction bound the residual well below the limit (a sum of the
+  correction catches a NaN that a vectorised maximum would miss), and
+  clears the border of the residual only for the SIP fallback.
+- **The row pipeline** of the sweep waits on a padded counter per row
+  instead of a lock per grid point.
+- **Per time step**: the calm-point check of `FREEZE` is off in a step in
+  which every wet point has wind (and starts again from nothing when it
+  comes back), `AC1 = AC2` is copied in parallel, and a bottom that does
+  not vary in time is taken from `JBOTLV` instead of being interpolated
+  again.
+
+### Output and checks
+
+`doc/measurements/compare_builds.py` now also has nonstationary decks with
+a water level that rises, stays, falls until part of the grid is dry and
+rises again, with an obstacle, a current, triads, mud, `DIRIMPL DEP`, a
+curvilinear grid, a wind field with calm parts and no wind. On 116 of the
+117 decks (examples and small decks, without the exact quadruplets) the
+output is byte for byte that of `50be2c5`, serially and on 1, 2 and 4
+threads; on the last, with the budgets as output, RADS differs by at most
+1E-13 at a few boundary points (values up to 1.6E-5).
+
+### Runtime
+
+Measured under WSL2 (`taskset`, median of three runs in turn against
+`50be2c5`, OpenMP Release) on Voordelta nonstationary, 6 steps of 5
+iterations with a changing water level and three obstacles: 13.5% less time
+on one thread and 14.3% on four; 13.7% and 14.5% with triads; 14.6% and
+15.6% with a current. These are not Windows times; time
+again under Windows on the performance cores before recording them in
+[speed-vs-upstream.md](../benchmarks/speed-vs-upstream.md).
 
 ---
 
