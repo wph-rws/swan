@@ -5919,6 +5919,7 @@ SUBROUTINE SNEXTI (BSPECS, BGRIDP, COMPDA, AC1   , AC2   , &
    USE swan_input_grids
    USE swan_input_field_files
    USE swan_numerics
+   USE swan_physics_selection, ONLY: IBRAG
    USE swan_physical_settings
    USE swan_computational_grid
    USE swan_spectral_grid
@@ -6090,7 +6091,7 @@ SUBROUTINE SNEXTI (BSPECS, BGRIDP, COMPDA, AC1   , AC2   , &
    REAL :: CGFACT, CGMAX, DEP, DEPW, ETOT, HS, SIG, SIG2
    REAL :: UU, VTOT, VV, W1, W2, WLVL, XP, YP
    TYPE(BSPCDAT), POINTER :: CURBFL
-   LOGICAL LPB
+   LOGICAL LPB, REUSE_BOTTOM
    INTEGER, SAVE :: IENT = 0
    IF (LTRACE) CALL STRACE(IENT,'SNEXTI')
 
@@ -6101,6 +6102,7 @@ SUBROUTINE SNEXTI (BSPECS, BGRIDP, COMPDA, AC1   , AC2   , &
       IF (ITERMX.GT.1 &
          .OR. PROPSC.EQ.3 &
          ) THEN
+         !$OMP PARALLEL DO DEFAULT(SHARED) PRIVATE(IXY, ISS, IDD) SCHEDULE(STATIC) IF(MCGRD.GE.256)
          do IXY = 1, MCGRD
             do ISS = 1, MSC
                do IDD = 1, MDC
@@ -6108,6 +6110,7 @@ SUBROUTINE SNEXTI (BSPECS, BGRIDP, COMPDA, AC1   , AC2   , &
                end do
             end do
          end do
+         !$OMP END PARALLEL DO
       ENDIF
    ENDIF
 
@@ -6301,14 +6304,21 @@ SUBROUTINE SNEXTI (BSPECS, BGRIDP, COMPDA, AC1   , AC2   , &
          KGRPNT, IERR)
       IF (STPNOW()) RETURN
 !       Add bottom level to obtain depth
+!       A bottom that does not vary in time was interpolated to this grid
+!       by SWRBC, with the same call to SVALQI, and kept in JBOTLV.
+      REUSE_BOTTOM = IFLDYN(1).EQ.0 .AND. IBRAG.EQ.0 .AND. .NOT.LTRACE
 !       structured grid                                                   40.80
       do IX = 1, MXC
          do IY = 1, MYC
             INDX = KGRPNT(IX,IY)
             IF (INDX.GT.1) THEN
-               XP = XCGRID(IX,IY)
-               YP = YCGRID(IX,IY)
-               DEP = SVALQI (XP, YP, 1, DEPTH, 1 ,IX ,IY)
+               IF (REUSE_BOTTOM) THEN
+                  DEP = COMPDA(INDX,JBOTLV)
+               ELSE
+                  XP = XCGRID(IX,IY)
+                  YP = YCGRID(IX,IY)
+                  DEP = SVALQI (XP, YP, 1, DEPTH, 1 ,IX ,IY)
+               ENDIF
                COMPDA(INDX,JDP1) = COMPDA(INDX,JDP2)
                WLVL = COMPDA(INDX,JWLV2)
                DEPW = DEP + WLVL + WLEV

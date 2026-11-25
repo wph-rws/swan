@@ -3520,6 +3520,7 @@ SUBROUTINE FAC3WW ( DEP, SPCSIG, TRIADS )
    USE swan_triads, ONLY: TCOEF
    USE swan_service_interfaces, ONLY: STRACE
    USE swan_wave_physics, ONLY: KSCIP1
+   USE m_propcache, ONLY: prop_cache_valid, prop_kwave, prop_cgo, prop_dep
    USE swan_diagnostics_level
    USE swan_physics_selection
    USE swan_physical_settings
@@ -3642,6 +3643,7 @@ SUBROUTINE FAC3WW ( DEP, SPCSIG, TRIADS )
    REAL    A, CG(MSC), CG1, CG2, DEPLOC, DF, DK, FT, ISB, &
       K(MSC), K1, K2, K3, KB, KM, P, PREV_DEP, SIG1, SIG2, SIG3, WIS
    REAL    K3A(1), SIG3A(1), KPOWER(MSC)
+   LOGICAL :: USE_PROP_CACHE, CACHE_HIT
 
 ! 13. Source text
 
@@ -3663,6 +3665,14 @@ SUBROUTINE FAC3WW ( DEP, SPCSIG, TRIADS )
       IF (LTRACE) CALL STRACE (IENT,'FAC3WW')
 
       QTRI2 = 0.
+!     With a mud layer the cache holds the wave number of the muddy bottom
+!     (KSCIP2); the triads use that of a rigid bottom (KSCIP1), as upstream.
+      USE_PROP_CACHE = prop_cache_valid .AND. ALLOCATED(prop_kwave) .AND. &
+         ALLOCATED(prop_cgo) .AND. ALLOCATED(prop_dep) .AND. IMUD.NE.IMUD_ON
+      IF (USE_PROP_CACHE) THEN
+         USE_PROP_CACHE = SIZE(prop_kwave,1).EQ.MSC .AND. SIZE(prop_kwave,2).EQ.MCGRD .AND. &
+            SIZE(prop_dep).EQ.MCGRD
+      END IF
 
       IF ( ITRIAD.EQ.1 .OR. ITRIAD.EQ.11 ) THEN
 
@@ -3715,7 +3725,7 @@ SUBROUTINE FAC3WW ( DEP, SPCSIG, TRIADS )
          WISM1(3,2) = 1. - WISM(3,2)
 
          !$OMP PARALLEL DEFAULT(SHARED) &
-            !$OMP PRIVATE(IP, PREV_IP, PREV_DEP, DEPLOC, K, CG, CG1, IS, &
+            !$OMP PRIVATE(IP, PREV_IP, PREV_DEP, DEPLOC, CACHE_HIT, K, CG, CG1, IS, &
             !$OMP W0, WN0, C0, WM, WNM, WPM, WNPM, R, S, RINT) &
             !$OMP IF(MCGRD.GE.64 .AND. .NOT.LTRACE)
          PREV_IP = 0
@@ -3732,9 +3742,17 @@ SUBROUTINE FAC3WW ( DEP, SPCSIG, TRIADS )
                CYCLE
             ENDIF
 
-!           --- compute wave number and group velocity
+!           --- compute wave number and group velocity (reuse SWAPRE cache when available)
 
-            CALL KSCIP1 (MSC, SPCSIG, DEPLOC, K, CG)
+!           (two tests: Fortran may read prop_dep even when the first is false)
+            CACHE_HIT = .FALSE.
+            IF ( USE_PROP_CACHE ) CACHE_HIT = prop_dep(IP).EQ.DEPLOC
+            IF ( CACHE_HIT ) THEN
+               K(1:MSC)  = prop_kwave(1:MSC, IP)
+               CG(1:MSC) = prop_cgo(1:MSC, IP)
+            ELSE
+               CALL KSCIP1 (MSC, SPCSIG, DEPLOC, K, CG)
+            END IF
 
             CG1 = 1.
 
@@ -3840,7 +3858,7 @@ SUBROUTINE FAC3WW ( DEP, SPCSIG, TRIADS )
          ENDDO
 
          !$OMP PARALLEL DEFAULT(SHARED) &
-            !$OMP PRIVATE(IP, PREV_IP, PREV_DEP, DEPLOC, K, CG, J, IS1, IS2, &
+            !$OMP PRIVATE(IP, PREV_IP, PREV_DEP, DEPLOC, CACHE_HIT, K, CG, J, IS1, IS2, &
             !$OMP SIG1, K1, CG1, SIG2, K2, SIG3, SIG3A, K3A, K3, &
             !$OMP DK, DF, R, S, RINT, KM, KB, FT) &
             !$OMP IF(MCGRD.GE.16 .AND. .NOT.LTRACE)
@@ -3858,9 +3876,17 @@ SUBROUTINE FAC3WW ( DEP, SPCSIG, TRIADS )
                CYCLE
             ENDIF
 
-!           --- compute wave number and group velocity
+!           --- compute wave number and group velocity (reuse SWAPRE cache when available)
 
-            CALL KSCIP1 (MSC, SPCSIG, DEPLOC, K, CG)
+!           (two tests: Fortran may read prop_dep even when the first is false)
+            CACHE_HIT = .FALSE.
+            IF ( USE_PROP_CACHE ) CACHE_HIT = prop_dep(IP).EQ.DEPLOC
+            IF ( CACHE_HIT ) THEN
+               K(1:MSC)  = prop_kwave(1:MSC, IP)
+               CG(1:MSC) = prop_cgo(1:MSC, IP)
+            ELSE
+               CALL KSCIP1 (MSC, SPCSIG, DEPLOC, K, CG)
+            END IF
 
             J = 0
 
@@ -4011,7 +4037,7 @@ SUBROUTINE FAC3WW ( DEP, SPCSIG, TRIADS )
          ENDDO
 
          !$OMP PARALLEL DEFAULT(SHARED) &
-            !$OMP PRIVATE(IP, PREV_IP, PREV_DEP, DEPLOC, K, CG, IS, KPOWER, &
+            !$OMP PRIVATE(IP, PREV_IP, PREV_DEP, DEPLOC, CACHE_HIT, K, CG, IS, KPOWER, &
             !$OMP J, IS1, IS2, ISLOW, K1, CG1, K2, CG2, IS3, WIS, K3, &
             !$OMP KM, A, FT) &
             !$OMP IF(MCGRD.GE.32 .AND. .NOT.LTRACE)
@@ -4038,7 +4064,15 @@ SUBROUTINE FAC3WW ( DEP, SPCSIG, TRIADS )
                CYCLE
             ENDIF
 
-            CALL KSCIP1 (MSC, SPCSIG, DEPLOC, K, CG)
+!           (two tests: Fortran may read prop_dep even when the first is false)
+            CACHE_HIT = .FALSE.
+            IF ( USE_PROP_CACHE ) CACHE_HIT = prop_dep(IP).EQ.DEPLOC
+            IF ( CACHE_HIT ) THEN
+               K(1:MSC)  = prop_kwave(1:MSC, IP)
+               CG(1:MSC) = prop_cgo(1:MSC, IP)
+            ELSE
+               CALL KSCIP1 (MSC, SPCSIG, DEPLOC, K, CG)
+            END IF
 
 !           Each wave number occurs in many pairs at this depth.
 !           Use the same scalar power as the pair loop. The vector math

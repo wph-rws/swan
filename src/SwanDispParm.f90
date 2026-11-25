@@ -121,7 +121,11 @@ subroutine SwanDispParm ( kwave, cgo, dmw, dep2, mudl2, spcsig, kcgrd, icmax, ic
 
          kwave(1:MSC,ic) = prop_kwave(1:MSC,ivert)
          cgo  (1:MSC,ic) = prop_cgo  (1:MSC,ivert)
-         dmw  (1:MSC,ic) = prop_dmw  (1:MSC,ivert)
+         if ( IMUD == 1 .and. allocated(prop_dmw) ) then
+            dmw(1:MSC,ic) = prop_dmw(1:MSC,ivert)
+         else
+            dmw(1:MSC,ic) = 0.
+         end if
 
       elseif ( deploc > DEPMIN ) then
 
