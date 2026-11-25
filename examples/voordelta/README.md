@@ -69,8 +69,8 @@ this is expected for this demonstration grid.
 
 SWAN's stopping criterion measures how much the result still changes per
 iteration, not whether the run has converged. Do not use these results as a
-physical reference without checking that; see the convergence section of
-[AGENTS.md](../../AGENTS.md).
+physical reference without checking that; see
+[doc/convergence.md](../../doc/convergence.md).
 
 ## Run on multiple processors with MPI
 
@@ -130,7 +130,7 @@ python3 examples/voordelta/benchmark.py \
 The runner sets `OMP_PLACES=cores`, `OMP_PROC_BIND=close` and
 `OMP_WAIT_POLICY=PASSIVE`, but does not pin the process with `taskset`. Measure
 on a quiet machine, and report the thread count, how threads were bound to
-cores and which cores were used; see the section on performance measurements
+cores and which cores were used; see "Speed work"
 in [AGENTS.md](../../AGENTS.md).
 
 For a cross-build comparison of both OpenMP and MPI scaling, use

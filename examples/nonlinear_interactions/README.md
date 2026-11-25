@@ -100,7 +100,7 @@ in 100.00 %" after 40 iterations with Hs = 1.410 m at 25 km, while the same run
 carried on until the balance residual reaches rounding level ends at 1.933 m
 (with `QUADRUPLET 1 UPSTREAM`, the upstream DIA: 1.403 m and 1.923 m).
 The stored references therefore pin the code path, not the physical answer.
-See the convergence section of [AGENTS.md](../../AGENTS.md) and the
+See the [convergence notes](../../doc/convergence.md) and the
 [balance residual design](../../doc/balance-residual-design.md).
 
 Generated files are stored below `results/<variant>/`. The most useful summary

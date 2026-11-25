@@ -6,8 +6,8 @@ line, and compares the Hs that each run writes with that of a reference run
 that is forced to keep iterating (NPNTS=101, so that STOPC never stops it).
 It reports, per variant, the number of iterations, the last "accuracy OK"
 percentage that SWAN printed, and the largest and the mean difference in Hs
-with the reference. It is the measurement behind the convergence section of
-AGENTS.md and the comments of examples/nonlinear_interactions/quad/quad_dia1.swn.
+with the reference. It is the measurement behind the convergence notes in
+doc/convergence.md and the comments of examples/nonlinear_interactions/quad/quad_dia1.swn.
 
 The deck must write Hs: a BLOCK file with HSIGN alone, or a TABLE whose
 header names HSIGN (only that column is compared). Each variant replaces the

@@ -136,7 +136,7 @@ the same Hsig file byte for byte. The ifx builds do not: the fork with ifx
 differs from the fork with gfortran at 872 of the 9072 wet points, by up to
 1.7 mm (rms 0.08 mm), and upstream with ifx by up to 2.1 mm, with the same
 mean Hsig to five decimals. That is the other mathematical library and the
-order of products (AGENTS.md, "Why compilers give other last digits"). The
+order of products (doc/analysis-tools.md, "Why compilers give other last digits"). The
 fork with ifx gives the same file on one core and on four threads.
 
 [`intel/`](intel/) holds the two scripts and the times
@@ -1172,7 +1172,7 @@ own stop, OpenMP on six threads, one run each, in turn:
 
 Both stopped after 38 iterations. Over the 130 output points that are wet
 in both runs the mean Hsig is 1.651 m for the fork and 1.653 m for
-upstream, as in AGENTS.md; the points differ by up to 25 mm (rms 3.9 mm).
+upstream, as in doc/so-rp-and-41.31.md; the points differ by up to 25 mm (rms 3.9 mm).
 The fork also finds five output points that upstream leaves dry (BF-56).
 Over the whole field, 71,918 wet grid points, both have a mean of
 1.347 m, and they differ by 5.2 mm rms and by up to 0.78 m at single

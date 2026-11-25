@@ -27,7 +27,7 @@ never settles there.
 
 `scripts/stop_check.py` runs a deck with several NUMERIC lines and compares
 each run with a reference that keeps iterating; it is the measurement behind
-the convergence section of AGENTS.md. For example:
+the convergence notes in doc/convergence.md. For example:
 
 ```sh
 python3 scripts/stop_check.py examples/testmodels/sphys/INPUT \

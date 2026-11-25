@@ -94,7 +94,7 @@ with a corrected template (see `so-rp_swan/par/operational/PROVENANCE.md`).
 reports "100%" while Hs is still 27% below its final value. The check requires two long
 references and takes their mutual Hs shift per point into account before an
 operational run is judged; for the operational so-rp deck it was done on
-10 November 2026 (commit `aea2500`), and that deck stops too early (AGENTS.md, "Convergence").
+10 November 2026 (commit `aea2500`), and that deck stops too early (doc/convergence.md).
 The fork option `EXTRAP` lets the iteration stop only once the change of Hs
 that is still to come, extrapolated over blocks of iterations, is small. The balance residual is an addition of the fork and is
 off by default: `RESIDUAL 0` only measures, a positive value adds a stop
@@ -212,7 +212,7 @@ This is the most important section of this document.
   tests, ifx 63 of 67. Every difference with gfortran was traced: the
   mathematical library, glibc's vector versions of it, the order in which
   a compiler multiplies an integer power, and the wording of run-time
-  messages; none is a fault in the code (AGENTS.md and
+  messages; none is a fault in the code (`doc/analysis-tools.md` and
   `doc/support-matrix.md`). Neither is a supported route: the references
   and the gates are those of gfortran. NAG has not been tried.
 - **Native Windows.** The fork builds with MSYS2 gfortran 16.2 and MS-MPI and

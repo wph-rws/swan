@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""so-rp runs behind the LTA comparison with RWS 41.31A.1 (AGENTS.md, under
-"Approaching 41.31 in 41.51", and doc/closing-account.md).
+"""so-rp runs behind the LTA comparison with RWS 41.31A.1 (doc/so-rp-and-41.31.md,
+under "Approaching 41.31 in 41.51", and doc/closing-account.md).
 
 All runs use the corrected so-rp template at condition u20_d310_lp300_open,
 with the deck that `so-rp_swan/matrix/deck.py` makes for the target

@@ -34,7 +34,7 @@ the shell script) gives the options. Pin every run to its own CPUs with
 
 ### The LTA of 41.31 against RWS 41.31A.1
 
-Used in AGENTS.md, "Approaching 41.31 in 41.51" (the test build that
+Used in doc/so-rp-and-41.31.md, "Approaching 41.31 in 41.51" (the test build that
 reproduces RWS 41.31A.1 to within 0.06 mm, and the step-by-step chain from
 `legacy-4131`), and in doc/closing-account.md.
 

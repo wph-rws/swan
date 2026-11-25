@@ -1,8 +1,7 @@
 """NUMERIC ... EXTRAP: the iteration may only stop once the change of Hs that
 is still to come is small, not just the change of the last iteration.
 
-quad_dia1 with ALFA=0.01 is the known case of a false stop (AGENTS.md,
-"Convergence"): STOPC stops after about 40 iterations with Hs at 25 km at
+quad_dia1 with ALFA=0.01 is the known case of a false stop (doc/convergence.md): STOPC stops after about 40 iterations with Hs at 25 km at
 1.41 m, while the converged value is 1.933 m. With EXTRAP the same deck must
 run on until Hs is within a centimetre of that value, and without EXTRAP
 nothing may change.
