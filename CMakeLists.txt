@@ -105,9 +105,18 @@ if( CMAKE_Fortran_COMPILER_ID MATCHES "GNU" )
   # between two reals (MERGE, or IF on a comparison), which it otherwise
   # leaves scalar. Byte-identical output on the 96 decks of
   # doc/measurements/compare_builds.py (22 November 2026).
+  #
+  # -fno-tree-loop-distribute-patterns keeps short copy and clear loops as
+  # loops. By default gfortran splits such a loop off and calls memcpy or
+  # memset for it. SWAN's loops over the directions of one sweep are about
+  # eight elements long and run once per frequency at every grid point
+  # visit, so the calls cost more than the copying: in two time steps of
+  # the so-rp deck with BSBT, SOLPRE, STRSD and SWLTA made 430 million calls
+  # for 30 to 150 bytes each. It changes no arithmetic.
   target_compile_options( swan_build_options INTERFACE
     "$<$<CONFIG:Release>:-fno-trapping-math>"
     "$<$<CONFIG:Release>:-fno-math-errno>"
+    "$<$<CONFIG:Release>:-fno-tree-loop-distribute-patterns>"
   )
 elseif( CMAKE_Fortran_COMPILER_ID STREQUAL "IntelLLVM" )
   # Current Intel route (ifx). Visible strict set; no -W0.

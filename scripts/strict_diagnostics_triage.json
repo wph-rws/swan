@@ -231,7 +231,7 @@
    "file": "swancom5.f90",
    "routine": "sandl",
    "message": "Possible change of value in conversion from REAL(8) to REAL(4) at (1)",
-   "count": 5,
+   "count": 1,
    "verdict": "harmless",
    "reason": "Intermediate results in double precision (radiation stress, wave setup) that go to REAL; intended rounding."
   },
@@ -241,15 +241,6 @@
    "routine": "sprosd",
    "message": "Possible change of value in conversion from REAL(8) to REAL(4) at (1)",
    "count": 1,
-   "verdict": "harmless",
-   "reason": "Intermediate results in double precision (radiation stress, wave setup) that go to REAL; intended rounding."
-  },
-  {
-   "category": "conversion",
-   "file": "swancom5.f90",
-   "routine": "strsxy",
-   "message": "Possible change of value in conversion from REAL(8) to REAL(4) at (1)",
-   "count": 4,
    "verdict": "harmless",
    "reason": "Intermediate results in double precision (radiation stress, wave setup) that go to REAL; intended rounding."
   },
@@ -940,6 +931,15 @@
    "count": 1,
    "verdict": "harmless",
    "reason": "Unset only after 'obstacle is a zero-dimensional point'; such a segment crosses no grid link, and a trial with a duplicate obstacle point did not call REFLECT for it (output byte-identical to a single segment)."
+  },
+  {
+   "category": "maybe-uninitialized",
+   "file": "swancom3.f90",
+   "routine": "wndpar",
+   "message": "‘alpm’ may be used uninitialized",
+   "count": 1,
+   "verdict": "harmless",
+   "reason": "Upstream code. ALPM is set in the IWIND = 1 and IWIND = 2 branches, and SWOMPU calls WNDPAR only when IWIND is 1 or 2. The warning appeared when -fno-tree-loop-distribute-patterns changed what the optimiser sees, not the code."
   },
   {
    "category": "untagged",

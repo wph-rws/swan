@@ -1,0 +1,61 @@
+series,build,kind,workers,cpus,repetition,seconds,exit_code,errfile,output_checksum,rank_affinity,busy_own_cpus,busy_sibling_cpus,busy_other_cpus
+sorp-bsbt,2e31f61,openmp,1,12,1,115.299,0,False,E607525EFFBBE546/missing,,1,0.06,1.48
+sorp-bsbt,bsbt-2026-11-25,openmp,1,12,1,102.976,0,False,AACBFB8AD1E8D613/missing,,1,0.04,1.7
+sorp-bsbt,2e31f61,openmp,2,12 14,1,56.165,0,False,E607525EFFBBE546/missing,,1.93,0.04,0.71
+sorp-bsbt,bsbt-2026-11-25,openmp,2,12 14,1,56.121,0,False,AACBFB8AD1E8D613/missing,,1.91,0.03,0.77
+sorp-bsbt,2e31f61,openmp,4,12 14 16 18,1,31.081,0,False,E607525EFFBBE546/missing,,3.85,0.1,0.83
+sorp-bsbt,bsbt-2026-11-25,openmp,4,12 14 16 18,1,30.515,0,False,AACBFB8AD1E8D613/missing,,3.83,0.09,0.96
+sorp-bsbt,2e31f61,openmp,6,12 14 16 18 10 0,1,24.497,0,False,E607525EFFBBE546/missing,,5.72,0.07,0.78
+sorp-bsbt,bsbt-2026-11-25,openmp,6,12 14 16 18 10 0,1,21.741,0,False,AACBFB8AD1E8D613/missing,,5.67,0.12,0.8
+sorp-bsbt,bsbt-2026-11-25,openmp,1,12,2,98.528,0,False,AACBFB8AD1E8D613/missing,,1,0.01,0.85
+sorp-bsbt,2e31f61,openmp,1,12,2,103.153,0,False,E607525EFFBBE546/missing,,1,0.02,0.82
+sorp-bsbt,bsbt-2026-11-25,openmp,2,12 14,2,53.226,0,False,AACBFB8AD1E8D613/missing,,1.93,0.07,1.37
+sorp-bsbt,2e31f61,openmp,2,12 14,2,57.635,0,False,E607525EFFBBE546/missing,,1.94,0.1,1.36
+sorp-bsbt,bsbt-2026-11-25,openmp,4,12 14 16 18,2,28.68,0,False,AACBFB8AD1E8D613/missing,,3.84,0.12,1.06
+sorp-bsbt,2e31f61,openmp,4,12 14 16 18,2,30.349,0,False,E607525EFFBBE546/missing,,3.83,0.11,1.11
+sorp-bsbt,bsbt-2026-11-25,openmp,6,12 14 16 18 10 0,2,20.711,0,False,AACBFB8AD1E8D613/missing,,5.69,0.08,0.8
+sorp-bsbt,2e31f61,openmp,6,12 14 16 18 10 0,2,21.707,0,False,E607525EFFBBE546/missing,,5.68,0.05,0.71
+sorp-bsbt,2e31f61,openmp,1,12,3,103.449,0,False,E607525EFFBBE546/missing,,0.96,0.02,0.94
+sorp-bsbt,bsbt-2026-11-25,openmp,1,12,3,103.75,0,False,AACBFB8AD1E8D613/missing,,1,0.04,1.41
+sorp-bsbt,2e31f61,openmp,2,12 14,3,54.612,0,False,E607525EFFBBE546/missing,,1.93,0.04,0.84
+sorp-bsbt,bsbt-2026-11-25,openmp,2,12 14,3,52.039,0,False,AACBFB8AD1E8D613/missing,,1.93,0.03,0.72
+sorp-bsbt,2e31f61,openmp,4,12 14 16 18,3,29.059,0,False,E607525EFFBBE546/missing,,3.86,0.12,0.66
+sorp-bsbt,bsbt-2026-11-25,openmp,4,12 14 16 18,3,28.109,0,False,AACBFB8AD1E8D613/missing,,3.83,0.1,0.97
+sorp-bsbt,2e31f61,openmp,6,12 14 16 18 10 0,3,21.708,0,False,E607525EFFBBE546/missing,,5.73,0.09,1.14
+sorp-bsbt,bsbt-2026-11-25,openmp,6,12 14 16 18 10 0,3,21.249,0,False,AACBFB8AD1E8D613/missing,,5.71,0.07,1.02
+sorp-sandl,2e31f61,openmp,1,12,1,113.498,0,False,52585E95FC3016AE/missing,,1,0.02,1.01
+sorp-sandl,bsbt-2026-11-25,openmp,1,12,1,110.032,0,False,3AA27EECB3578AE8/missing,,1,0.02,1.08
+sorp-sandl,2e31f61,openmp,6,12 14 16 18 10 0,1,30.744,0,False,52585E95FC3016AE/missing,,5.82,0.23,2.48
+sorp-sandl,bsbt-2026-11-25,openmp,6,12 14 16 18 10 0,1,27.737,0,False,3AA27EECB3578AE8/missing,,5.79,0.16,2.24
+sorp-sandl,bsbt-2026-11-25,openmp,1,12,2,115.649,0,False,3AA27EECB3578AE8/missing,,1,0.03,1.92
+sorp-sandl,2e31f61,openmp,1,12,2,112.962,0,False,52585E95FC3016AE/missing,,1,0.02,1.18
+sorp-sandl,bsbt-2026-11-25,openmp,6,12 14 16 18 10 0,2,27.202,0,False,3AA27EECB3578AE8/missing,,5.77,0.7,2.08
+sorp-sandl,2e31f61,openmp,6,12 14 16 18 10 0,2,32.956,0,False,52585E95FC3016AE/missing,,5.88,1.78,4.05
+sorp-sandl,2e31f61,openmp,1,12,3,121.011,0,False,52585E95FC3016AE/missing,,0.97,0.04,1.66
+sorp-sandl,bsbt-2026-11-25,openmp,1,12,3,135.44,0,False,3AA27EECB3578AE8/missing,,1,0.09,2.87
+sorp-sandl,2e31f61,openmp,6,12 14 16 18 10 0,3,32.482,0,False,52585E95FC3016AE/missing,,5.77,0.2,1.95
+sorp-sandl,bsbt-2026-11-25,openmp,6,12 14 16 18 10 0,3,34.597,0,False,3AA27EECB3578AE8/missing,,5.81,0.67,2.99
+vd-stat,2e31f61,openmp,1,12,1,5.438,0,False,88894C0A208DA6BC/EDC1E1F1BE8AD629/85B9EA5371D96451,,0.99,0.04,0.74
+vd-stat,bsbt-2026-11-25,openmp,1,12,1,5.621,0,False,60CB97E59C3CC1C9/EDC1E1F1BE8AD629/E469A9BA43D217A2,,0.99,0.06,1.15
+vd-stat,2e31f61,openmp,6,12 14 16 18 10 0,1,1.377,0,False,88894C0A208DA6BC/EDC1E1F1BE8AD629/85B9EA5371D96451,,5.58,0.2,1.61
+vd-stat,bsbt-2026-11-25,openmp,6,12 14 16 18 10 0,1,1.361,0,False,60CB97E59C3CC1C9/EDC1E1F1BE8AD629/E469A9BA43D217A2,,5.49,0.05,1.25
+vd-stat,bsbt-2026-11-25,openmp,1,12,2,5.365,0,False,60CB97E59C3CC1C9/EDC1E1F1BE8AD629/E469A9BA43D217A2,,0.99,0.02,1.42
+vd-stat,2e31f61,openmp,1,12,2,5.281,0,False,88894C0A208DA6BC/EDC1E1F1BE8AD629/85B9EA5371D96451,,0.99,0.01,1.12
+vd-stat,bsbt-2026-11-25,openmp,6,12 14 16 18 10 0,2,1.344,0,False,60CB97E59C3CC1C9/EDC1E1F1BE8AD629/E469A9BA43D217A2,,5.55,0.53,2.36
+vd-stat,2e31f61,openmp,6,12 14 16 18 10 0,2,1.353,0,False,88894C0A208DA6BC/EDC1E1F1BE8AD629/85B9EA5371D96451,,5.52,0.03,1.19
+vd-stat,2e31f61,openmp,1,12,3,5.219,0,False,88894C0A208DA6BC/EDC1E1F1BE8AD629/85B9EA5371D96451,,0.99,0.01,0.77
+vd-stat,bsbt-2026-11-25,openmp,1,12,3,5.102,0,False,60CB97E59C3CC1C9/EDC1E1F1BE8AD629/E469A9BA43D217A2,,0.99,0.02,1.13
+vd-stat,2e31f61,openmp,6,12 14 16 18 10 0,3,1.403,0,False,88894C0A208DA6BC/EDC1E1F1BE8AD629/85B9EA5371D96451,,5.64,0.37,2.68
+vd-stat,bsbt-2026-11-25,openmp,6,12 14 16 18 10 0,3,1.336,0,False,60CB97E59C3CC1C9/EDC1E1F1BE8AD629/E469A9BA43D217A2,,5.54,0.03,1.7
+vd-wlev,2e31f61,openmp,1,12,1,10.291,0,False,1D219ADCAE234F8A/missing,,0.99,0.08,3.31
+vd-wlev,bsbt-2026-11-25,openmp,1,12,1,9.07,0,False,E213DD540D75B70E/missing,,1,0.04,1.6
+vd-wlev,2e31f61,openmp,6,12 14 16 18 10 0,1,2.302,0,False,1D219ADCAE234F8A/missing,,5.63,0.2,1.98
+vd-wlev,bsbt-2026-11-25,openmp,6,12 14 16 18 10 0,1,2.207,0,False,E213DD540D75B70E/missing,,5.63,0.21,2.1
+vd-wlev,bsbt-2026-11-25,openmp,1,12,2,9.57,0,False,E213DD540D75B70E/missing,,1,0.03,1.58
+vd-wlev,2e31f61,openmp,1,12,2,9.145,0,False,1D219ADCAE234F8A/missing,,1,0.02,1.24
+vd-wlev,bsbt-2026-11-25,openmp,6,12 14 16 18 10 0,2,2.17,0,False,E213DD540D75B70E/missing,,5.63,0.15,1.53
+vd-wlev,2e31f61,openmp,6,12 14 16 18 10 0,2,2.225,0,False,1D219ADCAE234F8A/missing,,5.63,0.06,1.27
+vd-wlev,2e31f61,openmp,1,12,3,9.276,0,False,1D219ADCAE234F8A/missing,,1,0.03,1.42
+vd-wlev,bsbt-2026-11-25,openmp,1,12,3,11.124,0,False,E213DD540D75B70E/missing,,0.99,0.1,5.25
+vd-wlev,2e31f61,openmp,6,12 14 16 18 10 0,3,2.676,0,False,1D219ADCAE234F8A/missing,,5.68,1.37,5.09
+vd-wlev,bsbt-2026-11-25,openmp,6,12 14 16 18 10 0,3,2.048,0,False,E213DD540D75B70E/missing,,5.6,0.08,1.86

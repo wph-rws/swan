@@ -6318,7 +6318,6 @@ SUBROUTINE SINTGRL(SPCDIR, KWAVE, AC2, DEP2, POINT_INTEGRALS, RDX, RDY, AC2TOT, 
    REAL              :: BRCOEF ! variable breaking coefficient (calc. in BRKPAR)
    REAL              :: UT2
    REAL              :: DELL ! delta l for estimating biphase
-   INTEGER           :: IS_SUM ! frequency counter
 
 !     9. STRUCTURE
 !
@@ -6404,26 +6403,27 @@ SUBROUTINE SINTGRL(SPCDIR, KWAVE, AC2, DEP2, POINT_INTEGRALS, RDX, RDY, AC2TOT, 
 !     directions. The integrals further down need the same sum, and it
 !     is made again only when the spectrum is reduced in between.
       BLOCK
-         INTEGER :: IS, ID, K
-         REAL :: ACTION_SUM(4)
+         INTEGER :: IS, ID, ID8
+         REAL :: ACTION_SUM, PART(8)
 
-!        Interleave four independent sums. The directions still enter each
-!        sum in their original order.
-         DO IS = 1, MSC - 3, 4
-            ACTION_SUM = 0.
-            DO ID = 1, MDC
-               DO K = 1, 4
-                  ACTION_SUM(K) = ACTION_SUM(K) + AC2(ID,IS+K-1,IGP)
-               END DO
+!        One sum over the directions per frequency, in eight partial sums:
+!        the directions are contiguous in AC2, and an ordered scalar sum
+!        waits for every addition before the next can start. The order of
+!        the additions is written out here, not left to a SIMD reduction,
+!        so that serial, OpenMP and MPI builds give the same sum.
+         ID8 = 8 * (MDC / 8)
+         DO IS = 1, MSC
+            PART = 0.
+            DO ID = 1, ID8, 8
+               PART = PART + AC2(ID:ID+7,IS,IGP)
             END DO
-            DO K = 1, 4
-               ACTOT_DSIG(IS+K-1) = ACTION_SUM(K)
-               ETOT_DSIG(IS+K-1) = ACTION_SUM(K) * SIGPOW(IS+K-1,2) * FRINTF_X_DDIR
+            DO ID = ID8 + 1, MDC
+               PART(ID-ID8) = PART(ID-ID8) + AC2(ID,IS,IGP)
             END DO
-         END DO
-         DO IS_SUM = IS, MSC
-            ACTOT_DSIG(IS_SUM) = SUM(AC2(:,IS_SUM,IGP))
-            ETOT_DSIG(IS_SUM) = ACTOT_DSIG(IS_SUM) * SIGPOW(IS_SUM,2) * FRINTF_X_DDIR
+            ACTION_SUM = ((PART(1) + PART(5)) + (PART(2) + PART(6))) + &
+               ((PART(3) + PART(7)) + (PART(4) + PART(8)))
+            ACTOT_DSIG(IS) = ACTION_SUM
+            ETOT_DSIG(IS) = ACTION_SUM * SIGPOW(IS,2) * FRINTF_X_DDIR
          END DO
       END BLOCK
       POINT_INTEGRALS%etot          = SUM(ETOT_DSIG)
@@ -9505,7 +9505,7 @@ SUBROUTINE SWSIP_SAME_RANGE (ND, NS, ID_MIN, ID_MAX, KLO, KHI, AC2, IMATLA, IMAT
       IF (NSEG.EQ.1) THEN
          ID = IDFIRST(1) - 1
          DO K = 1, ND - 3, 4
-            !$OMP SIMD PRIVATE(RV) REDUCTION(+:BNORM)
+            !$OMP SIMD
             DO S = 1, NS
                X(S,K)    = AC2(ID+K,S,IGP);   X(S,K+1)  = AC2(ID+K+1,S,IGP)
                X(S,K+2)  = AC2(ID+K+2,S,IGP); X(S,K+3)  = AC2(ID+K+3,S,IGP)
@@ -9515,22 +9515,20 @@ SUBROUTINE SWSIP_SAME_RANGE (ND, NS, ID_MIN, ID_MAX, KLO, KHI, AC2, IMATLA, IMAT
                LA(S,K+2) = IMATLA(ID+K+2,S);  LA(S,K+3) = IMATLA(ID+K+3,S)
                UA(S,K)   = IMATUA(ID+K,S);    UA(S,K+1) = IMATUA(ID+K+1,S)
                UA(S,K+2) = IMATUA(ID+K+2,S);  UA(S,K+3) = IMATUA(ID+K+3,S)
-               RV = IMATRA(ID+K,S);   RA(S,K)   = RV; BNORM = BNORM + RV*RV
-               RV = IMATRA(ID+K+1,S); RA(S,K+1) = RV; BNORM = BNORM + RV*RV
-               RV = IMATRA(ID+K+2,S); RA(S,K+2) = RV; BNORM = BNORM + RV*RV
-               RV = IMATRA(ID+K+3,S); RA(S,K+3) = RV; BNORM = BNORM + RV*RV
+               RA(S,K) = IMATRA(ID+K,S)
+               RA(S,K+1) = IMATRA(ID+K+1,S)
+               RA(S,K+2) = IMATRA(ID+K+2,S)
+               RA(S,K+3) = IMATRA(ID+K+3,S)
             END DO
          END DO
          DO K = 4 * (ND / 4) + 1, ND
-            !$OMP SIMD PRIVATE(RV) REDUCTION(+:BNORM)
+            !$OMP SIMD
             DO S = 1, NS
                X(S,K)  = AC2(ID+K,S,IGP)
                DA(S,K) = IMATDA(ID+K,S)
                LA(S,K) = IMATLA(ID+K,S)
                UA(S,K) = IMATUA(ID+K,S)
-               RV      = IMATRA(ID+K,S)
-               RA(S,K) = RV
-               BNORM   = BNORM + RV*RV
+               RA(S,K) = IMATRA(ID+K,S)
             END DO
          END DO
       ELSE
@@ -9538,15 +9536,13 @@ SUBROUTINE SWSIP_SAME_RANGE (ND, NS, ID_MIN, ID_MAX, KLO, KHI, AC2, IMATLA, IMAT
             ID = IDFIRST(ISEG) - 1
             DO K = 1, SEG_LEN(ISEG)
                KK = OFF(ISEG) + K
-               !$OMP SIMD PRIVATE(RV) REDUCTION(+:BNORM)
+               !$OMP SIMD
                DO S = 1, NS
                   X(S,KK)  = AC2(ID+K,S,IGP)
                   DA(S,KK) = IMATDA(ID+K,S)
                   LA(S,KK) = IMATLA(ID+K,S)
                   UA(S,KK) = IMATUA(ID+K,S)
-                  RV       = IMATRA(ID+K,S)
-                  RA(S,KK) = RV
-                  BNORM    = BNORM + RV*RV
+                  RA(S,KK) = IMATRA(ID+K,S)
                END DO
             END DO
          END DO
@@ -9557,7 +9553,7 @@ SUBROUTINE SWSIP_SAME_RANGE (ND, NS, ID_MIN, ID_MAX, KLO, KHI, AC2, IMATLA, IMAT
       IF (NSEG.EQ.1) THEN
          ID = IDFIRST(1) - 1
          DO K = 1, ND
-            !$OMP SIMD PRIVATE(RV) REDUCTION(+:BNORM) REDUCTION(MAX:SIG_MAX)
+            !$OMP SIMD REDUCTION(MAX:SIG_MAX)
             DO S = 1, NS
                X(S,K)  = AC2(ID+K,S,IGP)
                DA(S,K) = IMATDA(ID+K,S)
@@ -9565,9 +9561,7 @@ SUBROUTINE SWSIP_SAME_RANGE (ND, NS, ID_MIN, ID_MAX, KLO, KHI, AC2, IMATLA, IMAT
                UA(S,K) = IMATUA(ID+K,S)
                L5(S,K) = IMAT5L(ID+K,S)
                U6(S,K) = IMAT6U(ID+K,S)
-               RV      = IMATRA(ID+K,S)
-               RA(S,K) = RV
-               BNORM   = BNORM + RV*RV
+               RA(S,K) = IMATRA(ID+K,S)
                SIG_MAX = MAX(SIG_MAX, ABS(L5(S,K)), ABS(U6(S,K)))
             END DO
          END DO
@@ -9576,7 +9570,7 @@ SUBROUTINE SWSIP_SAME_RANGE (ND, NS, ID_MIN, ID_MAX, KLO, KHI, AC2, IMATLA, IMAT
             ID = IDFIRST(ISEG) - 1
             DO K = 1, SEG_LEN(ISEG)
                KK = OFF(ISEG) + K
-               !$OMP SIMD PRIVATE(RV) REDUCTION(+:BNORM) REDUCTION(MAX:SIG_MAX)
+               !$OMP SIMD REDUCTION(MAX:SIG_MAX)
                DO S = 1, NS
                   X(S,KK)  = AC2(ID+K,S,IGP)
                   DA(S,KK) = IMATDA(ID+K,S)
@@ -9584,9 +9578,7 @@ SUBROUTINE SWSIP_SAME_RANGE (ND, NS, ID_MIN, ID_MAX, KLO, KHI, AC2, IMATLA, IMAT
                   UA(S,KK) = IMATUA(ID+K,S)
                   L5(S,KK) = IMAT5L(ID+K,S)
                   U6(S,KK) = IMAT6U(ID+K,S)
-                  RV       = IMATRA(ID+K,S)
-                  RA(S,KK) = RV
-                  BNORM    = BNORM + RV*RV
+                  RA(S,KK) = IMATRA(ID+K,S)
                   SIG_MAX = MAX(SIG_MAX, ABS(L5(S,KK)), ABS(U6(S,KK)))
                END DO
             END DO
@@ -9657,6 +9649,17 @@ SUBROUTINE SWSIP_SAME_RANGE (ND, NS, ID_MIN, ID_MAX, KLO, KHI, AC2, IMATLA, IMAT
       U6(NS, 1:ND) = 0.
    END IF
 
+!     With the whole range at every frequency, BNORM is the sum over the packed
+!     right-hand side, formed here in SIMD partial sums instead of a scalar sum
+!     inside the transposing copy.
+   IF (UNIFORM_RANGE) THEN
+      DO K = 1, ND
+         !$OMP SIMD REDUCTION(+:BNORM)
+         DO S = 1, NS
+            BNORM = BNORM + RA(S,K)*RA(S,K)
+         END DO
+      END DO
+   END IF
    BNORM = SQRT(BNORM)
    EPSLIN = REPS * BNORM
    UEPS   = 1000. * UNDFLW * BNORM
@@ -9757,7 +9760,18 @@ SUBROUTINE SWSIP_SAME_RANGE (ND, NS, ID_MIN, ID_MAX, KLO, KHI, AC2, IMATLA, IMAT
       DO IT = 1, MIN(MAXIT, 6)
          RNORM = 0.
          IF (UNIFORM_RANGE .AND. FREQ_1D) THEN
-            DO K = 1, ND
+            !$OMP SIMD PRIVATE(RV) REDUCTION(+:RNORM)
+            DO S = 1, NS
+               RV = RA(S,1) &
+                  - DA(S,1)*X(S,1) &
+                  - L5_1D(S)*X(S-1,1) &
+                  - U6_1D(S)*X(S+1,1) &
+                  - LA(S,1)*X(S,0) &
+                  - UA(S,1)*X(S,2)
+               R(S,1) = RV * CD(S,1)
+               RNORM = RNORM + RV*RV
+            END DO
+            DO K = 2, ND
                !$OMP SIMD PRIVATE(RV) REDUCTION(+:RNORM)
                DO S = 1, NS
                   RV = RA(S,K) &
@@ -9766,12 +9780,23 @@ SUBROUTINE SWSIP_SAME_RANGE (ND, NS, ID_MIN, ID_MAX, KLO, KHI, AC2, IMATLA, IMAT
                      - U6_1D(S)*X(S+1,K) &
                      - LA(S,K)*X(S,K-1) &
                      - UA(S,K)*X(S,K+1)
-                  R(S,K) = RV
+                  R(S,K) = (RV - LA(S,K)*R(S,K-1)) * CD(S,K)
                   RNORM = RNORM + RV*RV
                END DO
             END DO
          ELSE
-            DO K = 1, ND
+            !$OMP SIMD PRIVATE(RV) REDUCTION(+:RNORM)
+            DO S = 1, NS
+               RV = RA(S,1) &
+                  - DA(S,1)*X(S,1) &
+                  - L5(S,1)*X(S-1,1) &
+                  - U6(S,1)*X(S+1,1) &
+                  - LA(S,1)*X(S,0) &
+                  - UA(S,1)*X(S,2)
+               R(S,1) = RV * CD(S,1)
+               RNORM = RNORM + RV*RV
+            END DO
+            DO K = 2, ND
                !$OMP SIMD PRIVATE(RV) REDUCTION(+:RNORM)
                DO S = 1, NS
                   RV = RA(S,K) &
@@ -9780,7 +9805,7 @@ SUBROUTINE SWSIP_SAME_RANGE (ND, NS, ID_MIN, ID_MAX, KLO, KHI, AC2, IMATLA, IMAT
                      - U6(S,K)*X(S+1,K) &
                      - LA(S,K)*X(S,K-1) &
                      - UA(S,K)*X(S,K+1)
-                  R(S,K) = RV
+                  R(S,K) = (RV - LA(S,K)*R(S,K-1)) * CD(S,K)
                   RNORM = RNORM + RV*RV
                END DO
             END DO
@@ -9811,35 +9836,41 @@ SUBROUTINE SWSIP_SAME_RANGE (ND, NS, ID_MIN, ID_MAX, KLO, KHI, AC2, IMATLA, IMAT
          END IF
          RNORM_PREV = RNORM
 
-         !$OMP SIMD
-         DO S = 1, NS
-            R(S,1) = R(S,1) * CD(S,1)
-         END DO
-         DO K = 2, ND
-            !$OMP SIMD
-            DO S = 1, NS
-               R(S,K) = (R(S,K) - LA(S,K)*R(S,K-1)) * CD(S,K)
-            END DO
-         END DO
 !        DX_SUM is there because a vectorised MAX drops a NaN; a sum keeps it,
 !        so a correction with a NaN in it still goes to the residual check.
-         DX_MAX = 0.
-         DX_SUM = 0.
-         !$OMP SIMD REDUCTION(MAX:DX_MAX) REDUCTION(+:DX_SUM)
-         DO S = 1, NS
-            X(S,ND) = X(S,ND) + R(S,ND)
-            DX_MAX  = MAX(DX_MAX, ABS(R(S,ND)))
-            DX_SUM  = DX_SUM + ABS(R(S,ND))
-         END DO
-         DO K = ND - 1, 1, -1
+!        Only the iteration that converges reads DX_MAX and DX_SUM, so the
+!        others do the back substitution without them.
+         IF (CONVERGED) THEN
+            DX_MAX = 0.
+            DX_SUM = 0.
             !$OMP SIMD REDUCTION(MAX:DX_MAX) REDUCTION(+:DX_SUM)
             DO S = 1, NS
-               R(S,K) = R(S,K) - CU(S,K)*R(S,K+1)
-               X(S,K) = X(S,K) + R(S,K)
-               DX_MAX = MAX(DX_MAX, ABS(R(S,K)))
-               DX_SUM = DX_SUM + ABS(R(S,K))
+               X(S,ND) = X(S,ND) + R(S,ND)
+               DX_MAX  = MAX(DX_MAX, ABS(R(S,ND)))
+               DX_SUM  = DX_SUM + ABS(R(S,ND))
             END DO
-         END DO
+            DO K = ND - 1, 1, -1
+               !$OMP SIMD REDUCTION(MAX:DX_MAX) REDUCTION(+:DX_SUM)
+               DO S = 1, NS
+                  R(S,K) = R(S,K) - CU(S,K)*R(S,K+1)
+                  X(S,K) = X(S,K) + R(S,K)
+                  DX_MAX = MAX(DX_MAX, ABS(R(S,K)))
+                  DX_SUM = DX_SUM + ABS(R(S,K))
+               END DO
+            END DO
+         ELSE
+            !$OMP SIMD
+            DO S = 1, NS
+               X(S,ND) = X(S,ND) + R(S,ND)
+            END DO
+            DO K = ND - 1, 1, -1
+               !$OMP SIMD
+               DO S = 1, NS
+                  R(S,K) = R(S,K) - CU(S,K)*R(S,K+1)
+                  X(S,K) = X(S,K) + R(S,K)
+               END DO
+            END DO
+         END IF
 
          IF (CONVERGED) THEN
             ICONV = 1

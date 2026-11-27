@@ -328,7 +328,8 @@ SUBROUTINE SBOT (ABRBOT, DEP2, ECOS, ESIN, AC2, IMATDA, KWAVE, SPCSIG, UBOT, UX2
 
    LOGICAL  VARFR
    INTEGER :: NSEG, ISEG, IDFIRST(2), IDLAST(2)
-   LOGICAL :: KEEP_BUDGET
+   LOGICAL :: KEEP_BUDGET, FACB_READY
+   REAL :: FACB_IS(256)
 
    REAL     AC2(MDC,MSC,MCGRD)        , &
       DEP2(MCGRD)               , &
@@ -531,6 +532,19 @@ SUBROUTINE SBOT (ABRBOT, DEP2, ECOS, ESIN, AC2, IMATDA, KWAVE, SPCSIG, UBOT, UX2
       ENDIF
 
       KEEP_BUDGET = BUDGET_AT(IGP)
+!     With one friction coefficient for the whole spectrum and the depth
+!     factors in the propagation cache, FACB of every frequency is formed in
+!     one SIMD loop before the loop over the frequencies. One division per
+!     frequency inside that loop, between its branches and calls, kept the
+!     divisions and their loads from overlapping. Same formula, same result.
+      FACB_READY = IBOT.NE.4 .AND. MSC.LE.256 .AND. ALLOCATED(prop_sinh2) .AND. &
+         DEP2(IGP).GT.DEPMIN
+      IF (FACB_READY) THEN
+         !$OMP SIMD
+         DO IS = 1, WINDOW%ISSTOP
+            FACB_IS(IS) = CFBOT_S * (SPCSIG(IS)**2 / prop_sinh2(IS,IGP))
+         END DO
+      END IF
       do IS = 1, WINDOW%ISSTOP
          KD = KWAVE(IS,1) * DEP2(IGP)
          IF ( KD .LT. 10. ) THEN
@@ -562,7 +576,9 @@ SUBROUTINE SBOT (ABRBOT, DEP2, ECOS, ESIN, AC2, IMATDA, KWAVE, SPCSIG, UBOT, UX2
                ENDIF
                CFBOT_S = CFBOT_S / GRAV**2
             ENDIF
-            IF (ALLOCATED(prop_sinh2) .AND. DEP2(IGP).GT.DEPMIN) THEN
+            IF (FACB_READY) THEN
+               FACB = FACB_IS(IS)
+            ELSE IF (ALLOCATED(prop_sinh2) .AND. DEP2(IGP).GT.DEPMIN) THEN
                FACB = CFBOT_S * (SPCSIG(IS)**2 / prop_sinh2(IS,IGP))
             ELSE
                FACB = CFBOT_S * (SPCSIG(IS) / SINH(KD)) **2

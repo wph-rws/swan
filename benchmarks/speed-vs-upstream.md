@@ -1736,6 +1736,63 @@ Against upstream `43e9bbb` at `-O3`, from the times of upstream above:
 With the machine 7% faster than on 24 November, Puerto Rico on six
 workers is about 4.9 times as fast as upstream, against 4.6 times then.
 
+## A cheaper iteration for BSBT and S&L, 25 and 27 November 2026
+
+The work on the cost of one iteration (BSBT in single precision, direction
+weights once per point visit, the direction sum of `SINTGRL`, bottom
+friction before the frequency loop, the packing of `SWSIP_SAME_RANGE`, and
+`-fno-tree-loop-distribute-patterns`) against main at `2e31f61`, the two in
+turn under Windows, OpenMP Release builds by MSYS2 gfortran 16.2. The so-rp
+decks are one hour of the storm of 20 November 2024, six steps of ten
+minutes with five iterations each, started from a hotfile; like the so-rp
+grid they are not in git.
+
+On 25 November (`windows/round_bsbt_2026_11_25.ps1`, built by
+`windows/build_bsbt1125.cmd`; median of three runs; the runs are in
+`windows/results/round-bsbt-2026-11-25.csv`):
+
+| Deck | Workers | `2e31f61` | bundle | Change |
+|---|---:|---:|---:|---:|
+| so-rp storm hour, BSBT | 1 | 103.4 s | 103.0 s | the same |
+| | 2 | 56.2 s | 53.2 s | 5.2% less |
+| | 4 | 30.3 s | 28.7 s | 5.5% less |
+| | 6 | 21.7 s | 21.2 s | 2.1% less |
+| so-rp storm hour, S&L | 1 | 113.5 s | 115.7 s | not settled |
+| | 6 | 32.5 s | 27.7 s | 14.6% less |
+| Voordelta nonstationary, S&L, water level, obstacles | 1 | 9.28 s | 9.57 s | not settled |
+| | 6 | 2.30 s | 2.17 s | 5.7% less |
+| Voordelta stationary | 1 | 5.28 s | 5.37 s | not settled |
+| | 6 | 1.38 s | 1.34 s | 2.4% less |
+
+During the BSBT series the rest of the machine used 0.7 to 1.7 logical
+CPUs; during the other three, 1 to 5, so their one-worker times spread more
+than the differences.
+
+The source of 25 November summed the directions in `SINTGRL` with an
+`!$OMP SIMD` reduction. A build without OpenMP ignores that directive, so a
+serial or MPI build summed in another order than an OpenMP build and the
+builds disagreed in the last digits. The sum is now written out in eight
+partial sums, which every build adds in the same order. On 27 November the
+committed source was timed again on one worker, on performance core 12
+(`windows/round_bsbt_1w_2026_11_27.ps1`, built by
+`windows/build_bsbt1127.cmd`; the runs are in
+`windows/results/round-bsbt-2026-11-27.csv`). The machine was slower than on
+25 November, and the rest of it used 1.2 to 4.3 logical CPUs, so the two
+short Voordelta series were run again with ten runs each:
+
+| Deck | Runs | `2e31f61` | bundle | Change |
+|---|---:|---:|---:|---:|
+| so-rp storm hour, BSBT | 3 | 114.5 s (fastest 105.5 s) | 99.9 s (fastest 99.8 s) | 5 to 13% less |
+| so-rp storm hour, S&L | 3 | 145.9 s | 135.1 s | 7.4% less |
+| Voordelta nonstationary, S&L, water level, obstacles | 10 | 10.79 s | 10.36 s | 4.0% less |
+| Voordelta stationary | 10 | 6.23 s | 6.09 s | 2.2% less |
+
+On S&L every run of the bundle was faster than every run of main. On one
+worker the bundle is therefore not slower, and on the so-rp decks it is
+faster. The times on several workers were not repeated with the committed
+source. Each program gave the same output in all its runs and at every
+number of workers.
+
 ## Windows against Linux
 
 The Windows build does not give the output of the Linux build bit for bit.
