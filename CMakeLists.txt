@@ -672,6 +672,14 @@ if( BUILD_TESTING )
             ${CMAKE_SOURCE_DIR}/tests/test_dcta_dry_points.py -q
   )
 
+  # A test point must not change the result, also where a point falls dry.
+  add_test(
+    NAME test_point_dry_points
+    COMMAND ${CMAKE_COMMAND} -E env ${SWAN_PYTEST_ENVIRONMENT}
+            ${Python3_EXECUTABLE} -m pytest
+            ${CMAKE_SOURCE_DIR}/tests/test_test_point_dry_points.py -q
+  )
+
   # A system SIP cannot solve must not be replaced by the direct solution of
   # the fast path in SWSIP (a whole deck; tests/test_swsip_safety.f90 tests
   # the solver on its own).

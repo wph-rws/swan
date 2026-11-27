@@ -1863,7 +1863,13 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
          END IF
          COMPDA(IP,JQB  ) = 0.
          CALL reset_exponential_wind_input(IP)
-         IF (NPTST.EQ.0 .AND. IP.GT.1 .AND. (ITER.EQ.1 .OR. LSETUP.NE.0) .AND. &
+!        A dry point has no waves. It is cleared here, before the sweeps,
+!        and not only when the sweep reaches it: a point that falls dry
+!        in this time step still holds the spectrum of the last one, and a
+!        wet neighbour can read it before the sweep reaches the dry point.
+!        This holds with test points as well, so that they do not change
+!        the result.
+         IF (IP.GT.1 .AND. (ITER.EQ.1 .OR. LSETUP.NE.0) .AND. &
             COMPDA(IP,JDP2).LE.DEPMIN) THEN
             AC2(:,:,IP) = 0.
             COMPDA(IP,JHS) = 0.
