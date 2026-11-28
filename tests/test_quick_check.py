@@ -112,3 +112,39 @@ def test_binned_quantities_only_count_the_points_that_moved():
 def test_iterations_count_the_first_sweeps():
     text = " iteration    1; sweep 1\n iteration    1; sweep 2\n iteration    2; sweep 1\n"
     assert quick_check.iterations(text) == 2
+
+
+def test_a_difference_beyond_tolerance_is_noise_only_when_the_noise_build_moves_as_far():
+    base = table()
+    candidate = by_quantity(quick_check.compare_file("t.tbl", table(h0="1.00578"), base, {}, TOL))
+    larger = by_quantity(quick_check.compare_file("t.tbl", table(h0="1.00878"), base, {}, TOL))
+    smaller = by_quantity(quick_check.compare_file("t.tbl", table(h0="1.00278"), base, {}, TOL))
+    assert not candidate["Hsig"].within()
+    assert quick_check.within_noise(candidate["Hsig"], larger["Hsig"])
+    assert not quick_check.within_noise(candidate["Hsig"], smaller["Hsig"])
+    assert not quick_check.within_noise(candidate["Hsig"], None)
+
+
+def test_a_point_dry_in_one_run_only_is_noise_only_if_the_noise_build_has_one_too():
+    base = table()
+    dry = by_quantity(quick_check.compare_file("t.tbl", table(h0="-9.00000"), base, {}, TOL))
+    wet = by_quantity(quick_check.compare_file("t.tbl", table(h0="1.00878"), base, {}, TOL))
+    assert not quick_check.within_noise(dry["Hsig"], wet["Hsig"])
+    assert quick_check.within_noise(dry["Hsig"], dry["Hsig"])
+
+
+def test_iterations_are_noise_when_the_noise_build_moves_them_as_far():
+    assert quick_check.iterations_within_noise(34, 30, 34)
+    assert not quick_check.iterations_within_noise(34, 30, 33)
+    assert quick_check.iterations_within_noise(28, 30, 33)
+    assert not quick_check.iterations_within_noise(34, 30, 31)
+
+
+def test_the_noise_is_judged_by_the_rms_and_not_by_the_largest_difference():
+    base = [1.0] * 10
+    candidate = quick_check.compare_values("Hsig", "height", [1.004] + [1.0] * 9, base, TOL)
+    noise = quick_check.compare_values("Hsig", "height", [1.002] * 4 + [1.0] * 6, base, TOL)
+    assert candidate.max > noise.max and candidate.rms <= 1.5 * noise.rms
+    assert quick_check.within_noise(candidate, noise)
+    spread = quick_check.compare_values("Hsig", "height", [1.004] * 10, base, TOL)
+    assert not quick_check.within_noise(spread, noise)

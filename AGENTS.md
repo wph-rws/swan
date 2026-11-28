@@ -179,7 +179,10 @@ What was measured so far, and what did and did not help, is in
   difference is per quantity against its tolerance. Exit code 0 means
   identical or within tolerance, 1 a hard failure (build, CTest, crash,
   NaN, or output that depends on the thread count), 2 a difference beyond
-  tolerance, which asks for a judgement by the rule above.
+  tolerance, which asks for a judgement by the rule above. For that
+  judgement, `--noise` also runs an FMA build of the base, which only rounds
+  differently, and says per deck whether the difference is within that
+  rounding noise (by its rms).
 - **For a change in behaviour,** add one small test aimed at it, which fails
   before and passes after. The set-up error of November 2026 passed every
   existing gate, because no deck used `SETUP`; one small deck found it.

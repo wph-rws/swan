@@ -44,6 +44,19 @@ rule in AGENTS.md says such a change goes in. A difference beyond it is not
 by itself wrong: it asks for a judgement against the convergence error of
 the deck (AGENTS.md, "Speed work").
 
+With --noise the check also builds the base with fused multiply-add
+(-mfma -mavx2 -ffp-contract=fast). That build solves the same equations and
+only rounds differently. For a deck beyond tolerance it is run as well, and
+every difference of the candidate is set beside the difference that this
+change of rounding alone gives against the base. The measure is the rms
+over the points: the largest difference lies at one point and jumps from
+one sample of rounding to the next, the rms hardly. A deck whose
+differences have an rms of at most 1.5 times that of the noise build is
+reported as "within rounding noise": the change moves the result no further
+than a change of rounding does, which is what decks that do not settle
+show. The noise build is one sample of rounding, so this is a yardstick for
+the judgement, not a proof; it needs a processor with FMA and AVX2.
+
 Exit code: 0 when everything is identical or within tolerance, 1 on a hard
 failure (build, CTest, a crash, missing output, NaN, or output that depends
 on the thread count), 2 when some output differs from the base by more than
@@ -53,6 +66,7 @@ Usage:
     python3 scripts/quick_check.py                  # working tree against HEAD
     python3 scripts/quick_check.py --base main      # a branch against main
     python3 scripts/quick_check.py --decks sphys,voordelta --threads 1,2,4,6
+    python3 scripts/quick_check.py --noise          # with the rounding-noise yardstick
 
 The base build is kept in build-quick/base-<commit>/ and reused.
 A JSON report with every hash and difference is written to the work
@@ -80,6 +94,12 @@ COMPILER = "/usr/bin/gfortran-16"
 #  The two slowest CTest entries (about 80 s together); the gates run them.
 CTEST_EXCLUDE = "^(coarse_init|freeze)$"
 SOURCE_PATHS = ["src", "CMakeLists.txt", "cmake"]
+#  Flags of the noise build: the same source, rounded differently.
+NOISE_FLAGS = "-mfma -mavx2 -ffp-contract=fast"
+#  A difference is within the noise when its rms is at most this many times
+#  the rms of the noise build. On 28 November 2026 5e6a049 against its parent
+#  gave 0.9 to 1.15 times the noise rms on five of the eight decks.
+NOISE_RMS_FACTOR = 1.5
 
 
 @dataclass
@@ -327,6 +347,29 @@ def compare_values(quantity: str, kind: str, a: list[float], b: list[float],
     return diff
 
 
+def within_noise(candidate: Difference, noise: Difference | None) -> bool:
+    """True when a difference beyond tolerance is no larger than the rounding noise.
+
+    `candidate` is the difference between the candidate and the base, `noise`
+    that between the noise build and the base for the same quantity; they are
+    compared by their rms over the points. A difference in structure is never
+    noise; a point that is dry in one run only counts as noise when the noise
+    build has such points as well.
+    """
+    if candidate.within():
+        return True
+    if noise is None or candidate.note.startswith("structure"):
+        return False
+    if candidate.note.startswith("a point is dry") and not noise.note.startswith("a point is dry"):
+        return False
+    return candidate.rms <= NOISE_RMS_FACTOR * noise.rms * (1 + 1e-9)
+
+
+def iterations_within_noise(candidate: int, base: int, noise: int) -> bool:
+    """True when the iteration count moves no further than in the noise build."""
+    return abs(candidate - base) <= abs(noise - base)
+
+
 def compare_file(name: str, a_text: str, b_text: str, blocks: dict,
                  tolerances: dict[str, float]) -> list[Difference]:
     table_a, table_b = parse_table(a_text), parse_table(b_text)
@@ -392,7 +435,8 @@ def cache_value(build: Path, key: str) -> str | None:
     return None
 
 
-def configure(source: Path, build: Path, like: Path | None, jobs: int) -> None:
+def configure(source: Path, build: Path, like: Path | None, jobs: int,
+              extra_flags: str = "") -> None:
     options = {"CMAKE_Fortran_COMPILER": COMPILER, "CMAKE_BUILD_TYPE": "Release",
                "OPENMP": "ON"}
     if like is not None:
@@ -401,6 +445,9 @@ def configure(source: Path, build: Path, like: Path | None, jobs: int) -> None:
             value = cache_value(like, key)
             if value is not None:
                 options[key] = value
+    if extra_flags:
+        options["CMAKE_Fortran_FLAGS"] = (options.get("CMAKE_Fortran_FLAGS", "") + " "
+                                          + extra_flags).strip()
     arguments = ["cmake", "-S", str(source), "-B", str(build), "-G", "Ninja"]
     arguments += [f"-D{k}={v}" for k, v in options.items()]
     if run(arguments, capture_output=True).returncode != 0:
@@ -424,9 +471,17 @@ def source_changed(base: str) -> bool:
     return bool(git("ls-files", "--others", "--exclude-standard", "--", *SOURCE_PATHS))
 
 
-def base_executable(base_sha: str, candidate_build: Path, jobs: int) -> Path:
+def cpu_has_fma() -> bool:
+    try:
+        flags = Path("/proc/cpuinfo").read_text().split()
+    except OSError:
+        return False
+    return "fma" in flags and "avx2" in flags
+
+
+def base_executable(base_sha: str, candidate_build: Path, jobs: int, noise: bool = False) -> Path:
     root = REPOSITORY / "build-quick" / f"base-{base_sha[:12]}"
-    source, build_dir = root / "src", root / "build"
+    source, build_dir = root / "src", root / ("build-noise" if noise else "build")
     if not (source / "CMakeLists.txt").is_file():
         print(f"quick check: unpacking {base_sha[:12]} into {source}")
         source.mkdir(parents=True, exist_ok=True)
@@ -434,12 +489,13 @@ def base_executable(base_sha: str, candidate_build: Path, jobs: int) -> Path:
                                  capture_output=True, check=True).stdout
         with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
             tar.extractall(source, filter="data")
+    what = "noise build of the base" if noise else "base"
     if not (build_dir / "CMakeCache.txt").is_file():
-        print("quick check: configuring the base build (once per base commit)")
-        configure(source, build_dir, candidate_build, jobs)
-    print(f"quick check: building the base {base_sha[:12]}")
+        print(f"quick check: configuring the {what} (once per base commit)")
+        configure(source, build_dir, candidate_build, jobs, NOISE_FLAGS if noise else "")
+    print(f"quick check: building the {what} {base_sha[:12]}")
     if not build(build_dir, jobs):
-        raise SystemExit("quick check: the base does not build")
+        raise SystemExit(f"quick check: the {what} does not build")
     return build_dir / "bin" / "swan.exe"
 
 
@@ -523,6 +579,9 @@ def main() -> int:
     parser.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) // 2))
     parser.add_argument("--timeout", type=int, default=300)
     parser.add_argument("--no-ctest", action="store_true")
+    parser.add_argument("--noise", action="store_true",
+                        help="set a difference beyond tolerance beside the rounding noise of an "
+                             "FMA build of the base")
     arguments = parser.parse_args()
 
     tolerances = dict(DEFAULT_TOLERANCES)
@@ -574,11 +633,18 @@ def main() -> int:
     base_exe = base_executable(base_sha, build_dir, arguments.jobs) if compare_base else None
     if not compare_base:
         print("quick check: the source equals the base; no base runs")
+    noise_exe = None
+    if arguments.noise and compare_base:
+        if not cpu_has_fma():
+            print("FAIL: --noise needs a processor with FMA and AVX2")
+            return 1
+        noise_exe = base_executable(base_sha, build_dir, arguments.jobs, noise=True)
 
     work = arguments.work.resolve()
     report = {"candidate": candidate_name, "base": base_sha, "tolerances": tolerances,
               "threads": threads, "decks": {}}
     beyond = False
+    beyond_noise = False
     print()
     print(f"{'deck':22s} {'threads':10s} {'output hash cand / base':29s} "
           f"{'iterations':12s} verdict")
@@ -611,6 +677,7 @@ def main() -> int:
                 verdict = "identical"
             else:
                 exceeded = cand.iterations != base.iterations
+                beyond_lines = []    # (index in details, file, difference) beyond tolerance
                 blocks = block_quantities((REPOSITORY / deck.directory /
                                            deck.command_file).read_text())
                 for name in sorted(set(cand.hashes) | set(base.hashes)):
@@ -619,6 +686,7 @@ def main() -> int:
                         continue
                     if name not in cand.texts or name not in base.texts:
                         details.append(f"{name}: written by one run only")
+                        beyond_lines.append((len(details) - 1, name, None))
                         exceeded = True
                         continue
                     for d in compare_file(name, cand.texts[name], base.texts[name],
@@ -640,11 +708,46 @@ def main() -> int:
                                 "binned", "key", "table") or d.note.startswith("structure") \
                                 else text + f"; {d.note}"
                         details.append(text)
+                        if not d.within():
+                            beyond_lines.append((len(details) - 1, name, d))
                         exceeded = exceeded or not d.within()
                 if cand.iterations != base.iterations:
                     details.insert(0, f"OUT iterations {cand.iterations} against "
                                       f"{base.iterations}")
                 verdict = "BEYOND TOLERANCE" if exceeded else "within tolerance"
+                if exceeded and noise_exe is not None:
+                    noise = run_deck(deck, noise_exe, top, work / deck.name / "noise",
+                                     arguments.timeout)
+                    noisy = not noise.failure
+                    if noise.failure:
+                        details.append(f"noise build failed ({noise.failure})")
+                    noise_map = {}
+                    for name in set(noise.texts) & set(base.texts):
+                        if noise.hashes.get(name) != base.hashes.get(name):
+                            for d in compare_file(name, noise.texts[name], base.texts[name],
+                                                  blocks, tolerances):
+                                noise_map[(name, d.quantity)] = d
+                    #  The line on the iterations was put in front of the details above.
+                    shift = 1 if cand.iterations != base.iterations else 0
+                    for index, name, d in beyond_lines:
+                        n = noise_map.get((name, d.quantity)) if d is not None else None
+                        if d is not None:
+                            shown = (f"rms {format_number(n.rms, d.kind)} max "
+                                     f"{format_number(n.max, d.kind)}") if n is not None else "none"
+                            details[index + shift] += f"; rounding noise {shown}"
+                        noisy = noisy and d is not None and within_noise(d, n)
+                    if cand.iterations != base.iterations:
+                        details[0] += f" (noise build: {noise.iterations})"
+                        noisy = noisy and iterations_within_noise(cand.iterations,
+                                                                  base.iterations,
+                                                                  noise.iterations)
+                    entry["noise"] = {"iterations": noise.iterations, "within": noisy,
+                                      "identical_to_base": noise.hashes == base.hashes}
+                    if noise.hashes == base.hashes:
+                        details.append("note: the noise build gave the output of the base")
+                    verdict = ("beyond tolerance, within rounding noise" if noisy
+                               else "BEYOND TOLERANCE and rounding noise")
+                    beyond_noise = beyond_noise or not noisy
                 beyond = beyond or exceeded
         if problems:
             verdict = "FAIL"
@@ -671,6 +774,9 @@ def main() -> int:
     if beyond:
         print("result: differences beyond tolerance; judge them against the convergence "
               "error of the deck (AGENTS.md, 'Speed work')")
+        if noise_exe is not None and not beyond_noise:
+            print("        every one of them is within the rounding noise of the base "
+                  "(one FMA build: a yardstick, not a proof)")
         return 2
     print("result: ok")
     return 0
