@@ -1793,6 +1793,41 @@ faster. The times on several workers were not repeated with the committed
 source. Each program gave the same output in all its runs and at every
 number of workers.
 
+On 28 November the committed source (`5e6a049`, the same build as on 27
+November) was timed against `2e31f61` on 1, 2, 4 and 6 workers
+(`windows/round_bsbt_multi_2026_11_28.ps1`; the runs are in
+`windows/results/round-bsbt-2026-11-28.csv`). The machine was not quiet:
+other programs used 1 to 12 logical CPUs, and the slow runs are the ones
+during which they used the most. The table gives the median, and the
+fastest run, during which the rest of the machine used the least:
+
+| Deck | Workers | `2e31f61` median (fastest) | `5e6a049` median (fastest) | Change, median / fastest |
+|---|---:|---:|---:|---:|
+| so-rp storm hour, BSBT | 1 | 114.9 s (108.3 s) | 101.2 s (97.8 s) | 11.9% / 9.7% less |
+| | 2 | 59.9 s (55.2 s) | 52.2 s (52.0 s) | 12.9% / 5.7% less |
+| | 4 | 29.8 s (29.6 s) | 28.8 s (28.5 s) | 3.3% / 3.5% less |
+| | 6 | 24.9 s (21.8 s) | 23.9 s (22.6 s) | 3.9% less / 3.9% more |
+| so-rp storm hour, S&L | 1 | 119.3 s (116.9 s) | 110.8 s (108.8 s) | 7.1% / 6.9% less |
+| | 2 | 67.3 s (65.8 s) | 65.0 s (62.9 s) | 3.4% / 4.3% less |
+| | 4 | 37.4 s (37.0 s) | 35.7 s (35.0 s) | 4.7% / 5.3% less |
+| | 6 | 31.1 s (27.2 s) | 31.9 s (27.1 s) | 2.7% more / the same |
+| Voordelta nonstationary, S&L, water level, obstacles (10 runs) | 1 | 8.91 s (8.56 s) | 8.60 s (8.22 s) | 3.5% / 4.0% less |
+| | 2 | 5.18 s (4.93 s) | 5.08 s (4.75 s) | 2.0% / 3.7% less |
+| | 4 | 2.91 s (2.73 s) | 2.80 s (2.65 s) | 3.9% / 2.9% less |
+| | 6 | 2.16 s (2.05 s) | 2.26 s (2.02 s) | 4.4% more / 1.5% less |
+| Voordelta stationary (10 runs) | 1 | 5.13 s (4.97 s) | 4.96 s (4.84 s) | 3.2% / 2.6% less |
+| | 2 | 2.85 s (2.81 s) | 2.81 s (2.75 s) | 1.4% / 2.1% less |
+| | 4 | 1.63 s (1.60 s) | 1.64 s (1.60 s) | the same |
+| | 6 | 1.34 s (1.30 s) | 1.30 s (1.25 s) | 3.2% / 3.8% less |
+
+On one to four workers the committed source is faster on every deck, by 3
+to 12% on so-rp and 2 to 4% on Voordelta. On six workers the difference is
+smaller than the spread between runs, which on that day was large: neither
+build was faster. The 14.6% on six workers with S&L of 25 November was not
+found again; there the median of `2e31f61` was 32.5 s, now 31.1 s. Each
+program again gave the same output in all its runs and at every number of
+workers.
+
 ## Windows against Linux
 
 The Windows build does not give the output of the Linux build bit for bit.
