@@ -505,6 +505,7 @@ and the history disagree; see [history.md](history.md).
 | BF-73 | `e62b28bf89` | Record that SWBIPM read the boundary wave height as an integer (BF-73) |
 | BF-74 | `de077f367e` | Record that DIFPAR did not see obstacles with the Intel compiler (BF-74) |
 | BF-75 | `b7302729b6` | Let hcat refuse a negative halo and end its errors with exit code 1 (BF-75) |
+| BF-76 | `97a31fd501` | Clear a point that falls dry before the sweeps, also with test points (BF-76) |
 
 ## Appendix: BF-34 against the literature
 
