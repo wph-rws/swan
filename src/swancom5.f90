@@ -37,7 +37,8 @@ module swan_propagation
    implicit none(type, external)
    private
    public :: SWGEOM, SWPSEL, SPROXY, SPROSD, DSPHER, STRSXY, SORDUP, SANDL
-   public :: STRSSI, STRSSB, STRSD, SPREDT, SWAPAR, SWAPRE, ADDDIS, SWFLXD, DIFPAR
+   public :: STRSSI, STRSSB, STRSD, STRSD_CACHED, SPREDT, SWAPAR, SWAPRE
+   public :: SWP_CACHE_PREPARE, ADDDIS, SWFLXD, DIFPAR
    public :: BUDGET_USE
    public :: RESET_PROPAGATION_STATE
 !  SANDL gives its CFL error once per run: the flag must survive successive
@@ -2866,12 +2867,14 @@ SUBROUTINE STRSXY (         WINDOW  ,CAX     , &
          Y2_3 = Y2
       END IF
       IF (ICUR.EQ.0) THEN
-         !$OMP SIMD
-         DO ID = 1, MDC
-            WX1(ID) = R12 * ECOS(ID) + Y12 * ESIN(ID)
-            WX2(ID) = R1 * ECOS(ID) + Y1_2 * ESIN(ID)
-            WX3(ID) = R2 * ECOS(ID) + Y2_3 * ESIN(ID)
-         END DO
+         IF (TESTFL .AND. ITEST.GE.80) THEN
+            !$OMP SIMD
+            DO ID = 1, MDC
+               WX1(ID) = R12 * ECOS(ID) + Y12 * ESIN(ID)
+               WX2(ID) = R1 * ECOS(ID) + Y1_2 * ESIN(ID)
+               WX3(ID) = R2 * ECOS(ID) + Y2_3 * ESIN(ID)
+            END DO
+         END IF
       ELSE
          U12_1 = MERGE(0., UX2(IND1), IND1.LE.1)
          U1_2  = MERGE(0., UX2(IND2), IND2.LE.1)
@@ -2885,7 +2888,25 @@ SUBROUTINE STRSXY (         WINDOW  ,CAX     , &
    IF (WX_OK .AND. .NOT.(TESTFL .AND. ITEST.GE.80)) THEN
       BLOCK
          INTEGER :: NSEG, ISEG, SEG_LO(2), SEG_HI(2)
-         CALL prop_direction_segments(WINDOW%IDDLOW, WINDOW%IDDTOP, NSEG, SEG_LO, SEG_HI)
+!        Reuse cached contiguous direction segments when all frequencies share
+!        the same sweep sector, and form WX1..WX3 only on the active bins.
+         IF (WINDOW%same_range) THEN
+            NSEG = WINDOW%nseg
+            SEG_LO = WINDOW%seg_first
+            SEG_HI = WINDOW%seg_last
+         ELSE
+            CALL prop_direction_segments(WINDOW%IDDLOW, WINDOW%IDDTOP, NSEG, SEG_LO, SEG_HI)
+         END IF
+         IF (ICUR.EQ.0) THEN
+            DO ISEG = 1, NSEG
+               !$OMP SIMD
+               DO ID = SEG_LO(ISEG), SEG_HI(ISEG)
+                  WX1(ID) = R12 * ECOS(ID) + Y12 * ESIN(ID)
+                  WX2(ID) = R1 * ECOS(ID) + Y1_2 * ESIN(ID)
+                  WX3(ID) = R2 * ECOS(ID) + Y2_3 * ESIN(ID)
+               END DO
+            END DO
+         END IF
          IF (ICUR.EQ.0 .AND. .NOT.POINT_OBS) THEN
             IF (NSTATC.EQ.1 .AND. .NOT.KEEP_TRAN) THEN
                IF (ITERMX.EQ.1) THEN
@@ -3573,7 +3594,15 @@ SUBROUTINE SORDUP (         WINDOW  ,CAX     , &
             REAL :: EX1(256), EY2(256), E12(256)
             REAL :: C1, C2, C3, C6, C7
             INTEGER :: NSEG, ISEG, SEG_LO(2), SEG_HI(2)
-            CALL prop_direction_segments(WINDOW%IDDLOW, WINDOW%IDDTOP, NSEG, SEG_LO, SEG_HI)
+!           Reuse cached contiguous direction segments when all frequencies
+!           share one sweep sector (same_range).
+            IF (WINDOW%same_range) THEN
+               NSEG = WINDOW%nseg
+               SEG_LO = WINDOW%seg_first
+               SEG_HI = WINDOW%seg_last
+            ELSE
+               CALL prop_direction_segments(WINDOW%IDDLOW, WINDOW%IDDTOP, NSEG, SEG_LO, SEG_HI)
+            END IF
             DO ISEG = 1, NSEG
                DO ID = SEG_LO(ISEG), SEG_HI(ISEG)
                   EX1(ID) = RDX(1)*ECOS(ID) + RDY(1)*ESIN(ID)
@@ -3660,7 +3689,15 @@ SUBROUTINE SORDUP (         WINDOW  ,CAX     , &
          Y1_6 = RDY(1) * MERGE(1., st_cos(6)*INV_C1, IND6.LE.1)
          Y2_3 = RDY(2) * MERGE(1., st_cos(3)*INV_C1, IND3.LE.1)
          Y2_7 = RDY(2) * MERGE(1., st_cos(7)*INV_C1, IND7.LE.1)
-         CALL prop_direction_segments(WINDOW%IDDLOW, WINDOW%IDDTOP, NSEG, SEG_LO, SEG_HI)
+!        Reuse cached contiguous direction segments when all frequencies
+!        share one sweep sector (same_range).
+         IF (WINDOW%same_range) THEN
+            NSEG = WINDOW%nseg
+            SEG_LO = WINDOW%seg_first
+            SEG_HI = WINDOW%seg_last
+         ELSE
+            CALL prop_direction_segments(WINDOW%IDDLOW, WINDOW%IDDTOP, NSEG, SEG_LO, SEG_HI)
+         END IF
          DO ISEG = 1, NSEG
             DO ID = SEG_LO(ISEG), SEG_HI(ISEG)
                E12(ID) = 1.5 * ((RDX(1) + RDX(2))*ECOS(ID) + (RDY(1) + RDY(2))*ESIN(ID))
@@ -6406,6 +6443,150 @@ end subroutine STRSD
 
 !****************************************************************
 
+SUBROUTINE STRSD_CACHED (DD      ,WINDOW  , &
+   IMATLA  ,IMATDA  ,IMATUA  ,IMATRA  , &
+   AC2     ,ECOS    ,ESIN    ,RDX     ,RDY     , &
+   KSX     ,KSY     ,st_kc1  ,IS_REFR_MAX, ZERO_HIGH)
+
+!****************************************************************
+!
+!     Stationary full-circle refraction matrix assembly driven by the
+!     precomputed grid-space gradients in m_propcache (swp_refr).
+!     Replaces SPROSD + DSPHER + STRSD on cached stationary sweeps:
+!     - avoids writing/reading the 2D CAD and CAS scratch arrays,
+!     - evaluates refraction only up to IS_REFR_MAX (skipping deep-water
+!       frequencies whose phase-velocity gradient is identically zero),
+!     - optionally clears IMATLA/IMATUA above IS_REFR_MAX when a caller
+!       such as balance-residual tracking reads the full frequency range.
+
+   USE m_propcache, ONLY: swp_refr, swp_tan_lat_r, prop_cgo
+   USE swan_stencil, ONLY: MICMAX
+   USE swan_numerics, ONLY: PNUMS, PNUMS_CDD
+   USE swan_computational_grid, ONLY: MCGRD
+   USE swan_spectral_grid, ONLY: MSC, MDC, spectral_window_t
+   USE swan_spherical_geometry, ONLY: KSPHER
+
+   IMPLICIT NONE(TYPE, EXTERNAL)
+
+   TYPE(spectral_window_t), INTENT(IN) :: WINDOW
+   INTEGER, INTENT(IN) :: KSX, KSY, st_kc1, IS_REFR_MAX
+   LOGICAL, INTENT(IN) :: ZERO_HIGH
+   REAL, INTENT(IN) :: DD, AC2(MDC,MSC,MCGRD), ECOS(MDC), ESIN(MDC)
+   REAL, INTENT(IN) :: RDX(MICMAX), RDY(MICMAX)
+   REAL, INTENT(INOUT) :: IMATLA(MDC,MSC), IMATDA(MDC,MSC), IMATUA(MDC,MSC), IMATRA(MDC,MSC)
+
+   INTEGER :: IS, IS_MAX, DLO, DHI, ND, K, NSEG, ISEG, IDFIRST(2), IDLAST(2)
+   INTEGER :: IIDM, IIDP, OFF, LEN_SEG, ID
+   LOGICAL :: FULL_SECT, POS, NEG
+   REAL :: PNH, PN1, PN2, S1_X, S2_X, S1_Y, S2_Y, RX, RY, TANR, C1, C2
+   REAL :: ECOS_LOC(0:257), ESIN_LOC(0:257), C_LOC(0:257), F1(0:256), F2(0:256)
+
+   IS_MAX = MIN(IS_REFR_MAX, WINDOW%ISSTOP)
+   IF (IS_MAX.LE.0 .AND. .NOT.ZERO_HIGH) RETURN
+
+   DLO = WINDOW%IDCMIN(1)
+   DHI = WINDOW%IDCMAX(1)
+   ND = DHI - DLO + 1
+   FULL_SECT = (ND.EQ.MDC)
+   NSEG = WINDOW%nseg
+   IDFIRST = WINDOW%seg_first
+   IDLAST = WINDOW%seg_last
+
+   IF (IS_MAX.GT.0) THEN
+      IIDM = IDFIRST(1) - 1
+      IF (IIDM.LT.1) IIDM = MDC
+      IIDP = IDLAST(NSEG) + 1
+      IF (IIDP.GT.MDC) IIDP = 1
+
+      PNH = 1. / (2. * DD)
+      PN1 = (1. - PNUMS(PNUMS_CDD)) * PNH
+      PN2 = (1. + PNUMS(PNUMS_CDD)) * PNH
+
+!     Map sweep-independent (xi, eta) gradients to (x, y) for this sweep.
+!     In SPROSD, CLOC5 - CLOC2 = (-KSX)*(C_xp - C_xm) and
+!     CLOC4 - CLOC3 = (-KSY)*(C_yp - C_ym).
+      S1_X = -REAL(KSX) * RDX(1)
+      S2_X = -REAL(KSY) * RDX(2)
+      S1_Y = -REAL(KSX) * RDY(1)
+      S2_Y = -REAL(KSY) * RDY(2)
+      TANR = 0.
+      IF (KSPHER.GT.0) TANR = swp_tan_lat_r(st_kc1)
+
+!     Pack direction cosines/sines for the sector and its two boundary
+!     neighbours once outside the frequency loop so both interior and
+!     wrapping sectors run in one contiguous SIMD loop.
+      ECOS_LOC(0) = ECOS(IIDM)
+      ESIN_LOC(0) = ESIN(IIDM)
+      OFF = 0
+      DO ISEG = 1, NSEG
+         LEN_SEG = IDLAST(ISEG) - IDFIRST(ISEG) + 1
+         ECOS_LOC(OFF+1:OFF+LEN_SEG) = ECOS(IDFIRST(ISEG):IDLAST(ISEG))
+         ESIN_LOC(OFF+1:OFF+LEN_SEG) = ESIN(IDFIRST(ISEG):IDLAST(ISEG))
+         OFF = OFF + LEN_SEG
+      END DO
+      ECOS_LOC(ND+1) = ECOS(IIDP)
+      ESIN_LOC(ND+1) = ESIN(IIDP)
+
+      DO IS = 1, IS_MAX
+         RX = S1_X * swp_refr(1, IS, st_kc1) + S2_X * swp_refr(2, IS, st_kc1)
+         RY = S1_Y * swp_refr(1, IS, st_kc1) + S2_Y * swp_refr(2, IS, st_kc1)
+         IF (KSPHER.GT.0) RY = RY + prop_cgo(IS, st_kc1) * TANR
+
+!        Evaluate directional turning velocity C_LOC once per bin (including
+!        the two boundary neighbours) before forming face fluxes F1/F2, so
+!        interior bins are not computed twice across adjacent faces.
+         !$OMP SIMD
+         DO K = 0, ND + 1
+            C_LOC(K) = ESIN_LOC(K) * RX - ECOS_LOC(K) * RY
+         END DO
+
+         !$OMP SIMD PRIVATE(C1, C2, POS, NEG)
+         DO K = 0, ND
+            C1 = C_LOC(K)
+            C2 = C_LOC(K+1)
+            POS = MIN(C1, C2).GT.1.E-8
+            NEG = MAX(C1, C2).LT.-1.E-8
+            F1(K) = MERGE(PN2, MERGE(PN1, PNH, NEG), POS) * C1
+            F2(K) = MERGE(PN1, MERGE(PN2, PNH, NEG), POS) * C2
+         END DO
+
+         OFF = 0
+         DO ISEG = 1, NSEG
+            LEN_SEG = IDLAST(ISEG) - IDFIRST(ISEG) + 1
+            ID = IDFIRST(ISEG) - 1
+            !$OMP SIMD
+            DO K = 1, LEN_SEG
+               IMATLA(ID+K,IS) = -F1(OFF+K-1)
+               IMATUA(ID+K,IS) =  F2(OFF+K)
+               IMATDA(ID+K,IS) = IMATDA(ID+K,IS) + (-F2(OFF+K-1)) + F1(OFF+K)
+            END DO
+            OFF = OFF + LEN_SEG
+         END DO
+         IF (.NOT.FULL_SECT) THEN
+            IMATLA(IDFIRST(1), IS) = 0.
+            IMATUA(IDLAST(NSEG), IS) = 0.
+            IMATRA(IDFIRST(1), IS) = IMATRA(IDFIRST(1), IS) + F1(0) * AC2(IIDM, IS, st_kc1)
+            IMATRA(IDLAST(NSEG), IS) = IMATRA(IDLAST(NSEG), IS) - F2(ND) * AC2(IIDP, IS, st_kc1)
+         END IF
+      END DO
+   END IF
+
+!     When balance-residual tracking is enabled (ZERO_HIGH), clear stale
+!     off-diagonals above IS_MAX because accumulate_balance_defect reads
+!     IMATLA and IMATUA over all 1..MSC even where SOLMAT solves diagonally.
+   IF (ZERO_HIGH .AND. IS_MAX.LT.WINDOW%ISSTOP) THEN
+      DO IS = MAX(1, IS_MAX + 1), WINDOW%ISSTOP
+         DO ISEG = 1, NSEG
+            IMATLA(IDFIRST(ISEG):IDLAST(ISEG), IS) = 0.
+            IMATUA(IDFIRST(ISEG):IDLAST(ISEG), IS) = 0.
+         END DO
+      END DO
+   END IF
+
+end subroutine STRSD_CACHED
+
+!****************************************************************
+
 SUBROUTINE SPREDT (SWPDIR     ,AC2        ,CAX       , &
    CAY        ,WINDOW     , &
    ANYBIN     , &
@@ -7451,6 +7632,412 @@ SUBROUTINE SWAPRE ( DEP, MUDL, SPCSIG, DEP_OLD, MUDL_OLD )
 
    RETURN
 end subroutine SWAPRE
+
+!*******************************************************************
+
+SUBROUTINE SWP_CACHE_PREPARE ( KGRPNT, XCGRID, YCGRID, DEP1, DEP2, CROSS, &
+   SPCSIG, SPCDIR, SPHER_COS, SPHER_TANR )
+
+!*******************************************************************
+!
+!     Precompute iteration-invariant stationary sweep geometry, stencils,
+!     active direction sectors and frequency-space refraction gradients
+!     for structured grids. Built once in parallel before the iteration
+!     loop of SWCOMP and released when SWCOMP returns.
+!
+!     Only activates when depth, grid and sweep sectors cannot change
+!     across iterations (stationary, no setup, no current, no diffraction,
+!     no test points, full circle, non-repeating 2D grid, BSBT or SORDUP).
+!     Points with obstacle links, budget output or irregular sectors are
+!     left unmarked (without SWP_FLAG_FAST_OK) so SWOMPU runs its standard
+!     code path on those points.
+
+   USE, INTRINSIC :: ISO_FORTRAN_ENV, ONLY: INT16, INT32
+   USE m_propcache, ONLY: prop_cache_valid, prop_kwave, prop_cgo, prop_sinh2kd, &
+      swp_cache_valid, swp_refr_valid, swp_r, swp_kc, swp_win, &
+      swp_cos_lat, swp_tan_lat_r, swp_refr, swp_is_refr_max, &
+      SWP_FLAG_FAST_OK, SWP_FLAG_SKIP, swp_cache_reset
+   USE swan_budget_points, ONLY: BUDGET_AT, budget_everywhere
+   USE swan_numerics, ONLY: NSTATC, LSETUP, ITERMX, NUMOBS, LADDS, &
+      PNUMS, PNUMS_GRADK, PNUMS_LCTON, PNUMS_LCTFRQ, PNUMS_LCTPP, PNUMS_LCTCON
+   USE swan_propagation_scheme, ONLY: PROPSC, PROPFL
+   USE swan_physics_selection, ONLY: ICUR, IDIFFR, IREFR, IQCM, IGEN
+   USE swan_physical_settings, ONLY: DEPMIN
+   USE swan_computational_grid, ONLY: MXC, MYC, MCGRD, ONED
+   USE swan_spectral_grid, ONLY: MSC, MDC, FULCIR
+   USE swan_spherical_geometry, ONLY: KSPHER, KREPTX, LENDEG
+   USE swan_test_output, ONLY: NPTST
+   USE swan_math_constants, ONLY: PI2
+   !$ USE swan_diagnostics_level, ONLY: LTRACE
+
+   IMPLICIT NONE(TYPE, EXTERNAL)
+
+   INTEGER, INTENT(IN) :: KGRPNT(MXC,MYC), CROSS(2,MCGRD)
+   REAL, INTENT(IN) :: XCGRID(MXC,MYC), YCGRID(MXC,MYC)
+   REAL, INTENT(IN) :: DEP1(MCGRD), DEP2(MCGRD), SPCSIG(MSC), SPCDIR(MDC,6)
+   REAL, INTENT(IN) :: SPHER_COS(:,:), SPHER_TANR(:,:)
+
+   LOGICAL :: WANT_REFR, NEED_REFR_TABLE, USE_SINH_CACHE, USE_LCTON
+   INTEGER :: IGRADK, ISTAT, IX, IY, IP, SWPDIR, KSX, KSY, IC, ID, IS
+   INTEGER :: PROPSL_L, ST_NM_L, ST_IX_L(7), ST_IY_L(7), ST_KC_L(7), LINK_L(4)
+   INTEGER :: IP_XP, IP_XM, IP_YP, IP_YM, IS_MAX_L
+   INTEGER :: IDSUM, IDCLOW, IDCHGH, SECTOR_IS
+   LOGICAL :: INSIDE, HAS_OBS, IRREGULAR, EXACT_SECT, PREV, CUR, IN_BIN(256)
+   LOGICAL :: ALL5_WET, POINT_BUDGET
+   INTEGER(INT16) :: FLAGS
+   REAL :: DX1, DY1, DX2, DY2, DET, RDX1, RDX2, RDY1, RDY2
+   REAL :: CG1, CAX1, CAY1, CAXMID, CAYMID
+   REAL :: CLOC1, CLOC_XP, CLOC_XM, CLOC_YP, CLOC_YM, FAC, KD1, VLSINH
+   REAL :: DXI_D, DETA_D, FRLIM, PP
+   REAL :: LCTON_FAC(MSC)
+
+   CALL swp_cache_reset()
+
+!     Eligibility checks:
+!     - prop_cache_valid and LSETUP=0 ensure depth, k and Cg are fixed across
+!       all iterations of this COMPUTE.
+!     - ICUR=0 ensures the sweep sector is identical across frequencies and
+!       CAS=0 everywhere.
+!     - IDIFFR=0 excludes diffraction, whose parameter updates every iteration.
+!     - LADDS .AND. budget_everywhere would exclude every point from FAST_OK,
+!       so skip allocating the cache in that case.
+!     - PROPFL=0 and LCTCON=0 allow STRSD_CACHED to assemble refraction
+!       directly without ANYBIN or CAX/CAY.
+   IF (.NOT.prop_cache_valid) RETURN
+   IF (NSTATC.NE.0 .OR. LSETUP.NE.0 .OR. ICUR.NE.0 .OR. IDIFFR.NE.0) RETURN
+   IF (IQCM.NE.0 .OR. IGEN.EQ.4 .OR. NPTST.NE.0 .OR. PROPSC.GT.2) RETURN
+   IF (.NOT.FULCIR .OR. ONED .OR. KREPTX.NE.0 .OR. MDC.GT.256 .OR. ITERMX.LT.2) RETURN
+   IF (LADDS .AND. budget_everywhere) RETURN
+
+   IGRADK = INT(PNUMS(PNUMS_GRADK))
+   WANT_REFR = (IREFR.EQ.0) .OR. &
+      (PROPFL.EQ.0 .AND. INT(PNUMS(PNUMS_LCTCON)).EQ.0 .AND. (IGRADK.EQ.0 .OR. IGRADK.EQ.1))
+   IF (.NOT.WANT_REFR) RETURN
+   NEED_REFR_TABLE = IREFR.NE.0
+   USE_SINH_CACHE = ALLOCATED(prop_sinh2kd)
+   USE_LCTON = INT(PNUMS(PNUMS_LCTON)).EQ.1
+   IF (USE_LCTON) THEN
+      FRLIM = PI2 * PNUMS(PNUMS_LCTFRQ)
+      PP = PNUMS(PNUMS_LCTPP)
+      DO IS = 1, MSC
+         LCTON_FAC(IS) = MIN(1., (SPCSIG(IS) / FRLIM)**PP)
+      END DO
+   END IF
+
+   ISTAT = 0
+   ALLOCATE(swp_r(4, MCGRD, 4), swp_kc(6, MCGRD, 4), swp_win(4, MCGRD, 4), &
+      swp_is_refr_max(MCGRD), STAT=ISTAT)
+   IF (ISTAT.EQ.0 .AND. KSPHER.GT.0) THEN
+      ALLOCATE(swp_cos_lat(MCGRD), swp_tan_lat_r(MCGRD), STAT=ISTAT)
+   END IF
+   IF (ISTAT.EQ.0 .AND. NEED_REFR_TABLE) THEN
+      ALLOCATE(swp_refr(2, MSC, MCGRD), STAT=ISTAT)
+   END IF
+   IF (ISTAT.NE.0) THEN
+      CALL swp_cache_reset()
+      RETURN
+   END IF
+
+   swp_win(4, :, :) = 0_INT16
+   swp_win(4, 1, :) = SWP_FLAG_SKIP
+   swp_is_refr_max(:) = 0_INT16
+   IF (KSPHER.GT.0) THEN
+      swp_cos_lat(1) = 1.
+      swp_tan_lat_r(1) = 0.
+   END IF
+
+   !$OMP PARALLEL DO DEFAULT(SHARED) SCHEDULE(STATIC) IF(.NOT.LTRACE) &
+      !$OMP PRIVATE(IY, IX, IP, SWPDIR, KSX, KSY, IC, ID, IS, PROPSL_L, ST_NM_L, &
+      !$OMP ST_IX_L, ST_IY_L, ST_KC_L, LINK_L, IP_XP, IP_XM, IP_YP, IP_YM, &
+      !$OMP IS_MAX_L, IDSUM, IDCLOW, IDCHGH, SECTOR_IS, INSIDE, HAS_OBS, &
+      !$OMP IRREGULAR, EXACT_SECT, PREV, CUR, IN_BIN, ALL5_WET, POINT_BUDGET, &
+      !$OMP FLAGS, DX1, DY1, DX2, DY2, DET, RDX1, RDX2, RDY1, RDY2, &
+      !$OMP CG1, CAX1, CAY1, CAXMID, CAYMID, CLOC1, CLOC_XP, CLOC_XM, &
+      !$OMP CLOC_YP, CLOC_YM, FAC, KD1, VLSINH, DXI_D, DETA_D)
+   DO IY = 1, MYC
+      DO IX = 1, MXC
+         IP = KGRPNT(IX, IY)
+         IF (IP.LE.1) CYCLE
+
+!        Store spherical latitude factors for every active grid index (even
+!        dry points) before the DEP2<=DEPMIN skip, because STRSXY and SORDUP
+!        read st_cos(IC) for any active stencil neighbour with st_kc(IC) > 1.
+         IF (KSPHER.GT.0) THEN
+            swp_cos_lat(IP) = SPHER_COS(IX, IY)
+            swp_tan_lat_r(IP) = SPHER_TANR(IX, IY)
+         END IF
+
+         IF (DEP2(IP).LE.DEPMIN) CYCLE
+
+!        Precompute sweep-independent refraction gradients along grid xi and
+!        eta once per wet point (only the signs -KSX and -KSY change between
+!        sweeps, applied in STRSD_CACHED). Both DEP1 and DEP2 are checked on
+!        all five stencil points to match SPROSD. When KSPHER=0, scan downward
+!        for the highest frequency with nonzero gradient so deep-water bins
+!        with zero refraction skip both STRSD_CACHED and the Thomas solve;
+!        when KSPHER>0, DSPHER adds a great-circle term at every frequency
+!        (even adjacent to land), so swp_is_refr_max stays MSC.
+         IF (NEED_REFR_TABLE) THEN
+            ALL5_WET = IX.GT.1 .AND. IX.LT.MXC .AND. IY.GT.1 .AND. IY.LT.MYC
+            IP_XP = 1
+            IP_XM = 1
+            IP_YP = 1
+            IP_YM = 1
+            IF (ALL5_WET) THEN
+               IP_XP = KGRPNT(MIN(MXC, IX+1), IY)
+               IP_XM = KGRPNT(MAX(1, IX-1), IY)
+               IP_YP = KGRPNT(IX, MIN(MYC, IY+1))
+               IP_YM = KGRPNT(IX, MAX(1, IY-1))
+               ALL5_WET = IP_XP.GT.1 .AND. IP_XM.GT.1 .AND. IP_YP.GT.1 .AND. IP_YM.GT.1
+            END IF
+            IF (ALL5_WET) THEN
+               ALL5_WET = DEP1(IP).GT.DEPMIN .AND. DEP1(IP_XP).GT.DEPMIN .AND. &
+                  DEP1(IP_XM).GT.DEPMIN .AND. DEP1(IP_YP).GT.DEPMIN .AND. &
+                  DEP1(IP_YM).GT.DEPMIN .AND. DEP2(IP_XP).GT.DEPMIN .AND. &
+                  DEP2(IP_XM).GT.DEPMIN .AND. DEP2(IP_YP).GT.DEPMIN .AND. &
+                  DEP2(IP_YM).GT.DEPMIN
+            END IF
+            IF (ALL5_WET) THEN
+               IF (IGRADK.EQ.1) THEN
+                  DO IS = 1, MSC
+                     CLOC1 = SPCSIG(IS) / prop_kwave(IS, IP)
+                     CLOC_XP = SPCSIG(IS) / prop_kwave(IS, IP_XP)
+                     CLOC_XM = SPCSIG(IS) / prop_kwave(IS, IP_XM)
+                     CLOC_YP = SPCSIG(IS) / prop_kwave(IS, IP_YP)
+                     CLOC_YM = SPCSIG(IS) / prop_kwave(IS, IP_YM)
+                     FAC = 0.5 * (prop_cgo(IS, IP) / CLOC1)
+                     IF (USE_LCTON) FAC = FAC * LCTON_FAC(IS)
+                     swp_refr(1, IS, IP) = FAC * (CLOC_XP - CLOC_XM)
+                     swp_refr(2, IS, IP) = FAC * (CLOC_YP - CLOC_YM)
+                  END DO
+               ELSE
+                  DXI_D = 0.5 * (DEP2(IP_XP) - DEP2(IP_XM))
+                  DETA_D = 0.5 * (DEP2(IP_YP) - DEP2(IP_YM))
+                  DO IS = 1, MSC
+                     IF (USE_SINH_CACHE) THEN
+                        VLSINH = prop_sinh2kd(IS, IP)
+                     ELSE
+                        KD1 = MIN(30., prop_kwave(IS, IP) * DEP2(IP))
+                        VLSINH = SINH(2. * KD1)
+                     END IF
+                     FAC = SPCSIG(IS) / VLSINH
+                     IF (USE_LCTON) FAC = FAC * LCTON_FAC(IS)
+                     swp_refr(1, IS, IP) = FAC * DXI_D
+                     swp_refr(2, IS, IP) = FAC * DETA_D
+                  END DO
+               END IF
+               IF (KSPHER.GT.0) THEN
+                  IS_MAX_L = MSC
+               ELSE
+                  IS_MAX_L = 0
+                  DO IS = MSC, 1, -1
+                     IF (swp_refr(1, IS, IP).NE.0. .OR. swp_refr(2, IS, IP).NE.0.) THEN
+                        IS_MAX_L = IS
+                        EXIT
+                     END IF
+                  END DO
+               END IF
+               swp_is_refr_max(IP) = INT(IS_MAX_L, INT16)
+            ELSE
+               swp_refr(:, :, IP) = 0.
+               swp_is_refr_max(IP) = MERGE(INT(MSC, INT16), 0_INT16, KSPHER.GT.0)
+            END IF
+         END IF
+
+         POINT_BUDGET = BUDGET_AT(IP)
+         CG1 = prop_cgo(1, IP)
+
+         DO SWPDIR = 1, 4
+            IF (SWPDIR.EQ.1) THEN
+               KSX = -1
+               KSY = -1
+            ELSE IF (SWPDIR.EQ.2) THEN
+               KSX = 1
+               KSY = -1
+            ELSE IF (SWPDIR.EQ.3) THEN
+               KSX = 1
+               KSY = 1
+            ELSE
+               KSX = -1
+               KSY = 1
+            END IF
+
+            ST_IX_L(1) = IX
+            ST_IY_L(1) = IY
+            ST_KC_L(1) = IP
+            ST_IX_L(2) = IX + KSX
+            ST_IY_L(2) = IY
+            ST_IX_L(3) = IX
+            ST_IY_L(3) = IY + KSY
+            ST_IX_L(4) = IX
+            ST_IY_L(4) = IY - KSY
+            ST_IX_L(5) = IX - KSX
+            ST_IY_L(5) = IY
+            PROPSL_L = PROPSC
+            IF (PROPSC.EQ.1) THEN
+               ST_NM_L = 5
+            ELSE
+               ST_NM_L = 7
+               ST_IX_L(6) = IX + 2*KSX
+               ST_IY_L(6) = IY
+               ST_IX_L(7) = IX
+               ST_IY_L(7) = IY + 2*KSY
+            END IF
+            ST_KC_L(6) = 1
+            ST_KC_L(7) = 1
+
+            DO IC = 2, ST_NM_L
+               INSIDE = ST_IX_L(IC).GE.1 .AND. ST_IX_L(IC).LE.MXC .AND. &
+                  ST_IY_L(IC).GE.1 .AND. ST_IY_L(IC).LE.MYC
+               IF (INSIDE) THEN
+                  ST_KC_L(IC) = KGRPNT(ST_IX_L(IC), ST_IY_L(IC))
+               ELSE
+                  ST_KC_L(IC) = 1
+                  IF (IC.LE.3) THEN
+                     PROPSL_L = 0
+                  ELSE IF (PROPSC.GT.1) THEN
+                     PROPSL_L = 1
+                  END IF
+               END IF
+               IF (PROPSC.GT.1 .AND. DEP2(ST_KC_L(IC)).LE.DEPMIN) PROPSL_L = 1
+            END DO
+
+            IF (ST_KC_L(2).LE.1 .OR. ST_KC_L(3).LE.1) THEN
+               swp_win(4, IP, SWPDIR) = SWP_FLAG_SKIP
+               CYCLE
+            END IF
+
+!           Obstacle fallback (PROPSL 2 -> 1) and direct obstacle crossings
+!           (HAS_OBS) are tracked separately: a point two cells downstream of
+!           an obstacle falls back to BSBT without crossing an obstacle link
+!           itself and can still take the fast path, while a point with
+!           HAS_OBS=.TRUE. leaves SWP_FLAG_FAST_OK clear so SWOMPU runs
+!           SWTRCF and fills ANYBIN/OBREDF/REFLSO on the standard path.
+            IF (NUMOBS.NE.0 .AND. PROPSL_L.EQ.2) THEN
+               IF (SWPDIR.EQ.1) THEN
+                  LINK_L(1) = CROSS(1, ST_KC_L(1))
+                  LINK_L(2) = CROSS(2, ST_KC_L(1))
+                  LINK_L(3) = CROSS(1, ST_KC_L(2))
+                  LINK_L(4) = CROSS(2, ST_KC_L(3))
+               ELSE IF (SWPDIR.EQ.2) THEN
+                  LINK_L(1) = CROSS(1, ST_KC_L(2))
+                  LINK_L(2) = CROSS(2, ST_KC_L(1))
+                  LINK_L(3) = CROSS(1, ST_KC_L(6))
+                  LINK_L(4) = CROSS(2, ST_KC_L(3))
+               ELSE IF (SWPDIR.EQ.3) THEN
+                  LINK_L(1) = CROSS(1, ST_KC_L(2))
+                  LINK_L(2) = CROSS(2, ST_KC_L(3))
+                  LINK_L(3) = CROSS(1, ST_KC_L(6))
+                  LINK_L(4) = CROSS(2, ST_KC_L(7))
+               ELSE
+                  LINK_L(1) = CROSS(1, ST_KC_L(1))
+                  LINK_L(2) = CROSS(2, ST_KC_L(3))
+                  LINK_L(3) = CROSS(1, ST_KC_L(2))
+                  LINK_L(4) = CROSS(2, ST_KC_L(7))
+               END IF
+               IF (ANY(LINK_L(1:4).GT.0)) PROPSL_L = 1
+            END IF
+
+            HAS_OBS = .FALSE.
+            IF (NUMOBS.NE.0) THEN
+               IF (SWPDIR.EQ.1) THEN
+                  HAS_OBS = CROSS(1, ST_KC_L(1)).NE.0 .OR. CROSS(2, ST_KC_L(1)).NE.0
+               ELSE IF (SWPDIR.EQ.2) THEN
+                  HAS_OBS = CROSS(1, ST_KC_L(2)).NE.0 .OR. CROSS(2, ST_KC_L(1)).NE.0
+               ELSE IF (SWPDIR.EQ.3) THEN
+                  HAS_OBS = CROSS(1, ST_KC_L(2)).NE.0 .OR. CROSS(2, ST_KC_L(3)).NE.0
+               ELSE
+                  HAS_OBS = CROSS(1, ST_KC_L(1)).NE.0 .OR. CROSS(2, ST_KC_L(3)).NE.0
+               END IF
+            END IF
+
+!           Geometric contravariant derivatives (identical to SWGEOM).
+            DX1 = XCGRID(IX, IY) - XCGRID(ST_IX_L(2), ST_IY_L(2))
+            DY1 = YCGRID(IX, IY) - YCGRID(ST_IX_L(2), ST_IY_L(2))
+            DX2 = XCGRID(IX, IY) - XCGRID(ST_IX_L(3), ST_IY_L(3))
+            DY2 = YCGRID(IX, IY) - YCGRID(ST_IX_L(3), ST_IY_L(3))
+            DET = DY2*DX1 - DY1*DX2
+            RDX1 =  DY2 / DET
+            RDY1 = -DX2 / DET
+            RDX2 = -DY1 / DET
+            RDY2 =  DX1 / DET
+            IF (KSPHER.GT.0) THEN
+               RDY1 = RDY1 / LENDEG
+               RDY2 = RDY2 / LENDEG
+               RDX1 = RDX1 / (swp_cos_lat(IP) * LENDEG)
+               RDX2 = RDX2 / (swp_cos_lat(IP) * LENDEG)
+            END IF
+
+!           Direction sector selection (identical to SPROXY + SWPSEL at IS=1).
+            IDSUM = 0
+            DO ID = 1, MDC
+               CAX1 = CG1 * SPCDIR(ID, 2)
+               CAY1 = CG1 * SPCDIR(ID, 3)
+               CAXMID = CAX1 * RDX1 + CAY1 * RDY1
+               CAYMID = CAX1 * RDX2 + CAY1 * RDY2
+               IN_BIN(ID) = (CAXMID.GE.0. .AND. CAYMID.GE.0.)
+               IF (IN_BIN(ID)) IDSUM = IDSUM + 1
+            END DO
+
+            SECTOR_IS = 0
+            IDCLOW = 0
+            IDCHGH = 0
+            PREV = IN_BIN(MDC)
+            DO ID = 1, MDC
+               CUR = IN_BIN(ID)
+               IF (CUR .NEQV. PREV) THEN
+                  SECTOR_IS = SECTOR_IS + 1
+                  IF (CUR) THEN
+                     IDCLOW = ID
+                  ELSE IF (ID.EQ.1) THEN
+                     IDCHGH = MDC
+                  ELSE
+                     IDCHGH = ID - 1
+                  END IF
+                  PREV = CUR
+               END IF
+            END DO
+
+            IRREGULAR = SECTOR_IS.EQ.1 .OR. SECTOR_IS.EQ.3 .OR. &
+               (IDSUM.EQ.MDC .AND. SECTOR_IS.NE.0) .OR. (IDSUM.EQ.0 .AND. SECTOR_IS.NE.0)
+            EXACT_SECT = .TRUE.
+            IF (IDSUM.EQ.MDC) THEN
+               IDCLOW = 1
+               IDCHGH = MDC
+               SECTOR_IS = 1
+            ELSE IF (IDSUM.EQ.0) THEN
+               IDCLOW = 9
+               IDCHGH = -9
+               SECTOR_IS = 0
+               EXACT_SECT = .FALSE.
+            ELSE
+               IF (IDCLOW.GT.IDCHGH) IDCLOW = IDCLOW - MDC
+               IF (SECTOR_IS.NE.2) EXACT_SECT = .FALSE.
+            END IF
+
+            swp_r(1, IP, SWPDIR) = RDX1
+            swp_r(2, IP, SWPDIR) = RDX2
+            swp_r(3, IP, SWPDIR) = RDY1
+            swp_r(4, IP, SWPDIR) = RDY2
+            swp_kc(1:6, IP, SWPDIR) = ST_KC_L(2:7)
+            swp_win(1, IP, SWPDIR) = INT(IDCLOW, INT16)
+            swp_win(2, IP, SWPDIR) = INT(IDCHGH, INT16)
+            swp_win(3, IP, SWPDIR) = INT(PROPSL_L, INT16)
+            FLAGS = 0_INT16
+            IF (IDSUM.GT.0 .AND. .NOT.IRREGULAR .AND. EXACT_SECT .AND. &
+               .NOT.HAS_OBS .AND. .NOT.POINT_BUDGET) THEN
+               FLAGS = SWP_FLAG_FAST_OK
+            END IF
+            swp_win(4, IP, SWPDIR) = FLAGS
+         END DO
+      END DO
+   END DO
+   !$OMP END PARALLEL DO
+
+   swp_cache_valid = .TRUE.
+   swp_refr_valid = WANT_REFR
+
+end subroutine SWP_CACHE_PREPARE
 
 !*******************************************************************
 

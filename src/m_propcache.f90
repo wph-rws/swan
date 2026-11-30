@@ -1,4 +1,5 @@
 module m_propcache
+   use, intrinsic :: iso_fortran_env, only: int16, int32
    implicit none(type, external)
    private
 
@@ -23,11 +24,56 @@ module m_propcache
 !  off until prop_cache_reset is called (at the end of the run, SWCLME).
    logical, public, save :: prop_cache_no_room = .false.
 
-   public :: prop_cache_reset, bottom_motion_factors, bottom_sinh2
+!  Stationary per-sweep geometry, stencil, sector and refraction cache.
+!  Populated once per SWCOMP call before the iteration loop (when depth,
+!  grid and physics stay fixed across iterations) and released on return
+!  from SWCOMP, so there is no stale state across COMPUTE commands.
+!  - swp_r(4, MCGRD, 4): [RDX(1), RDX(2), RDY(1), RDY(2)] per (IP, SWPDIR)
+!  - swp_kc(6, MCGRD, 4): stencil addresses st_kc(2:7) per (IP, SWPDIR)
+!  - swp_win(4, MCGRD, 4): [IDDLOW, IDDTOP, PROPSL, flags] per (IP, SWPDIR)
+!  - swp_refr(2, MSC, MCGRD): sweep-independent scaled phase-velocity (or
+!    depth) gradients along grid xi and eta per frequency and grid point
+!  - swp_is_refr_max(MCGRD): highest frequency index with nonzero refraction
+!    at point IP (0 when all frequencies have zero refraction)
+!  - swp_cos_lat(MCGRD), swp_tan_lat_r(MCGRD): spherical latitude factors
+!    indexed by grid point address IP (only allocated when KSPHER > 0)
+!  Flag bits stored in swp_win(4, IP, SWPDIR):
+!  - SWP_FLAG_FAST_OK: wet point with one exact non-empty sector, no active
+!    obstacle link on this sweep and no budget output; SWOMPU can skip
+!    stencil setup, SWGEOM, SPROXY, SWPSEL, SPROSD and DSPHER.
+!  - SWP_FLAG_SKIP: upwind neighbour st_kc(2) or st_kc(3) is inactive (<= 1),
+!    so SWOMPU returns immediately without updating this point.
+   integer(int16), parameter, public :: SWP_FLAG_FAST_OK = 1_int16
+   integer(int16), parameter, public :: SWP_FLAG_SKIP    = 2_int16
+
+   logical, public, save :: swp_cache_valid = .false.
+   logical, public, save :: swp_refr_valid = .false.
+   real, public, allocatable, save :: swp_r(:,:,:)
+   integer(int32), public, allocatable, save :: swp_kc(:,:,:)
+   integer(int16), public, allocatable, save :: swp_win(:,:,:)
+   real, public, allocatable, save :: swp_cos_lat(:)
+   real, public, allocatable, save :: swp_tan_lat_r(:)
+   real, public, allocatable, save :: swp_refr(:,:,:)
+   integer(int16), public, allocatable, save :: swp_is_refr_max(:)
+
+   public :: prop_cache_reset, swp_cache_reset, bottom_motion_factors, bottom_sinh2
 
 contains
 
+subroutine swp_cache_reset()
+   swp_cache_valid = .false.
+   swp_refr_valid = .false.
+   if (allocated(swp_r))           deallocate(swp_r)
+   if (allocated(swp_kc))          deallocate(swp_kc)
+   if (allocated(swp_win))         deallocate(swp_win)
+   if (allocated(swp_cos_lat))     deallocate(swp_cos_lat)
+   if (allocated(swp_tan_lat_r))   deallocate(swp_tan_lat_r)
+   if (allocated(swp_refr))        deallocate(swp_refr)
+   if (allocated(swp_is_refr_max)) deallocate(swp_is_refr_max)
+end subroutine swp_cache_reset
+
 subroutine prop_cache_reset()
+   call swp_cache_reset()
    prop_cache_valid = .false.
    prop_cache_old_valid = .false.
    prop_depmin_cached = -1.

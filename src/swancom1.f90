@@ -117,7 +117,7 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
    USE swan_mpi_backend, ONLY: mpi_backend_enabled
    !$ USE swan_mpi_backend, ONLY: mpi_backend_thread_multiple
    USE swan_parallel, ONLY: SWCOLLECT
-   USE swan_propagation, ONLY: DIFPAR, SWAPRE
+   USE swan_propagation, ONLY: DIFPAR, SWAPRE, SWP_CACHE_PREPARE
    USE swan_sweep_exchange_backend, ONLY: complete_sweep, &
       complete_sweep_iteration, configure_sweep_layout, &
       configured_sweep_direction, exchange_swan_field, &
@@ -163,7 +163,7 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
    USE m_constants, ONLY: init_constants
    USE m_xnldata
    USE m_fileio
-   USE m_propcache, ONLY: prop_cache_reset
+   USE m_propcache, ONLY: prop_cache_reset, swp_cache_reset
    USE swan_fftw_compat, ONLY: cfft2i
    USE swan_esmf_coupling_backend, ONLY: reset_exponential_wind_input
 
@@ -1487,6 +1487,13 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
       END IF
    END IF
    IF (timing_enabled) CALL SWTSTO(135)
+!
+!     Precompute iteration-invariant stationary sweep geometry, stencils,
+!     sectors and refraction gradients once before the iteration loop.
+   IF (timing_enabled) CALL SWTSTA(101)
+   CALL SWP_CACHE_PREPARE ( KGRPNT, XCGRID, YCGRID, COMPDA(1,JDP1), COMPDA(1,JDP2), &
+      CROSS, SPCSIG, SPCDIR, SPHER_COS, SPHER_TANR )
+   IF (timing_enabled) CALL SWTSTO(101)
 !
 !----------------------------------------------------------------------   40.22
 !     Begin parallel region.                                              40.22
@@ -2874,7 +2881,10 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
       "(' NUMERIC FREEZE: ',I0,' updates of grid points without waves left out of time step ',I0)") &
       NCALM, IT
 
-   IF (SWCOMP_STOP_REQUESTED) RETURN
+   IF (SWCOMP_STOP_REQUESTED) THEN
+      CALL swp_cache_reset()
+      RETURN
+   END IF
 
 !     Warn when the frequency grid cuts off the spectral peak (a check of
 !     this fork, see swan_frequency_range); stationary runs only.
@@ -2945,6 +2955,7 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
    !$ DEALLOCATE(READY_TX)
    !$ DEALLOCATE(READY_TY)
    DEALLOCATE(SWTSDA)
+   CALL swp_cache_reset()
    IF (timing_enabled) CALL SWTSTO(101)
 !----------------------------------------------------------------------   40.22
 !     End deallocate shared arrays.                                       40.22
@@ -2964,11 +2975,14 @@ SUBROUTINE SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, DT, XIS, SWTSDA, INOCNV, 
 
 !************************************************************************
 
+   USE, INTRINSIC :: ISO_FORTRAN_ENV, ONLY: INT16
    USE swan_service_interfaces, ONLY: STRACE, internal_error
    USE swan_services, ONLY: SWTRCF
    USE swan_balance_residual, ONLY: balance_residual_t, accumulate_balance_defect
    USE swan_propagation, ONLY: ADDDIS, DSPHER, SPREDT, SPROSD, SPROXY, SWAPAR, SWGEOM, SWPSEL
-   USE m_propcache, ONLY: prop_cache_valid, prop_cache_old_valid
+   USE m_propcache, ONLY: prop_cache_valid, prop_cache_old_valid, prop_kwave, prop_cgo, prop_dmw, &
+      swp_cache_valid, swp_refr_valid, swp_r, swp_kc, swp_win, swp_cos_lat, swp_is_refr_max, &
+      SWP_FLAG_FAST_OK, SWP_FLAG_SKIP
    USE swan_wind_source, ONLY: WINDP1, WINDP3
    USE swan_diagnostics_level
    USE swan_io_units
@@ -3457,6 +3471,9 @@ SUBROUTINE SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, DT, XIS, SWTSDA, INOCNV, 
 !     FULL_SPROXY    : whether the propagation velocities are worked out
 !                      for all bins at all points of the stencil
    LOGICAL  FULL_SPROXY, OLD_DEP_SAME, DIRECT_ADV, NEED_OLD_CGO, NEED_CAX_IS2, CACHE_DIRECT
+   LOGICAL  USE_SWEEP_FAST
+   INTEGER  IS_REFR_MAX_PT, IDLO_C, IDHI_C
+   INTEGER(INT16) :: SWP_FLAGS
 
    INTEGER :: XYTST(2*NPTST)
    INTEGER :: KGRPNT(MXC,MYC)
@@ -3556,47 +3573,152 @@ SUBROUTINE SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, DT, XIS, SWTSDA, INOCNV, 
    SYSTEM_MATRIX%IMAT6U => SWMATR(:,:,JMAT6)
 
    IF (LTRACE) CALL STRACE (IENT,'SWOMPU')
-!     *** Get grid point numbers for points in computational stencil ***
-   st_ix(1) = IX
-   st_iy(1) = IY
-   st_kc(1)  = KGRPNT(IX,IY)
-   IF (st_kc(1).GT.1) THEN
-      st_ix(2) = IX+KSX
-      st_iy(2) = IY
-      st_ix(3) = IX
-      st_iy(3) = IY+KSY
-      st_ix(4) = IX
-      st_iy(4) = IY-KSY
-      st_ix(5) = IX-KSX
-      st_iy(5) = IY
-      PROPSL = PROPSC
-      IF (PROPSC.EQ.1) THEN
-         st_nm = 5
+
+!     Stationary sweep fast path: when SWP_CACHE_PREPARE precomputed the
+!     iteration-invariant stencil, contravariant grid derivatives, active
+!     sector and refraction gradients for this point and sweep, restore
+!     them directly instead of rebuilding the stencil and calling SWGEOM,
+!     SPROXY, SWPSEL, SPROSD and DSPHER on every iteration.
+!     The cold-start first iteration (ICOND /= 4, ITER == 1) stays on the
+!     standard path so SPREDT receives CAX, CAY and ANYBIN.
+   USE_SWEEP_FAST = .FALSE.
+   IS_REFR_MAX_PT = MSC
+   IF (swp_cache_valid) THEN
+      st_ix(1) = IX
+      st_iy(1) = IY
+      st_kc(1) = KGRPNT(IX,IY)
+      IF (st_kc(1).LE.1) RETURN
+      IF (COMPDA(st_kc(1),JDP2).LE.DEPMIN) THEN
+         DO IS = 1, MSC
+            DO ID = 1, MDC
+               AC2(ID,IS,st_kc(1)) = 0.
+            END DO
+         END DO
+         COMPDA(st_kc(1),JHS) = 0.
+         RETURN
+      END IF
+      SWP_FLAGS = swp_win(4, st_kc(1), SWPDIR)
+      IF (IAND(SWP_FLAGS, SWP_FLAG_SKIP).NE.0) RETURN
+      USE_SWEEP_FAST = .NOT.(ICOND.NE.4 .AND. ITER.EQ.1 .AND. NSTATC.EQ.0) .AND. &
+         IAND(SWP_FLAGS, SWP_FLAG_FAST_OK).NE.0
+   END IF
+
+   IF (USE_SWEEP_FAST) THEN
+      IPTST = 0
+      TESTFL = .FALSE.
+      PROPSL = INT(swp_win(3, st_kc(1), SWPDIR))
+      st_nm = MERGE(7, 5, PROPSL.EQ.2)
+      st_kc(2:st_nm) = swp_kc(1:st_nm-1, st_kc(1), SWPDIR)
+      RDX(1) = swp_r(1, st_kc(1), SWPDIR)
+      RDX(2) = swp_r(2, st_kc(1), SWPDIR)
+      RDY(1) = swp_r(3, st_kc(1), SWPDIR)
+      RDY(2) = swp_r(4, st_kc(1), SWPDIR)
+      IF (KSPHER.GT.0) THEN
+         DO IC = 1, st_nm
+            st_co(IC) = swp_cos_lat(st_kc(IC))
+         END DO
+      END IF
+      FULL_SPROXY = .FALSE.
+      OLD_DEP_SAME = .TRUE.
+      SL_SAME_LEVELS = .FALSE.
+      DIRECT_ADV = .TRUE.
+      NEED_OLD_CGO = .FALSE.
+      CACHE_DIRECT = .TRUE.
+
+!     Inline copy of center-point dispersion parameters (equivalent to
+!     SWAPAR(..., ONLY_CENTER=.TRUE.) without subroutine call overhead).
+      IF (timing_enabled) CALL SWTSTA(110)
+      !$OMP SIMD
+      DO IS = 1, MSC
+         KWAVE(IS,1) = prop_kwave(IS, st_kc(1))
+         CGO(IS,1)   = prop_cgo(IS, st_kc(1))
+      END DO
+      IF (IMUD.GT.0 .AND. ALLOCATED(prop_dmw)) THEN
+         !$OMP SIMD
+         DO IS = 1, MSC
+            DMW(IS,1) = prop_dmw(IS, st_kc(1))
+         END DO
+      END IF
+      IF (timing_enabled) CALL SWTSTO(110)
+
+!     Populate the directional window directly from swp_win without writing
+!     ANYBIN or ISCMIN/ISCMAX: on a stationary, zero-current, full-circle,
+!     non-obstacle, non-budget point no downstream kernel reads them.
+      IDLO_C = INT(swp_win(1, st_kc(1), SWPDIR))
+      IDHI_C = INT(swp_win(2, st_kc(1), SWPDIR))
+      IDTOT = IDHI_C - IDLO_C + 1
+      ISTOT = MSC
+      WINDOW%IDDLOW = IDLO_C
+      WINDOW%IDDTOP = IDHI_C
+      WINDOW%ISSTOP = MSC
+      WINDOW%IDCMIN(1:MSC) = IDLO_C
+      WINDOW%IDCMAX(1:MSC) = IDHI_C
+      WINDOW%exact_sector = .TRUE.
+      WINDOW%same_range = .TRUE.
+      IF (IDTOT.GE.MDC) THEN
+         WINDOW%nseg = 1
+         WINDOW%seg_first(1) = 1
+         WINDOW%seg_last(1) = MDC
+      ELSE IF (IDLO_C.GE.1 .AND. IDHI_C.LE.MDC) THEN
+         WINDOW%nseg = 1
+         WINDOW%seg_first(1) = IDLO_C
+         WINDOW%seg_last(1) = IDHI_C
+      ELSE IF (IDLO_C.LT.1) THEN
+         WINDOW%nseg = 2
+         WINDOW%seg_first(1) = IDLO_C + MDC
+         WINDOW%seg_last(1) = MDC
+         WINDOW%seg_first(2) = 1
+         WINDOW%seg_last(2) = IDHI_C
       ELSE
+         WINDOW%nseg = 2
+         WINDOW%seg_first(1) = IDLO_C
+         WINDOW%seg_last(1) = MDC
+         WINDOW%seg_first(2) = 1
+         WINDOW%seg_last(2) = IDHI_C - MDC
+      END IF
+      IS_REFR_MAX_PT = INT(swp_is_refr_max(st_kc(1)))
+   ELSE
+!     *** Get grid point numbers for points in computational stencil ***
+      st_ix(1) = IX
+      st_iy(1) = IY
+      st_kc(1)  = KGRPNT(IX,IY)
+      IF (st_kc(1).GT.1) THEN
+         st_ix(2) = IX+KSX
+         st_iy(2) = IY
+         st_ix(3) = IX
+         st_iy(3) = IY+KSY
+         st_ix(4) = IX
+         st_iy(4) = IY-KSY
+         st_ix(5) = IX-KSX
+         st_iy(5) = IY
+         PROPSL = PROPSC
+         IF (PROPSC.EQ.1) THEN
+            st_nm = 5
+         ELSE
 !         add more points for higher order schemes                        33.10
-         st_nm = 7
-         st_ix(6) = IX+2*KSX
-         st_iy(6) = IY
-         st_ix(7) = IX
-         st_iy(7) = IY+2*KSY
-      ENDIF
-      IF (PROPSC.EQ.3) THEN
+            st_nm = 7
+            st_ix(6) = IX+2*KSX
+            st_iy(6) = IY
+            st_ix(7) = IX
+            st_iy(7) = IY+2*KSY
+         ENDIF
+         IF (PROPSC.EQ.3) THEN
 !         add more points for S&L scheme
-         st_nm = 13
-         st_ix(8)  = IX+3*KSX
-         st_iy(8)  = IY
-         st_ix(9)  = IX
-         st_iy(9)  = IY+3*KSY
-         st_ix(10) = IX+KSX
-         st_iy(10) = IY+KSY
-         st_ix(11) = IX+KSX
-         st_iy(11) = IY-KSY
-         st_ix(12) = IX-KSX
-         st_iy(12) = IY-KSY
-         st_ix(13) = IX-KSX
-         st_iy(13) = IY+KSY
-      ENDIF
-      DO IC = 2, st_nm
+            st_nm = 13
+            st_ix(8)  = IX+3*KSX
+            st_iy(8)  = IY
+            st_ix(9)  = IX
+            st_iy(9)  = IY+3*KSY
+            st_ix(10) = IX+KSX
+            st_iy(10) = IY+KSY
+            st_ix(11) = IX+KSX
+            st_iy(11) = IY-KSY
+            st_ix(12) = IX-KSX
+            st_iy(12) = IY-KSY
+            st_ix(13) = IX-KSX
+            st_iy(13) = IY+KSY
+         ENDIF
+         DO IC = 2, st_nm
 !         if one of the points of a stencil is outside the computational  33.09
 !         domain, fall back to first order scheme                         33.09
 !
@@ -3610,210 +3732,211 @@ SUBROUTINE SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, DT, XIS, SWTSDA, INOCNV, 
 ! longer be calculated at the last grid point (i.e. SPROSD is not coded to  40.59
 ! fall back to the first order scheme, it just set C_theta=0).              40.59
 
-         INSIDE = .TRUE.
-         IF (st_ix(IC).LT.1) THEN
-            IF (KREPTX.GT.0) THEN
+            INSIDE = .TRUE.
+            IF (st_ix(IC).LT.1) THEN
+               IF (KREPTX.GT.0) THEN
 !             domain is repeating in x-direction                          33.09
-               st_ix(IC) = st_ix(IC) + MXC
-            ELSE
-               IF (IC.LE.3) THEN
-                  PROPSL = 0
+                  st_ix(IC) = st_ix(IC) + MXC
                ELSE
-                  IF (PROPSC.GT.1) PROPSL = 1
+                  IF (IC.LE.3) THEN
+                     PROPSL = 0
+                  ELSE
+                     IF (PROPSC.GT.1) PROPSL = 1
+                  ENDIF
+                  INSIDE = .FALSE.
+               ENDIF
+            ENDIF
+            IF (st_ix(IC).GT.MXC) THEN
+               IF (KREPTX.GT.0) THEN
+                  st_ix(IC) = st_ix(IC) - MXC
+               ELSE
+                  IF (IC.LE.3) THEN
+                     PROPSL = 0
+                  ELSE
+                     IF (PROPSC.GT.1) PROPSL = 1
+                  ENDIF
+                  INSIDE = .FALSE.
+               ENDIF
+            ENDIF
+            IF (st_iy(IC).LT.1 .OR. st_iy(IC).GT.MYC) THEN
+               IF (.NOT.ONED) THEN
+                  IF (IC.LE.3) THEN
+                     PROPSL = 0
+                  ELSE
+                     IF (PROPSC.GT.1) PROPSL = 1
+                  ENDIF
                ENDIF
                INSIDE = .FALSE.
             ENDIF
-         ENDIF
-         IF (st_ix(IC).GT.MXC) THEN
-            IF (KREPTX.GT.0) THEN
-               st_ix(IC) = st_ix(IC) - MXC
+            IF (INSIDE) THEN
+               st_kc(IC) = KGRPNT(st_ix(IC),st_iy(IC))
             ELSE
-               IF (IC.LE.3) THEN
-                  PROPSL = 0
-               ELSE
-                  IF (PROPSC.GT.1) PROPSL = 1
-               ENDIF
-               INSIDE = .FALSE.
+               st_kc(IC) = 1
             ENDIF
-         ENDIF
-         IF (st_iy(IC).LT.1 .OR. st_iy(IC).GT.MYC) THEN
-            IF (.NOT.ONED) THEN
-               IF (IC.LE.3) THEN
-                  PROPSL = 0
-               ELSE
-                  IF (PROPSC.GT.1) PROPSL = 1
-               ENDIF
-            ENDIF
-            INSIDE = .FALSE.
-         ENDIF
-         IF (INSIDE) THEN
-            st_kc(IC) = KGRPNT(st_ix(IC),st_iy(IC))
-         ELSE
-            st_kc(IC) = 1
-         ENDIF
 !         if point in stencil is dry, fall back to BSBT scheme.           33.10
-         IF (PROPSC.GT.1) THEN
-            IF (COMPDA(st_kc(IC),JDP2).LE.DEPMIN) PROPSL = 1
-            IF (NSTATC.GT.0) THEN
+            IF (PROPSC.GT.1) THEN
+               IF (COMPDA(st_kc(IC),JDP2).LE.DEPMIN) PROPSL = 1
+               IF (NSTATC.GT.0) THEN
 !             if nonstationary, check also previous time level            40.13
-               IF (COMPDA(st_kc(IC),JDP1).LE.DEPMIN) PROPSL = 1
-            ENDIF
-         END IF
-      ENDDO
-      IF (PROPSL.EQ.0) THEN
+                  IF (COMPDA(st_kc(IC),JDP1).LE.DEPMIN) PROPSL = 1
+               ENDIF
+            END IF
+         ENDDO
+         IF (PROPSL.EQ.0) THEN
+            st_nm = 1
+         ELSEIF (PROPSL.EQ.1) THEN
+            st_nm = 5
+         ENDIF
+      ELSE
+         PROPSL = 0
          st_nm = 1
-      ELSEIF (PROPSL.EQ.1) THEN
-         st_nm = 5
       ENDIF
-   ELSE
-      PROPSL = 0
-      st_nm = 1
-   ENDIF
 
 !     *** If there are obstacles crossing the points in the stencil ***
 !     *** then fall back to first order scheme                      ***
 !
-   IF (timing_enabled) CALL SWTSTA(136)
-   IF (NUMOBS.NE.0 .AND. PROPSL.NE.1) THEN
-      IF (PROPSL.EQ.3) THEN
-         NLINK  = 10
-         IF (SWPDIR .EQ. 1 ) THEN
-            LINK(1)  = CROSS(1,st_kc(1))
-            LINK(2)  = CROSS(2,st_kc(1))
-            LINK(3)  = CROSS(1,st_kc(2))
-            LINK(4)  = CROSS(2,st_kc(2))
-            LINK(5)  = CROSS(1,st_kc(3))
-            LINK(6)  = CROSS(2,st_kc(3))
-            LINK(7)  = CROSS(2,st_kc(4))
-            LINK(8)  = CROSS(1,st_kc(5))
-            LINK(9)  = CROSS(1,st_kc(6))
-            LINK(10) = CROSS(2,st_kc(7))
-         ELSE IF (SWPDIR .EQ. 2) THEN
-            LINK(1)  = CROSS(1,st_kc(2))
-            LINK(2)  = CROSS(2,st_kc(1))
-            LINK(3)  = CROSS(1,st_kc(6))
-            LINK(4)  = CROSS(2,st_kc(2))
-            LINK(5)  = CROSS(1,st_kc(10))
-            LINK(6)  = CROSS(2,st_kc(3))
-            LINK(7)  = CROSS(2,st_kc(4))
-            LINK(8)  = CROSS(1,st_kc(1))
-            LINK(9)  = CROSS(1,st_kc(8))
-            LINK(10) = CROSS(2,st_kc(7))
-         ELSE IF (SWPDIR .EQ. 3) THEN
-            LINK(1)  = CROSS(1,st_kc(2))
-            LINK(2)  = CROSS(2,st_kc(3))
-            LINK(3)  = CROSS(1,st_kc(6))
-            LINK(4)  = CROSS(2,st_kc(10))
-            LINK(5)  = CROSS(1,st_kc(10))
-            LINK(6)  = CROSS(2,st_kc(7))
-            LINK(7)  = CROSS(2,st_kc(1))
-            LINK(8)  = CROSS(1,st_kc(1))
-            LINK(9)  = CROSS(1,st_kc(8))
-            LINK(10) = CROSS(2,st_kc(9))
-         ELSE IF (SWPDIR .EQ. 4) THEN
-            LINK(1)  = CROSS(1,st_kc(1))
-            LINK(2)  = CROSS(2,st_kc(3))
-            LINK(3)  = CROSS(1,st_kc(2))
-            LINK(4)  = CROSS(2,st_kc(10))
-            LINK(5)  = CROSS(1,st_kc(3))
-            LINK(6)  = CROSS(2,st_kc(7))
-            LINK(7)  = CROSS(2,st_kc(1))
-            LINK(8)  = CROSS(1,st_kc(5))
-            LINK(9)  = CROSS(1,st_kc(6))
-            LINK(10) = CROSS(2,st_kc(9))
+      IF (timing_enabled) CALL SWTSTA(136)
+      IF (NUMOBS.NE.0 .AND. PROPSL.NE.1) THEN
+         IF (PROPSL.EQ.3) THEN
+            NLINK  = 10
+            IF (SWPDIR .EQ. 1 ) THEN
+               LINK(1)  = CROSS(1,st_kc(1))
+               LINK(2)  = CROSS(2,st_kc(1))
+               LINK(3)  = CROSS(1,st_kc(2))
+               LINK(4)  = CROSS(2,st_kc(2))
+               LINK(5)  = CROSS(1,st_kc(3))
+               LINK(6)  = CROSS(2,st_kc(3))
+               LINK(7)  = CROSS(2,st_kc(4))
+               LINK(8)  = CROSS(1,st_kc(5))
+               LINK(9)  = CROSS(1,st_kc(6))
+               LINK(10) = CROSS(2,st_kc(7))
+            ELSE IF (SWPDIR .EQ. 2) THEN
+               LINK(1)  = CROSS(1,st_kc(2))
+               LINK(2)  = CROSS(2,st_kc(1))
+               LINK(3)  = CROSS(1,st_kc(6))
+               LINK(4)  = CROSS(2,st_kc(2))
+               LINK(5)  = CROSS(1,st_kc(10))
+               LINK(6)  = CROSS(2,st_kc(3))
+               LINK(7)  = CROSS(2,st_kc(4))
+               LINK(8)  = CROSS(1,st_kc(1))
+               LINK(9)  = CROSS(1,st_kc(8))
+               LINK(10) = CROSS(2,st_kc(7))
+            ELSE IF (SWPDIR .EQ. 3) THEN
+               LINK(1)  = CROSS(1,st_kc(2))
+               LINK(2)  = CROSS(2,st_kc(3))
+               LINK(3)  = CROSS(1,st_kc(6))
+               LINK(4)  = CROSS(2,st_kc(10))
+               LINK(5)  = CROSS(1,st_kc(10))
+               LINK(6)  = CROSS(2,st_kc(7))
+               LINK(7)  = CROSS(2,st_kc(1))
+               LINK(8)  = CROSS(1,st_kc(1))
+               LINK(9)  = CROSS(1,st_kc(8))
+               LINK(10) = CROSS(2,st_kc(9))
+            ELSE IF (SWPDIR .EQ. 4) THEN
+               LINK(1)  = CROSS(1,st_kc(1))
+               LINK(2)  = CROSS(2,st_kc(3))
+               LINK(3)  = CROSS(1,st_kc(2))
+               LINK(4)  = CROSS(2,st_kc(10))
+               LINK(5)  = CROSS(1,st_kc(3))
+               LINK(6)  = CROSS(2,st_kc(7))
+               LINK(7)  = CROSS(2,st_kc(1))
+               LINK(8)  = CROSS(1,st_kc(5))
+               LINK(9)  = CROSS(1,st_kc(6))
+               LINK(10) = CROSS(2,st_kc(9))
+            ENDIF
+         ELSE IF (PROPSL.EQ.2) THEN
+            NLINK  = 4
+            IF (SWPDIR .EQ. 1 ) THEN
+               LINK(1)  = CROSS(1,st_kc(1))
+               LINK(2)  = CROSS(2,st_kc(1))
+               LINK(3)  = CROSS(1,st_kc(2))
+               LINK(4)  = CROSS(2,st_kc(3))
+            ELSE IF (SWPDIR .EQ. 2) THEN
+               LINK(1)  = CROSS(1,st_kc(2))
+               LINK(2)  = CROSS(2,st_kc(1))
+               LINK(3)  = CROSS(1,st_kc(6))
+               LINK(4)  = CROSS(2,st_kc(3))
+            ELSE IF (SWPDIR .EQ. 3) THEN
+               LINK(1)  = CROSS(1,st_kc(2))
+               LINK(2)  = CROSS(2,st_kc(3))
+               LINK(3)  = CROSS(1,st_kc(6))
+               LINK(4)  = CROSS(2,st_kc(7))
+            ELSE IF (SWPDIR .EQ. 4) THEN
+               LINK(1)  = CROSS(1,st_kc(1))
+               LINK(2)  = CROSS(2,st_kc(3))
+               LINK(3)  = CROSS(1,st_kc(2))
+               LINK(4)  = CROSS(2,st_kc(7))
+            ENDIF
+         ELSE IF (PROPSL.NE.0) THEN
+            CALL internal_error('SWOMPU', 'propagation scheme PROPSL is not 0 to 3')
          ENDIF
-      ELSE IF (PROPSL.EQ.2) THEN
-         NLINK  = 4
-         IF (SWPDIR .EQ. 1 ) THEN
-            LINK(1)  = CROSS(1,st_kc(1))
-            LINK(2)  = CROSS(2,st_kc(1))
-            LINK(3)  = CROSS(1,st_kc(2))
-            LINK(4)  = CROSS(2,st_kc(3))
-         ELSE IF (SWPDIR .EQ. 2) THEN
-            LINK(1)  = CROSS(1,st_kc(2))
-            LINK(2)  = CROSS(2,st_kc(1))
-            LINK(3)  = CROSS(1,st_kc(6))
-            LINK(4)  = CROSS(2,st_kc(3))
-         ELSE IF (SWPDIR .EQ. 3) THEN
-            LINK(1)  = CROSS(1,st_kc(2))
-            LINK(2)  = CROSS(2,st_kc(3))
-            LINK(3)  = CROSS(1,st_kc(6))
-            LINK(4)  = CROSS(2,st_kc(7))
-         ELSE IF (SWPDIR .EQ. 4) THEN
-            LINK(1)  = CROSS(1,st_kc(1))
-            LINK(2)  = CROSS(2,st_kc(3))
-            LINK(3)  = CROSS(1,st_kc(2))
-            LINK(4)  = CROSS(2,st_kc(7))
-         ENDIF
-      ELSE IF (PROPSL.NE.0) THEN
-         CALL internal_error('SWOMPU', 'propagation scheme PROPSL is not 0 to 3')
-      ENDIF
-      IF (PROPSL.GT.1) THEN
+         IF (PROPSL.GT.1) THEN
 !           if there is an obstacle crossing, fall back to 1st order      33.10
-         IF (ANY(LINK(1:NLINK).GT.0)) THEN
-            PROPSL = 1
-            st_nm = 5
-         END IF
+            IF (ANY(LINK(1:NLINK).GT.0)) THEN
+               PROPSL = 1
+               st_nm = 5
+            END IF
+         ENDIF
       ENDIF
-   ENDIF
-   IF (timing_enabled) CALL SWTSTO(136)
+      IF (timing_enabled) CALL SWTSTO(136)
 
-   IF (ITEST .GE. 180 ) THEN
-      WRITE(PRINTF,"(' Points in stencil in subr SWOMPU, sweep : ',I1, /,'POINT( IX, IY),  INDEX,    COORDX,       COORDY')") SWPDIR
+      IF (ITEST .GE. 180 ) THEN
+         WRITE(PRINTF, &
+               "(' Points in stencil in subr SWOMPU, sweep : ',I1, /,'POINT( IX, IY),  INDEX,    COORDX,       COORDY')") SWPDIR
 
-      DO IC = 1, st_nm
-         IF ( st_kc(IC).EQ.1 ) CYCLE ! if point is not valid, then cy
-         WRITE(PRINTF,"(4X,I4,1X,I4,3X,I5,5X,F10.2,4X,F10.2)") st_ix(IC), st_iy(IC), st_kc(IC), &
-            XCGRID(st_ix(IC),st_iy(IC)), YCGRID(st_ix(IC),st_iy(IC))
-      ENDDO
-   ENDIF
+         DO IC = 1, st_nm
+            IF ( st_kc(IC).EQ.1 ) CYCLE ! if point is not valid, then cy
+            WRITE(PRINTF,"(4X,I4,1X,I4,3X,I5,5X,F10.2,4X,F10.2)") st_ix(IC), st_iy(IC), st_kc(IC), &
+               XCGRID(st_ix(IC),st_iy(IC)), YCGRID(st_ix(IC),st_iy(IC))
+         ENDDO
+      ENDIF
 
 !     *** determine whether the point is a test point ***
 
-   IPTST  = 0
-   TESTFL = .FALSE.
-   IF (NPTST.GT.0) THEN
-      do II = 1, NPTST
-         IF (IX.EQ.XYTST(2*II-1) .AND. IY.EQ.XYTST(2*II)) THEN
-            IPTST = II
-            TESTFL = .TRUE.
-            IF (ITEST .GE. 10) &
-               WRITE(PRINTF, &
-                     "(' Test point ', I2, ', (ix,iy)', 2I5, ', point index ',I5, ', iter ', I2, ', sweep ', I1)") &
-                     IPTST, IX+MXF-2, IY+MYF-2, st_kc(1), ITER, &
-               SWPDIR
-         END IF
-      end do
-   ENDIF
+      IPTST  = 0
+      TESTFL = .FALSE.
+      IF (NPTST.GT.0) THEN
+         do II = 1, NPTST
+            IF (IX.EQ.XYTST(2*II-1) .AND. IY.EQ.XYTST(2*II)) THEN
+               IPTST = II
+               TESTFL = .TRUE.
+               IF (ITEST .GE. 10) &
+                  WRITE(PRINTF, &
+                        "(' Test point ', I2, ', (ix,iy)', 2I5, ', point index ',I5, ', iter ', I2, ', sweep ', I1)") &
+                        IPTST, IX+MXF-2, IY+MYF-2, st_kc(1), ITER, &
+                  SWPDIR
+            END IF
+         end do
+      ENDIF
 
-   IF (TESTFL .AND. ITEST .GE. 220) THEN
-      INDEX = KGRPNT(IX,IY)
-      WRITE(PRINTF,"(' Action densities for IX  IY IDNX: ', 2I4, I7)") IX+MXF-1,IY+MYF-1,INDEX
-      DO IS = 1, MSC
-         WRITE(PRINTF, "(' frequency ', I4)") IS
-         WRITE(PRINTF, "(100E12.4)") (AC2(ID,IS,INDEX), ID=1, MDC)
-      ENDDO
-   ENDIF
+      IF (TESTFL .AND. ITEST .GE. 220) THEN
+         INDEX = KGRPNT(IX,IY)
+         WRITE(PRINTF,"(' Action densities for IX  IY IDNX: ', 2I4, I7)") IX+MXF-1,IY+MYF-1,INDEX
+         DO IS = 1, MSC
+            WRITE(PRINTF, "(' frequency ', I4)") IS
+            WRITE(PRINTF, "(100E12.4)") (AC2(ID,IS,INDEX), ID=1, MDC)
+         ENDDO
+      ENDIF
 
-   IF(TESTFL.AND.ITEST.GE.10) WRITE(PRINTF,"(//,' sweep direction and node IX, IY ',3I4)") SWPDIR,IX+MXF-1, &
-      IY+MYF-1
+      IF(TESTFL.AND.ITEST.GE.10) WRITE(PRINTF,"(//,' sweep direction and node IX, IY ',3I4)") SWPDIR,IX+MXF-1, &
+         IY+MYF-1
 
 !     --- in case of non-active point set action density in land points
 !         equal to zero and go back to main program. Index 1 is already
 !         zeroed once in SWCOMP before the sweeps so threads never race on it.
-   IF (st_kc(1).LE.1) RETURN
-   IF (COMPDA(st_kc(1),JDP2).LE.DEPMIN) THEN
-      DO IS = 1, MSC
-         DO ID = 1, MDC
-            AC2(ID,IS,st_kc(1)) = 0.
+      IF (st_kc(1).LE.1) RETURN
+      IF (COMPDA(st_kc(1),JDP2).LE.DEPMIN) THEN
+         DO IS = 1, MSC
+            DO ID = 1, MDC
+               AC2(ID,IS,st_kc(1)) = 0.
+            ENDDO
          ENDDO
-      ENDDO
-      COMPDA(st_kc(1),JHS) = 0.
-      RETURN
-   END IF
+         COMPDA(st_kc(1),JHS) = 0.
+         RETURN
+      END IF
 
-   IF (st_kc(2) .LE. 1) RETURN
-   IF (.NOT.ONED .AND. (st_kc(3).LE.1)) RETURN
+      IF (st_kc(2) .LE. 1) RETURN
+      IF (.NOT.ONED .AND. (st_kc(3).LE.1)) RETURN
 
 !     The S&L scheme reads the propagation velocities of the old time
 !     level as well (CAX1, CAY1). They are equal to those of the new level
@@ -3823,195 +3946,196 @@ SUBROUTINE SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, DT, XIS, SWTSDA, INOCNV, 
 !     A test point keeps the two computations, because each of them
 !     writes test output.
 
-   FULL_SPROXY = TESTFL .OR. (ICOND.NE.4 .AND. ITER.EQ.1 .AND. NSTATC.EQ.0)
-   OLD_DEP_SAME = .NOT.DYNDEP .AND. IMUD.NE.1 .AND. prop_cache_valid
-   SL_SAME_LEVELS = PROPSL.EQ.3 .AND. NSTATC.GT.0 .AND. OLD_DEP_SAME .AND. &
-      ICUR.EQ.0 .AND. .NOT.TESTFL
-   DIRECT_ADV = .NOT.FULL_SPROXY .AND. IDIFFR.EQ.0 .AND. &
-      MDC.LE.256 .AND. .NOT.BUDGET_AT(st_kc(1)) .AND. &
-      (PROPSL.EQ.3 .OR. (PROPSL.EQ.2 .AND. ICUR.EQ.0) .OR. PROPSL.EQ.1)
-   NEED_OLD_CGO = PROPSL.EQ.3 .AND. NSTATC.GT.0 .AND. .NOT.SL_SAME_LEVELS .AND. &
-      (.NOT.OLD_DEP_SAME .OR. TESTFL)
-   CACHE_DIRECT = DIRECT_ADV .AND. prop_cache_valid .AND. &
-      IQCM.EQ.0 .AND. IGEN.NE.4 .AND. &
-      (.NOT.NEED_OLD_CGO .OR. prop_cache_old_valid)
+      FULL_SPROXY = TESTFL .OR. (ICOND.NE.4 .AND. ITER.EQ.1 .AND. NSTATC.EQ.0)
+      OLD_DEP_SAME = .NOT.DYNDEP .AND. IMUD.NE.1 .AND. prop_cache_valid
+      SL_SAME_LEVELS = PROPSL.EQ.3 .AND. NSTATC.GT.0 .AND. OLD_DEP_SAME .AND. &
+         ICUR.EQ.0 .AND. .NOT.TESTFL
+      DIRECT_ADV = .NOT.FULL_SPROXY .AND. IDIFFR.EQ.0 .AND. &
+         MDC.LE.256 .AND. .NOT.BUDGET_AT(st_kc(1)) .AND. &
+         (PROPSL.EQ.3 .OR. (PROPSL.EQ.2 .AND. ICUR.EQ.0) .OR. PROPSL.EQ.1)
+      NEED_OLD_CGO = PROPSL.EQ.3 .AND. NSTATC.GT.0 .AND. .NOT.SL_SAME_LEVELS .AND. &
+         (.NOT.OLD_DEP_SAME .OR. TESTFL)
+      CACHE_DIRECT = DIRECT_ADV .AND. prop_cache_valid .AND. &
+         IQCM.EQ.0 .AND. IGEN.NE.4 .AND. &
+         (.NOT.NEED_OLD_CGO .OR. prop_cache_old_valid)
 
-   IF (NEED_OLD_CGO .AND. .NOT.CACHE_DIRECT) THEN
-      IF (timing_enabled) CALL SWTSTA(110)
-      CALL SWAPAR ( COMPDA(1,JDP1), COMPDA(1,JMUDL1), &
-         KWAVE, CGO1, DMW, SPCSIG, st_kc, st_nm, TESTFL, USE_OLD=.TRUE., PROPSL=PROPSL )
-      IF (timing_enabled) CALL SWTSTO(110)
-   END IF
+      IF (NEED_OLD_CGO .AND. .NOT.CACHE_DIRECT) THEN
+         IF (timing_enabled) CALL SWTSTA(110)
+         CALL SWAPAR ( COMPDA(1,JDP1), COMPDA(1,JMUDL1), &
+            KWAVE, CGO1, DMW, SPCSIG, st_kc, st_nm, TESTFL, USE_OLD=.TRUE., PROPSL=PROPSL )
+         IF (timing_enabled) CALL SWTSTO(110)
+      END IF
 
-   IF (PROPSL.EQ.3 .AND. NSTATC.GT.0 .AND. .NOT.SL_SAME_LEVELS .AND. TESTFL) THEN
-      IF (timing_enabled) CALL SWTSTA(111)
-      CALL SPROXY (CAX1            , &
-         CAY1           ,CGO1           ,SPCDIR(1,2)    , &
-         SPCDIR(1,3)    ,COMPDA(1,JVX1) ,COMPDA(1,JVY1) , &
-         SWPDIR         ,DIFFR &
-         ,st_kc,st_nm,.TRUE. &
-         , TESTFL)
-      IF (timing_enabled) CALL SWTSTO(111)
-   END IF
+      IF (PROPSL.EQ.3 .AND. NSTATC.GT.0 .AND. .NOT.SL_SAME_LEVELS .AND. TESTFL) THEN
+         IF (timing_enabled) CALL SWTSTA(111)
+         CALL SPROXY (CAX1            , &
+            CAY1           ,CGO1           ,SPCDIR(1,2)    , &
+            SPCDIR(1,3)    ,COMPDA(1,JVX1) ,COMPDA(1,JVY1) , &
+            SWPDIR         ,DIFFR &
+            ,st_kc,st_nm,.TRUE. &
+            , TESTFL)
+         IF (timing_enabled) CALL SWTSTO(111)
+      END IF
 
 !     calculate propagation velocities for new time level                 40.13
 !
 !     *** Compute wavenumber KWAVE and group velocity CGO   ***
 !     *** in the gridpoints of the stencil                  ***
 !
-   IF (timing_enabled) CALL SWTSTA(110)
-   CALL SWAPAR ( COMPDA(1,JDP2), COMPDA(1,JMUDL2), &
-      KWAVE, CGO, DMW, SPCSIG, st_kc, st_nm, TESTFL, PROPSL=PROPSL, SKIP_45=NEED_OLD_CGO, &
-      ONLY_CENTER=CACHE_DIRECT )
-   IF (timing_enabled) CALL SWTSTO(110)
+      IF (timing_enabled) CALL SWTSTA(110)
+      CALL SWAPAR ( COMPDA(1,JDP2), COMPDA(1,JMUDL2), &
+         KWAVE, CGO, DMW, SPCSIG, st_kc, st_nm, TESTFL, PROPSL=PROPSL, SKIP_45=NEED_OLD_CGO, &
+         ONLY_CENTER=CACHE_DIRECT )
+      IF (timing_enabled) CALL SWTSTO(110)
 !
 !     *** compute the propagation velocities CAX and CAY        ***
 !     *** for all directions for the gridpoints IC = 1 to ICMAX ***
 !
-   IF (timing_enabled) CALL SWTSTA(111)
-   IF (FULL_SPROXY) THEN
-      CALL SPROXY (CAX            , &
-         CAY            ,CGO            ,SPCDIR(1,2)    , &
-         SPCDIR(1,3)    ,COMPDA(1,JVX2) ,COMPDA(1,JVY2) , &
-         SWPDIR         ,DIFFR &
-         ,st_kc,st_nm,SL_SAME_LEVELS &
-         , TESTFL)
-   ELSE IF (ICUR.EQ.0) THEN
-      CALL SPROXY (CAX            , &
-         CAY            ,CGO            ,SPCDIR(1,2)    , &
-         SPCDIR(1,3)    ,COMPDA(1,JVX2) ,COMPDA(1,JVY2) , &
-         SWPDIR         ,DIFFR &
-         ,st_kc,st_nm,SL_SAME_LEVELS &
-         , TESTFL, IC_LAST=1, IS_LAST=1)
-   ELSE
-      CALL SPROXY (CAX            , &
-         CAY            ,CGO            ,SPCDIR(1,2)    , &
-         SPCDIR(1,3)    ,COMPDA(1,JVX2) ,COMPDA(1,JVY2) , &
-         SWPDIR         ,DIFFR &
-         ,st_kc,st_nm,SL_SAME_LEVELS &
-         , TESTFL, IC_LAST=1)
-   END IF
-   IF (timing_enabled) CALL SWTSTO(111)
+      IF (timing_enabled) CALL SWTSTA(111)
+      IF (FULL_SPROXY) THEN
+         CALL SPROXY (CAX            , &
+            CAY            ,CGO            ,SPCDIR(1,2)    , &
+            SPCDIR(1,3)    ,COMPDA(1,JVX2) ,COMPDA(1,JVY2) , &
+            SWPDIR         ,DIFFR &
+            ,st_kc,st_nm,SL_SAME_LEVELS &
+            , TESTFL)
+      ELSE IF (ICUR.EQ.0) THEN
+         CALL SPROXY (CAX            , &
+            CAY            ,CGO            ,SPCDIR(1,2)    , &
+            SPCDIR(1,3)    ,COMPDA(1,JVX2) ,COMPDA(1,JVY2) , &
+            SWPDIR         ,DIFFR &
+            ,st_kc,st_nm,SL_SAME_LEVELS &
+            , TESTFL, IC_LAST=1, IS_LAST=1)
+      ELSE
+         CALL SPROXY (CAX            , &
+            CAY            ,CGO            ,SPCDIR(1,2)    , &
+            SPCDIR(1,3)    ,COMPDA(1,JVX2) ,COMPDA(1,JVY2) , &
+            SWPDIR         ,DIFFR &
+            ,st_kc,st_nm,SL_SAME_LEVELS &
+            , TESTFL, IC_LAST=1)
+      END IF
+      IF (timing_enabled) CALL SWTSTO(111)
 !
 !     --- compute geometric quantities due to curvilinear grid            40.41
 !
-   IF (timing_enabled) CALL SWTSTA(112)
-   IF (KSPHER.GT.0) THEN
-      CALL SWGEOM ( RDX, RDY, XCGRID, YCGRID, SWPDIR, st_ix, st_iy, st_kc, st_nm, st_co, TESTFL, &
-         COS_LAT=SPHER_COS )
-   ELSE
-      CALL SWGEOM ( RDX, RDY, XCGRID, YCGRID, SWPDIR, st_ix, st_iy, st_kc, st_nm, st_co, TESTFL )
-   END IF
-   IF (timing_enabled) CALL SWTSTO(112)
+      IF (timing_enabled) CALL SWTSTA(112)
+      IF (KSPHER.GT.0) THEN
+         CALL SWGEOM ( RDX, RDY, XCGRID, YCGRID, SWPDIR, st_ix, st_iy, st_kc, st_nm, st_co, TESTFL, &
+            COS_LAT=SPHER_COS )
+      ELSE
+         CALL SWGEOM ( RDX, RDY, XCGRID, YCGRID, SWPDIR, st_ix, st_iy, st_kc, st_nm, st_co, TESTFL )
+      END IF
+      IF (timing_enabled) CALL SWTSTO(112)
 !
 !     *** compute minimum and maximum counter (IDCMIN and ***
 !     *** IDCMAX) and fill the array ANYBIN to determine  ***
 !     *** if a bin lies within the sweep considered       ***
 !
-   IF (timing_enabled) CALL SWTSTA(112)
-   CALL SWPSEL (SWPDIR                            ,WINDOW, &
-      CAX              , &
-      CAY             ,LSWMAT(1,1,JABIN), &
-      IDTOT            ,ISTOT         , &
-      COMPDA(1,JDP2)  ,COMPDA(1,JVX2)   ,COMPDA(1,JVY2), &
-      SPCDIR          ,RDX              ,RDY           , &
-      KGRPNT &
-      ,st_kc(1),st_ix(1),st_iy(1) &
-      , TESTFL)
-   IF (timing_enabled) CALL SWTSTO(112)
+      IF (timing_enabled) CALL SWTSTA(112)
+      CALL SWPSEL (SWPDIR                            ,WINDOW, &
+         CAX              , &
+         CAY             ,LSWMAT(1,1,JABIN), &
+         IDTOT            ,ISTOT         , &
+         COMPDA(1,JDP2)  ,COMPDA(1,JVX2)   ,COMPDA(1,JVY2), &
+         SPCDIR          ,RDX              ,RDY           , &
+         KGRPNT &
+         ,st_kc(1),st_ix(1),st_iy(1) &
+         , TESTFL)
+      IF (timing_enabled) CALL SWTSTO(112)
 !
 !     *** the propagation velocities at the other points of the ***
 !     *** stencil, for the bins of the sweep (see above)        ***
 !
-   IF (.NOT.FULL_SPROXY .AND. IDTOT.GT.0) THEN
-      IF (timing_enabled) CALL SWTSTA(111)
-      NEED_CAX_IS2 = INT(PNUMS(PNUMS_LCSON)).EQ.1 .OR. INT(PNUMS(PNUMS_LCTCON)).EQ.1 .OR. &
-         ((DYNDEP .OR. ICUR.EQ.1) .AND. ITFRE.NE.0 .AND. INT(PNUMS(PNUMS_SCHEMEFR)).EQ.2)
-      IF (DIRECT_ADV) THEN
+      IF (.NOT.FULL_SPROXY .AND. IDTOT.GT.0) THEN
+         IF (timing_enabled) CALL SWTSTA(111)
+         NEED_CAX_IS2 = INT(PNUMS(PNUMS_LCSON)).EQ.1 .OR. INT(PNUMS(PNUMS_LCTCON)).EQ.1 .OR. &
+            ((DYNDEP .OR. ICUR.EQ.1) .AND. ITFRE.NE.0 .AND. INT(PNUMS(PNUMS_SCHEMEFR)).EQ.2)
+         IF (DIRECT_ADV) THEN
 !        SORDUP, STRSXY and SANDL compute Cartesian advection directly from
 !        CGO, SPCDIR and UX/UY; CAX/CAY(:,:,1) for IS>=2 are only needed by
 !        SPROSD Courant limiters or explicit frequency shifting (STRSSB).
-         IF (ICUR.EQ.0 .AND. NEED_CAX_IS2 .AND. WINDOW%ISSTOP.GE.2) THEN
-            CALL SPROXY (CAX            , &
-               CAY            ,CGO            ,SPCDIR(1,2)    , &
-               SPCDIR(1,3)    ,COMPDA(1,JVX2) ,COMPDA(1,JVY2) , &
-               SWPDIR         ,DIFFR &
-               ,st_kc,st_nm,SL_SAME_LEVELS &
-               , TESTFL, IC_FIRST=1, IC_LAST=1, IS_FIRST=2, IS_LAST=WINDOW%ISSTOP, &
-               ID_LO=WINDOW%IDDLOW-1, ID_HI=WINDOW%IDDTOP+1)
-         END IF
-      ELSE
-         IF (ICUR.EQ.0 .AND. WINDOW%ISSTOP.GE.2) THEN
-            CALL SPROXY (CAX            , &
-               CAY            ,CGO            ,SPCDIR(1,2)    , &
-               SPCDIR(1,3)    ,COMPDA(1,JVX2) ,COMPDA(1,JVY2) , &
-               SWPDIR         ,DIFFR &
-               ,st_kc,st_nm,SL_SAME_LEVELS &
-               , TESTFL, IC_FIRST=1, IC_LAST=1, IS_FIRST=2, IS_LAST=WINDOW%ISSTOP, &
-               ID_LO=WINDOW%IDDLOW-1, ID_HI=WINDOW%IDDTOP+1)
-         END IF
-         IF (st_nm.GE.2) THEN
-            CALL SPROXY (CAX            , &
-               CAY            ,CGO            ,SPCDIR(1,2)    , &
-               SPCDIR(1,3)    ,COMPDA(1,JVX2) ,COMPDA(1,JVY2) , &
-               SWPDIR         ,DIFFR &
-               ,st_kc,st_nm,SL_SAME_LEVELS &
-               , TESTFL, IC_FIRST=2, WINDOW=WINDOW)
-         END IF
-         IF (PROPSL.EQ.3 .AND. NSTATC.GT.0 .AND. .NOT.SL_SAME_LEVELS) THEN
-            IF (NEED_OLD_CGO) THEN
-               CALL SPROXY (CAX1, CAY1, CGO1, SPCDIR(1,2), SPCDIR(1,3), &
-                  COMPDA(1,JVX1), COMPDA(1,JVY1), SWPDIR, DIFFR, &
-                  st_kc, st_nm, .TRUE., TESTFL, IC_FIRST=2, IC_LAST=5, WINDOW=WINDOW)
-            ELSE
-               CALL SPROXY (CAX1, CAY1, CGO, SPCDIR(1,2), SPCDIR(1,3), &
-                  COMPDA(1,JVX1), COMPDA(1,JVY1), SWPDIR, DIFFR, &
-                  st_kc, st_nm, .TRUE., TESTFL, IC_FIRST=2, IC_LAST=5, WINDOW=WINDOW)
+            IF (ICUR.EQ.0 .AND. NEED_CAX_IS2 .AND. WINDOW%ISSTOP.GE.2) THEN
+               CALL SPROXY (CAX            , &
+                  CAY            ,CGO            ,SPCDIR(1,2)    , &
+                  SPCDIR(1,3)    ,COMPDA(1,JVX2) ,COMPDA(1,JVY2) , &
+                  SWPDIR         ,DIFFR &
+                  ,st_kc,st_nm,SL_SAME_LEVELS &
+                  , TESTFL, IC_FIRST=1, IC_LAST=1, IS_FIRST=2, IS_LAST=WINDOW%ISSTOP, &
+                  ID_LO=WINDOW%IDDLOW-1, ID_HI=WINDOW%IDDTOP+1)
+            END IF
+         ELSE
+            IF (ICUR.EQ.0 .AND. WINDOW%ISSTOP.GE.2) THEN
+               CALL SPROXY (CAX            , &
+                  CAY            ,CGO            ,SPCDIR(1,2)    , &
+                  SPCDIR(1,3)    ,COMPDA(1,JVX2) ,COMPDA(1,JVY2) , &
+                  SWPDIR         ,DIFFR &
+                  ,st_kc,st_nm,SL_SAME_LEVELS &
+                  , TESTFL, IC_FIRST=1, IC_LAST=1, IS_FIRST=2, IS_LAST=WINDOW%ISSTOP, &
+                  ID_LO=WINDOW%IDDLOW-1, ID_HI=WINDOW%IDDTOP+1)
+            END IF
+            IF (st_nm.GE.2) THEN
+               CALL SPROXY (CAX            , &
+                  CAY            ,CGO            ,SPCDIR(1,2)    , &
+                  SPCDIR(1,3)    ,COMPDA(1,JVX2) ,COMPDA(1,JVY2) , &
+                  SWPDIR         ,DIFFR &
+                  ,st_kc,st_nm,SL_SAME_LEVELS &
+                  , TESTFL, IC_FIRST=2, WINDOW=WINDOW)
+            END IF
+            IF (PROPSL.EQ.3 .AND. NSTATC.GT.0 .AND. .NOT.SL_SAME_LEVELS) THEN
+               IF (NEED_OLD_CGO) THEN
+                  CALL SPROXY (CAX1, CAY1, CGO1, SPCDIR(1,2), SPCDIR(1,3), &
+                     COMPDA(1,JVX1), COMPDA(1,JVY1), SWPDIR, DIFFR, &
+                     st_kc, st_nm, .TRUE., TESTFL, IC_FIRST=2, IC_LAST=5, WINDOW=WINDOW)
+               ELSE
+                  CALL SPROXY (CAX1, CAY1, CGO, SPCDIR(1,2), SPCDIR(1,3), &
+                     COMPDA(1,JVX1), COMPDA(1,JVY1), SWPDIR, DIFFR, &
+                     st_kc, st_nm, .TRUE., TESTFL, IC_FIRST=2, IC_LAST=5, WINDOW=WINDOW)
+               END IF
             END IF
          END IF
+         IF (timing_enabled) CALL SWTSTO(111)
       END IF
-      IF (timing_enabled) CALL SWTSTO(111)
-   END IF
 !
 !     *** compute the propagation velocities CAS and CAD   ***
 !
-   IF (timing_enabled) CALL SWTSTA(113)
-   CALL SPROSD (SPCSIG         ,KWAVE          ,CAS            , &
-      CAD            ,CGO            , &
-      COMPDA(1,JDP2) ,COMPDA(1,JDP1) ,SPCDIR(1,2)    , &
-      SPCDIR(1,3)    ,COMPDA(1,JVX2) ,COMPDA(1,JVY2) , &
-      SPCDIR(1,4)    ,SPCDIR(1,6)    ,SPCDIR(1,5)    , &
-      RDX            ,RDY            , &
-      CAX            ,CAY            , &
-      XCGRID         ,YCGRID         , &
-      WINDOW,DIFFR &
-      ,st_kc(1:5),st_ix(1),st_iy(1) &
-      , TESTFL)
-   IF (timing_enabled) CALL SWTSTO(113)
+      IF (timing_enabled) CALL SWTSTA(113)
+      CALL SPROSD (SPCSIG         ,KWAVE          ,CAS            , &
+         CAD            ,CGO            , &
+         COMPDA(1,JDP2) ,COMPDA(1,JDP1) ,SPCDIR(1,2)    , &
+         SPCDIR(1,3)    ,COMPDA(1,JVX2) ,COMPDA(1,JVY2) , &
+         SPCDIR(1,4)    ,SPCDIR(1,6)    ,SPCDIR(1,5)    , &
+         RDX            ,RDY            , &
+         CAX            ,CAY            , &
+         XCGRID         ,YCGRID         , &
+         WINDOW,DIFFR &
+         ,st_kc(1:5),st_ix(1),st_iy(1) &
+         , TESTFL)
+      IF (timing_enabled) CALL SWTSTO(113)
 !
-   IF (timing_enabled) CALL SWTSTA(114)
-   IF (KSPHER.GT.0 .AND. IREFR.NE.0) THEN
+      IF (timing_enabled) CALL SWTSTA(114)
+      IF (KSPHER.GT.0 .AND. IREFR.NE.0) THEN
 
 !        *** compute the change of propagation velocity CAD   ***
 !        *** due to the use of spherical coordinates          ***
 
-      IF (IDIFFR.EQ.0) THEN
-         CALL DSPHER (CAD                ,CAX            , &
-            CAY                , &
-            LSWMAT(1,1,JABIN)  ,YCGRID         , &
-            SPCDIR(1,2)        ,SPCDIR(1,3)    , &
-            st_ix(1),st_iy(1), &
-            WINDOW=WINDOW, CGO=CGO, UX2=COMPDA(1,JVX2), UY2=COMPDA(1,JVY2), &
-            st_kc1=st_kc(1), TAN_LAT_R=SPHER_TANR)
-      ELSE
-         CALL DSPHER (CAD                ,CAX            , &
-            CAY                , &
-            LSWMAT(1,1,JABIN)  ,YCGRID         , &
-            SPCDIR(1,2)        ,SPCDIR(1,3)    , &
-            st_ix(1),st_iy(1), TAN_LAT_R=SPHER_TANR)
-      END IF
-   ENDIF
-   IF (timing_enabled) CALL SWTSTO(114)
+         IF (IDIFFR.EQ.0) THEN
+            CALL DSPHER (CAD                ,CAX            , &
+               CAY                , &
+               LSWMAT(1,1,JABIN)  ,YCGRID         , &
+               SPCDIR(1,2)        ,SPCDIR(1,3)    , &
+               st_ix(1),st_iy(1), &
+               WINDOW=WINDOW, CGO=CGO, UX2=COMPDA(1,JVX2), UY2=COMPDA(1,JVY2), &
+               st_kc1=st_kc(1), TAN_LAT_R=SPHER_TANR)
+         ELSE
+            CALL DSPHER (CAD                ,CAX            , &
+               CAY                , &
+               LSWMAT(1,1,JABIN)  ,YCGRID         , &
+               SPCDIR(1,2)        ,SPCDIR(1,3)    , &
+               st_ix(1),st_iy(1), TAN_LAT_R=SPHER_TANR)
+         END IF
+      ENDIF
+      IF (timing_enabled) CALL SWTSTO(114)
+   END IF
 
    IF ( IDTOT.GT.0 ) THEN
 
@@ -4144,38 +4268,43 @@ SUBROUTINE SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, DT, XIS, SWTSDA, INOCNV, 
                   OBST_DIRTY = .FALSE.
                END IF
 
-               IF (SWPDIR .EQ. 1 ) THEN
-                  LINK(1) = CROSS(1,st_kc(1))
-                  LINK(2) = CROSS(2,st_kc(1))
-               ELSE IF (SWPDIR .EQ. 2) THEN
-                  LINK(1) = CROSS(1,st_kc(2))
-                  LINK(2) = CROSS(2,st_kc(1))
-               ELSE IF (SWPDIR .EQ. 3) THEN
-                  LINK(1) = CROSS(1,st_kc(2))
-                  LINK(2) = CROSS(2,st_kc(3))
-               ELSE IF (SWPDIR .EQ. 4) THEN
-                  LINK(1) = CROSS(1,st_kc(1))
-                  LINK(2) = CROSS(2,st_kc(3))
-               ENDIF
+!              Points with SWP_FLAG_FAST_OK have no obstacle links on this
+!              sweep, so skip CROSS lookups once OBST_DIRTY (if set by a
+!              previous point on this thread) has been cleared above.
+               IF (.NOT.USE_SWEEP_FAST) THEN
+                  IF (SWPDIR .EQ. 1 ) THEN
+                     LINK(1) = CROSS(1,st_kc(1))
+                     LINK(2) = CROSS(2,st_kc(1))
+                  ELSE IF (SWPDIR .EQ. 2) THEN
+                     LINK(1) = CROSS(1,st_kc(2))
+                     LINK(2) = CROSS(2,st_kc(1))
+                  ELSE IF (SWPDIR .EQ. 3) THEN
+                     LINK(1) = CROSS(1,st_kc(2))
+                     LINK(2) = CROSS(2,st_kc(3))
+                  ELSE IF (SWPDIR .EQ. 4) THEN
+                     LINK(1) = CROSS(1,st_kc(1))
+                     LINK(2) = CROSS(2,st_kc(3))
+                  ENDIF
 
-               IF (LINK(1) .NE. 0 .OR. LINK(2) .NE. 0) THEN
-                  OBST_DIRTY = .TRUE.
-                  IF (.NOT.FULL_SPROXY .AND. ICUR.EQ.0) THEN
-                     CALL SPROXY (CAX, CAY, CGO, SPCDIR(1,2), SPCDIR(1,3), COMPDA(1,JVX2), &
-                        COMPDA(1,JVY2), SWPDIR, DIFFR, st_kc, st_nm, SL_SAME_LEVELS, TESTFL, &
-                        IC_FIRST=1, IC_LAST=1)
-                  END IF
-                  IF (ITEST .GE. 120) WRITE(PRINTF, &
-                        "(' SWOMPU:  SWPDIR POINT LINK1  LINK2 = ',4(1X,I5))")SWPDIR,st_kc(1),LINK(1),LINK(2)
+                  IF (LINK(1) .NE. 0 .OR. LINK(2) .NE. 0) THEN
+                     OBST_DIRTY = .TRUE.
+                     IF (.NOT.FULL_SPROXY .AND. ICUR.EQ.0) THEN
+                        CALL SPROXY (CAX, CAY, CGO, SPCDIR(1,2), SPCDIR(1,3), COMPDA(1,JVX2), &
+                           COMPDA(1,JVY2), SWPDIR, DIFFR, st_kc, st_nm, SL_SAME_LEVELS, TESTFL, &
+                           IC_FIRST=1, IC_LAST=1)
+                     END IF
+                     IF (ITEST .GE. 120) WRITE(PRINTF, &
+                           "(' SWOMPU:  SWPDIR POINT LINK1  LINK2 = ',4(1X,I5))")SWPDIR,st_kc(1),LINK(1),LINK(2)
 
-                  CALL SWTRCF (COMPDA(1,JDP2),COMPDA(1,JWLV2), &
-                     COMPDA(1,JHS), LINK, OBREDF, &
-                     AC2, REFLSO, KGRPNT, XCGRID, &
-                     YCGRID, CAX, CAY, RDX, RDY, LSWMAT(1,1,JABIN), &
-                     SPCSIG, SPCDIR, CGO, KWAVE, &
-                     COMPDA(1,JHSS2), COMPDA(1,JTSS2), COMPDA(1,JDSS2), &
-                     st_kc, st_ix, st_iy, TESTFL)
-               ENDIF
+                     CALL SWTRCF (COMPDA(1,JDP2),COMPDA(1,JWLV2), &
+                        COMPDA(1,JHS), LINK, OBREDF, &
+                        AC2, REFLSO, KGRPNT, XCGRID, &
+                        YCGRID, CAX, CAY, RDX, RDY, LSWMAT(1,1,JABIN), &
+                        SPCSIG, SPCDIR, CGO, KWAVE, &
+                        COMPDA(1,JHSS2), COMPDA(1,JTSS2), COMPDA(1,JDSS2), &
+                        st_kc, st_ix, st_iy, TESTFL)
+                  ENDIF
+               END IF
 
             ENDIF
             IF (timing_enabled) CALL SWTSTO(136)
@@ -4232,7 +4361,9 @@ SUBROUTINE SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, DT, XIS, SWTSDA, INOCNV, 
                XCGRID, YCGRID, ITER, KGRPNT, OBREDF, CAX1, CAY1, SPCDIR, CGO, CGO, &
                COMPDA(1,JVX1), COMPDA(1,JVY1), COMPDA(1,JVX2), COMPDA(1,JVY2), SWMATR(1,1,JTRA0), &
                SWMATR(1,1,JTRA1), st_kc(1), st_kc, st_co, st_nm, TESTFL, PROPSL, HAS_OBS=OBST_DIRTY, &
-               USE_CACHE=CACHE_DIRECT, USE_OLD_CACHE=.FALSE.)
+               USE_CACHE=CACHE_DIRECT, USE_OLD_CACHE=.FALSE., &
+               USE_REFR_CACHE=(USE_SWEEP_FAST .AND. swp_refr_valid), IS_REFR_MAX=IS_REFR_MAX_PT, &
+               ZERO_REFR_TAIL=BALANCE_RESIDUAL%enabled)
       ENDIF
       IF (timing_enabled) CALL SWTSTO(118)
 !
@@ -4321,7 +4452,7 @@ SUBROUTINE SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, DT, XIS, SWTSDA, INOCNV, 
 !         *** Solve the tri-diagonal matrix with Thomas algorithm    ***
 !
             IF (timing_enabled) CALL SWTSTA(120)
-            CALL SOLMAT (WINDOW, AC2, SYSTEM_MATRIX, st_kc(1), TESTFL)
+            CALL SOLMAT (WINDOW, AC2, SYSTEM_MATRIX, st_kc(1), TESTFL, IS_REFR_MAX=IS_REFR_MAX_PT)
             IF (timing_enabled) CALL SWTSTO(120)
 
          END IF
@@ -5636,12 +5767,12 @@ end subroutine INSAC
 SUBROUTINE ACTION (WINDOW, SPCSIG, AC2, CAX, CAY, CAS, CAD, SYSTEM_MATRIX, ANYBLK, ANYBIN, LEAKC1, &
       AC1, DYNDEP, RDX, RDY, SWPDIR, IX, IY, KSX, KSY, XCGRID, YCGRID, ITER, KGRPNT, OBREDF, CAX1, &
       CAY1, SPCDIR, CGO, CGO1, UX1, UY1, UX2, UY2, TRAC0, TRAC1, IGP, st_kc, st_cos, st_n, TESTFL, &
-      PROPSL, HAS_OBS, USE_CACHE, USE_OLD_CACHE)
+      PROPSL, HAS_OBS, USE_CACHE, USE_OLD_CACHE, USE_REFR_CACHE, IS_REFR_MAX, ZERO_REFR_TAIL)
 
 !****************************************************************
 
    USE swan_service_interfaces, ONLY: STRACE
-   USE swan_propagation, ONLY: SANDL, SORDUP, STRSD, STRSSB, STRSSI, STRSXY, SWFLXD, BUDGET_USE
+   USE swan_propagation, ONLY: SANDL, SORDUP, STRSD, STRSD_CACHED, STRSSB, STRSSI, STRSXY, SWFLXD, BUDGET_USE
    USE swan_stencil, ONLY: MICMAX
    USE swan_physics_selection
    USE swan_numerics
@@ -5741,6 +5872,8 @@ SUBROUTINE ACTION (WINDOW, SPCSIG, AC2, CAX, CAY, CAS, CAD, SYSTEM_MATRIX, ANYBL
    LOGICAL, INTENT(IN) :: TESTFL
    INTEGER, INTENT(IN) :: PROPSL
    LOGICAL, INTENT(IN), OPTIONAL :: HAS_OBS, USE_CACHE, USE_OLD_CACHE
+   LOGICAL, INTENT(IN), OPTIONAL :: USE_REFR_CACHE, ZERO_REFR_TAIL
+   INTEGER, INTENT(IN), OPTIONAL :: IS_REFR_MAX
    TYPE(system_matrix_t) :: SYSTEM_MATRIX
    INTEGER, INTENT(IN) :: IGP
    REAL, INTENT(IN) :: st_cos(MICMAX)
@@ -5896,7 +6029,8 @@ SUBROUTINE ACTION (WINDOW, SPCSIG, AC2, CAX, CAY, CAS, CAD, SYSTEM_MATRIX, ANYBL
 !     which parts of the budget ADDDIS reads (see BUDGET_USE)
    INTEGER :: NDISP
    LOGICAL :: WANT_GENR, WANT_REDS, WANT_TRAN, WANT_RADS
-   LOGICAL :: OVERWRITE_D, OVERWRITE_S
+   LOGICAL :: OVERWRITE_D, OVERWRITE_S, DO_REFR_CACHE, DO_ZERO_TAIL
+   INTEGER :: IS_REFR_HI
 
    INTEGER, SAVE :: IENT = 0
 
@@ -6030,7 +6164,22 @@ SUBROUTINE ACTION (WINDOW, SPCSIG, AC2, CAX, CAY, CAS, CAD, SYSTEM_MATRIX, ANYBL
 !
    IF (timing_enabled) CALL SWTSTA(142)
    IF ( IREFR.NE.0 ) THEN
-      IF ( PROPFL.EQ.0 ) THEN
+      DO_REFR_CACHE = .FALSE.
+      IF (PRESENT(USE_REFR_CACHE)) DO_REFR_CACHE = USE_REFR_CACHE
+!     When the stationary cache skipped SPROSD and DSPHER, assemble the
+!     refraction matrix directly from swp_refr up to IS_REFR_HI; higher
+!     frequencies have zero refraction and are solved diagonally in SOLMAT
+!     (with off-diagonals cleared only if balance-residual tracking is on).
+      IF ( PROPFL.EQ.0 .AND. DO_REFR_CACHE .AND. OVERWRITE_D ) THEN
+         IS_REFR_HI = MSC
+         IF (PRESENT(IS_REFR_MAX)) IS_REFR_HI = IS_REFR_MAX
+         DO_ZERO_TAIL = .FALSE.
+         IF (PRESENT(ZERO_REFR_TAIL)) DO_ZERO_TAIL = ZERO_REFR_TAIL
+         CALL STRSD_CACHED (DDIR, WINDOW, &
+            SYSTEM_MATRIX%imatla, SYSTEM_MATRIX%imatda, SYSTEM_MATRIX%imatua, &
+            SYSTEM_MATRIX%imatra, AC2, SPCDIR(1,2), SPCDIR(1,3), RDX, RDY, &
+            KSX, KSY, st_kc(1), IS_REFR_HI, DO_ZERO_TAIL)
+      ELSE IF ( PROPFL.EQ.0 ) THEN
          CALL STRSD (DDIR    ,WINDOW  , &
             CAD     ,SYSTEM_MATRIX%imatla  ,SYSTEM_MATRIX%imatda  ,SYSTEM_MATRIX%imatua  , &
             SYSTEM_MATRIX%imatra  ,AC2     , &
@@ -6981,7 +7130,7 @@ end subroutine SOLPRE
 
 !****************************************************************
 
-SUBROUTINE SOLMAT (WINDOW, AC2, SYSTEM_MATRIX, IGP, TESTFL)
+SUBROUTINE SOLMAT (WINDOW, AC2, SYSTEM_MATRIX, IGP, TESTFL, IS_REFR_MAX)
 
 !****************************************************************
 
@@ -7089,6 +7238,7 @@ SUBROUTINE SOLMAT (WINDOW, AC2, SYSTEM_MATRIX, IGP, TESTFL)
    TYPE(system_matrix_t) :: SYSTEM_MATRIX
    TYPE(spectral_window_t) :: WINDOW
    INTEGER, INTENT(IN) :: IGP
+   INTEGER, INTENT(IN), OPTIONAL :: IS_REFR_MAX
 !
 !
 !  7. Common blocks used
@@ -7136,12 +7286,12 @@ SUBROUTINE SOLMAT (WINDOW, AC2, SYSTEM_MATRIX, IGP, TESTFL)
 !     arrays. Through the pointer components of SYSTEM_MATRIX the elimination
 !     took twice the instructions it did before the arguments were bundled.
    CALL SOLMAT_KERNEL (WINDOW, AC2, IGP, SYSTEM_MATRIX%imatla, SYSTEM_MATRIX%imatda, &
-         SYSTEM_MATRIX%imatua, SYSTEM_MATRIX%imatra, TESTFL)
+         SYSTEM_MATRIX%imatua, SYSTEM_MATRIX%imatra, TESTFL, IS_REFR_MAX=IS_REFR_MAX)
 
    RETURN
 end subroutine SOLMAT
 
-SUBROUTINE SOLMAT_KERNEL (WINDOW, AC2, IGP, IMATLA, IMATDA, IMATUA, IMATRA, TESTFL)
+SUBROUTINE SOLMAT_KERNEL (WINDOW, AC2, IGP, IMATLA, IMATDA, IMATUA, IMATRA, TESTFL, IS_REFR_MAX)
    USE swan_computational_grid
    USE swan_spectral_grid
    USE swan_diagnostics_level
@@ -7150,9 +7300,11 @@ SUBROUTINE SOLMAT_KERNEL (WINDOW, AC2, IGP, IMATLA, IMATDA, IMATUA, IMATRA, TEST
    LOGICAL, INTENT(IN) :: TESTFL
    TYPE(spectral_window_t), INTENT(IN) :: WINDOW
    INTEGER, INTENT(IN) :: IGP
+   INTEGER, INTENT(IN), OPTIONAL :: IS_REFR_MAX
    REAL :: AC2(MDC,MSC,MCGRD)
    REAL :: IMATLA(MDC,MSC), IMATDA(MDC,MSC), IMATUA(MDC,MSC), IMATRA(MDC,MSC)
-   INTEGER  IS, ID, J, ID_MIN, ID_MAX, IDDUM, IDM1, IDP1
+   INTEGER  IS, ID, J, ID_MIN, ID_MAX, IDDUM, IDM1, IDP1, IS_TRI
+   INTEGER  NSEG, ISEG, IDFIRST(2), IDLAST(2)
    REAL     SP, TEMP
    LOGICAL  SAME_RANGE
 
@@ -7163,6 +7315,12 @@ SUBROUTINE SOLMAT_KERNEL (WINDOW, AC2, IGP, IMATLA, IMATDA, IMATUA, IMATRA, TEST
 !     IDCMIN/IDCMAX). With IS in the inner loop the processor pipelines all
 !     frequencies side by side; each system gets the same operations in the
 !     same order as in the scalar loop below.
+!     When the stationary refraction cache reports that frequencies above
+!     IS_REFR_MAX have zero Ctheta (and thus zero IMATLA/IMATUA), those
+!     frequencies decouple into a pure SIMD diagonal division.
+
+   IS_TRI = MSC
+   IF (PRESENT(IS_REFR_MAX)) IS_TRI = MIN(MAX(IS_REFR_MAX, 0), MSC)
 
    ID_MIN = WINDOW%IDCMIN(1)
    ID_MAX = WINDOW%IDCMAX(1)
@@ -7180,53 +7338,78 @@ SUBROUTINE SOLMAT_KERNEL (WINDOW, AC2, IGP, IMATLA, IMATDA, IMATUA, IMATRA, TEST
 
    IF (SAME_RANGE) THEN
 
+      IF (IS_TRI.GT.0) THEN
 !       *** elimination of the lower diagonal ***
 
-      ID = MOD(ID_MIN-1+MDC, MDC) + 1
-      do IDDUM = (ID_MIN+1), ID_MAX
-         IDM1 = ID
-         ID   = ID + 1
-         IF (ID.GT.MDC) ID = 1
-         do IS = 1, MSC
-            SP   = IMATDA(IDM1,IS)
-            IF ( ABS(SP) .LE. 1.E-20 ) THEN
-               TEMP = IMATLA(ID,IS) / SIGN( 1.E-20 , SP)
-            ELSE
-               TEMP = IMATLA(ID,IS) / SP
-            END IF
-            IMATDA(ID,IS) = IMATDA(ID,IS) - TEMP * IMATUA(IDM1,IS)
-            IMATRA(ID,IS) = IMATRA(ID,IS) - TEMP * IMATRA(IDM1,IS)
+         ID = MOD(ID_MIN-1+MDC, MDC) + 1
+         do IDDUM = (ID_MIN+1), ID_MAX
+            IDM1 = ID
+            ID   = ID + 1
+            IF (ID.GT.MDC) ID = 1
+            do IS = 1, IS_TRI
+               SP   = IMATDA(IDM1,IS)
+               IF ( ABS(SP) .LE. 1.E-20 ) THEN
+                  TEMP = IMATLA(ID,IS) / SIGN( 1.E-20 , SP)
+               ELSE
+                  TEMP = IMATLA(ID,IS) / SP
+               END IF
+               IMATDA(ID,IS) = IMATDA(ID,IS) - TEMP * IMATUA(IDM1,IS)
+               IMATRA(ID,IS) = IMATRA(ID,IS) - TEMP * IMATRA(IDM1,IS)
+            end do
          end do
-      end do
 
 !       *** wave action for ID_MAX, then for the others ***
 
-      ID   = MOD(ID_MAX-1+MDC, MDC) + 1
-      do IS = 1, MSC
-         SP = IMATDA(ID,IS)
-         IF ( ABS(SP) .LE. 1.E-20 ) THEN
-            TEMP = SIGN (1.E-20 , SP)
-         ELSE
-            TEMP = SP
-         END IF
-         AC2(ID,IS,IGP) = IMATRA(ID,IS) / TEMP
-      end do
-
-      do J = 1, (ID_MAX-ID_MIN)
-         IDP1 = ID
-         ID   = ID - 1
-         IF (ID.LT.1) ID = MDC
-         do IS = 1, MSC
+         ID   = MOD(ID_MAX-1+MDC, MDC) + 1
+         do IS = 1, IS_TRI
             SP = IMATDA(ID,IS)
             IF ( ABS(SP) .LE. 1.E-20 ) THEN
                TEMP = SIGN (1.E-20 , SP)
             ELSE
                TEMP = SP
             END IF
-            AC2(ID,IS,IGP) = ( IMATRA(ID,IS) - IMATUA(ID,IS) * &
-               AC2(IDP1,IS,IGP) ) / TEMP
+            AC2(ID,IS,IGP) = IMATRA(ID,IS) / TEMP
          end do
-      end do
+
+         do J = 1, (ID_MAX-ID_MIN)
+            IDP1 = ID
+            ID   = ID - 1
+            IF (ID.LT.1) ID = MDC
+            do IS = 1, IS_TRI
+               SP = IMATDA(ID,IS)
+               IF ( ABS(SP) .LE. 1.E-20 ) THEN
+                  TEMP = SIGN (1.E-20 , SP)
+               ELSE
+                  TEMP = SP
+               END IF
+               AC2(ID,IS,IGP) = ( IMATRA(ID,IS) - IMATUA(ID,IS) * &
+                  AC2(IDP1,IS,IGP) ) / TEMP
+            end do
+         end do
+      END IF
+
+      IF (IS_TRI.LT.MSC) THEN
+!        Frequencies above IS_TRI have zero refraction (IMATLA=IMATUA=0),
+!        so every direction solves independently with a vector division
+!        that matches the Thomas sweep bit for bit.
+         IF (WINDOW%same_range) THEN
+            NSEG = WINDOW%nseg
+            IDFIRST = WINDOW%seg_first
+            IDLAST = WINDOW%seg_last
+         ELSE
+            CALL direction_segments(ID_MIN, ID_MAX, NSEG, IDFIRST, IDLAST)
+         END IF
+         DO IS = IS_TRI + 1, MSC
+            DO ISEG = 1, NSEG
+               !$OMP SIMD PRIVATE(SP, TEMP)
+               DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                  SP = IMATDA(ID,IS)
+                  TEMP = MERGE(SIGN(1.E-20, SP), SP, ABS(SP).LE.1.E-20)
+                  AC2(ID,IS,IGP) = IMATRA(ID,IS) / TEMP
+               END DO
+            END DO
+         END DO
+      END IF
 
    ELSE
 
@@ -8951,15 +9134,50 @@ SUBROUTINE PHILIM(AC2,AC2OLD,CGO,KWAVE,SPCSIG,ANYBIN,ISLMIN,NFLIM, &
 
 !     DAC2MX: Maximum deviation of action density AC2 between iterations
 
-   REAL    DAC2MX
+   REAL    DAC2MX, LIM_NUM, DAC2_V(MSC)
 
 ! 13. Source text
 
    COUNT_LIMITS = ITEST.GE.30
    IF (MSC.GT.3) THEN
+!     Vectorise the per-frequency limiter bound across IS = 1..MSC once,
+!     and hoist the cached direction segments when all frequencies share
+!     the same sweep sector (WINDOW%same_range).
+      LIM_NUM = PNUMS(PNUMS_LIMGRW) * 0.0081
+      !$OMP SIMD
+      DO IS = 1, MSC
+         DAC2_V(IS) = ABS(LIM_NUM / (2. * SPCSIG(IS) * (KWAVE(IS,1)**3) * CGO(IS,1)))
+      END DO
+      IF (WINDOW%exact_sector .AND. WINDOW%same_range .AND. .NOT.COUNT_LIMITS) THEN
+         NSEG = WINDOW%nseg
+         IDFIRST = WINDOW%seg_first
+         IDLAST = WINDOW%seg_last
+         IF (QB_LOC.LT.PNUMS(PNUMS_QBCOEF)) THEN
+            DO IS = 1, MSC
+               DAC2MX = DAC2_V(IS)
+               DO ISEG = 1, NSEG
+                  !$OMP SIMD
+                  DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                     AC2(ID,IS,IGP) = MIN(MAX(AC2(ID,IS,IGP), AC2OLD(ID,IS) - DAC2MX), &
+                        AC2OLD(ID,IS) + DAC2MX)
+                  END DO
+               END DO
+            END DO
+         ELSE
+            DO IS = 1, MSC
+               DAC2MX = DAC2_V(IS)
+               DO ISEG = 1, NSEG
+                  !$OMP SIMD
+                  DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                     AC2(ID,IS,IGP) = MIN(AC2(ID,IS,IGP), AC2OLD(ID,IS) + DAC2MX)
+                  END DO
+               END DO
+            END DO
+         END IF
+         RETURN
+      END IF
       DO IS=1,MSC
-         DAC2MX=ABS((PNUMS(PNUMS_LIMGRW)*0.0081)/ &
-            (2.*SPCSIG(IS)*(KWAVE(IS,1)**3)*CGO(IS,1)))
+         DAC2MX = DAC2_V(IS)
          NLIMIT=0
          IF (WINDOW%exact_sector) THEN
 !           The bins of the sweep are exactly the directions IDCMIN(IS)
