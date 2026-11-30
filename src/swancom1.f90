@@ -6900,27 +6900,13 @@ SUBROUTINE SOLPRE (AC2, AC2OLD, SYSTEM_MATRIX, WINDOW, ANYBIN, IDTOT, ISTOT, SPC
 
    INTEGER, SAVE :: IENT = 0
    INTEGER :: IS, ID, IDDUM, ID_MIN, ID_MAX, IDTOT, ISTOT
-   INTEGER :: NSEG, ISEG, IDFIRST(2), IDLAST(2)
-   LOGICAL :: COPY_SECTOR, NEED_OUTSIDE
+   LOGICAL :: COPY_SECTOR, NEED_OUTSIDE, DO_ALFA
    REAL     ALFA
 
    IF (LTRACE) CALL STRACE (IENT,'SOLPRE')
 
-!     --- apply under-relaxation approach, if requested
-
    ALFA = PNUMS(PNUMS_ALFA)
-   IF (ALFA.GT.0. .AND. NSTATC.EQ.0) THEN
-      DO IS = 1, WINDOW%ISSTOP
-         DO IDDUM = WINDOW%IDCMIN(IS), WINDOW%IDCMAX(IS)
-            ID = IDDUM
-            IF (ID.LT.1) ID = ID + MDC
-            IF (ID.GT.MDC) ID = ID - MDC
-            SYSTEM_MATRIX%imatda(ID,IS) = SYSTEM_MATRIX%imatda(ID,IS) + ALFA*SPCSIG(IS)
-            SYSTEM_MATRIX%imatra(ID,IS) = SYSTEM_MATRIX%imatra(ID,IS) + ALFA*SPCSIG(IS)* &
-               AC2(ID,IS,IGP)
-         END DO
-      END DO
-   END IF
+   DO_ALFA = ALFA.GT.0. .AND. NSTATC.EQ.0
 
 !     --- when ambient currents are involved or when the spectral space
 !         is not a circular one (use SECTOR instead of CIRCLE in command
@@ -6936,7 +6922,7 @@ SUBROUTINE SOLPRE (AC2, AC2OLD, SYSTEM_MATRIX, WINDOW, ANYBIN, IDTOT, ISTOT, SPC
    IF (.NOT.NEED_OUTSIDE .AND. ICUR.EQ.1) THEN
       IF (.NOT.WINDOW%exact_sector .OR. WINDOW%ISSTOP.LT.MSC) THEN
          NEED_OUTSIDE = .TRUE.
-      ELSE
+      ELSE IF (.NOT.WINDOW%same_range) THEN
          DO IS = 1, MSC
             IF (WINDOW%IDCMIN(IS).NE.WINDOW%IDDLOW .OR. &
                 WINDOW%IDCMAX(IS).NE.WINDOW%IDDTOP) THEN
@@ -6954,44 +6940,18 @@ SUBROUTINE SOLPRE (AC2, AC2OLD, SYSTEM_MATRIX, WINDOW, ANYBIN, IDTOT, ISTOT, SPC
    IF (NEED_OUTSIDE .AND. PRESENT(SIP_NEXT)) THEN
       IF (SIP_NEXT .AND. WINDOW%exact_sector) NEED_OUTSIDE = .FALSE.
    END IF
-   IF (NEED_OUTSIDE) THEN
-      CALL SOLPRE_OUTSIDE (MDC*MSC, ANYBIN, AC2(1,1,IGP), SYSTEM_MATRIX%imatla, SYSTEM_MATRIX%imatda, &
-         SYSTEM_MATRIX%imatua, SYSTEM_MATRIX%imatra, SYSTEM_MATRIX%imat5l, SYSTEM_MATRIX%imat6u)
-   END IF
-
-!     *** the action density is stored in an auxiliary array AC2OLD ***
 
    COPY_SECTOR = .FALSE.
    IF (PRESENT(SECTOR_ONLY)) COPY_SECTOR = SECTOR_ONLY .AND. .NOT.NEED_OUTSIDE
-   IF (COPY_SECTOR) THEN
-      DO IS = 1, MSC
-         ID_MIN = WINDOW%IDCMIN(IS)
-         ID_MAX = WINDOW%IDCMAX(IS)
-         IF (ID_MAX.LT.ID_MIN) CYCLE
-         IF (ID_MAX - ID_MIN + 1 .GE. MDC) THEN
-            NSEG = 1
-            IDFIRST(1) = 1
-            IDLAST(1) = MDC
-         ELSE IF (ID_MIN.GE.1 .AND. ID_MAX.LE.MDC) THEN
-            NSEG = 1
-            IDFIRST(1) = ID_MIN
-            IDLAST(1) = ID_MAX
-         ELSE
-            CALL direction_segments(ID_MIN, ID_MAX, NSEG, IDFIRST, IDLAST)
-         END IF
-         DO ISEG = 1, NSEG
-            !$OMP SIMD
-            DO ID = IDFIRST(ISEG), IDLAST(ISEG)
-               AC2OLD(ID,IS) = AC2(ID,IS,IGP)
-            END DO
-         END DO
-      END DO
-   ELSE
-      DO IS = 1, MSC
-         DO ID = 1, MDC
-            AC2OLD(ID,IS) = AC2(ID,IS,IGP)
-         ENDDO
-      ENDDO
+
+!     Apply under-relaxation and copy AC2OLD through explicit-shape views so
+!     the inner direction loops vectorise without derived-type pointer overhead.
+   CALL SOLPRE_ALFA_COPY(WINDOW, AC2(1,1,IGP), AC2OLD, SPCSIG, &
+      SYSTEM_MATRIX%imatda, SYSTEM_MATRIX%imatra, ALFA, DO_ALFA, COPY_SECTOR)
+
+   IF (NEED_OUTSIDE) THEN
+      CALL SOLPRE_OUTSIDE (MDC*MSC, ANYBIN, AC2(1,1,IGP), SYSTEM_MATRIX%imatla, SYSTEM_MATRIX%imatda, &
+         SYSTEM_MATRIX%imatua, SYSTEM_MATRIX%imatra, SYSTEM_MATRIX%imat5l, SYSTEM_MATRIX%imat6u)
    END IF
 
 !     *** test output ***
@@ -7199,21 +7159,24 @@ SUBROUTINE SOLMAT_KERNEL (WINDOW, AC2, IGP, IMATLA, IMATDA, IMATUA, IMATRA, TEST
 !     **** 17/JAN   IN MOD (  , ) ;   + MDC WAS ADDED ****
 
 !     Without a current every frequency has the same range of directions
-!     (see SWPSEL). The systems of the frequencies do not depend on each
-!     other, but within one system every direction has to wait for the
-!     division of the direction before it. With the frequencies in the
-!     inner loop the processor works on all systems side by side instead
-!     of waiting for one. Each system gets the same operations in the same
-!     order as in the loop below, so the action densities are the same.
-!     That loop still does the work when the ranges differ (a current) and
-!     when the solution is printed for a test point.
+!     (see SWPSEL, cached in WINDOW%same_range, avoiding a per-call scan of
+!     IDCMIN/IDCMAX). With IS in the inner loop the processor pipelines all
+!     frequencies side by side; each system gets the same operations in the
+!     same order as in the scalar loop below.
 
    ID_MIN = WINDOW%IDCMIN(1)
    ID_MAX = WINDOW%IDCMAX(1)
-   SAME_RANGE = .NOT.(ITEST .GE. 120 .AND. TESTFL)
-   DO IS = 2, MSC
-      IF (WINDOW%IDCMIN(IS).NE.ID_MIN .OR. WINDOW%IDCMAX(IS).NE.ID_MAX) SAME_RANGE = .FALSE.
-   ENDDO
+   IF (WINDOW%same_range) THEN
+      SAME_RANGE = .NOT.(ITEST .GE. 120 .AND. TESTFL)
+   ELSE
+      SAME_RANGE = .NOT.(ITEST .GE. 120 .AND. TESTFL)
+      DO IS = 2, MSC
+         IF (WINDOW%IDCMIN(IS).NE.ID_MIN .OR. WINDOW%IDCMAX(IS).NE.ID_MAX) THEN
+            SAME_RANGE = .FALSE.
+            EXIT
+         END IF
+      ENDDO
+   END IF
 
    IF (SAME_RANGE) THEN
 
@@ -8726,6 +8689,136 @@ SUBROUTINE SOLPRE_OUTSIDE(N, ANYBIN, AC2, IMATLA, IMATDA, IMATUA, IMATRA, IMAT5L
    END DO
 END SUBROUTINE SOLPRE_OUTSIDE
 
+!****************************************************************
+
+SUBROUTINE SOLPRE_ALFA_COPY(WINDOW, AC2, AC2OLD, SPCSIG, IMATDA, IMATRA, ALFA, DO_ALFA, COPY_SECTOR)
+
+!     Apply stationary under-relaxation (ALFA) and save AC2 into AC2OLD
+!     through explicit-shape arrays. In SOLPRE itself IMATDA and IMATRA are
+!     pointer components of SYSTEM_MATRIX, which keeps the compiler from
+!     vectorising the ALFA loop; passing them here as separate explicit-shape
+!     arrays removes pointer aliasing and lets us fuse the ALFA update and
+!     the AC2OLD copy into one SIMD pass over the contiguous direction
+!     segments (cached in WINDOW%seg_first/seg_last when same_range holds).
+
+   USE swan_spectral_grid, ONLY: MDC, MSC, spectral_window_t, direction_segments
+
+   TYPE(spectral_window_t), INTENT(IN) :: WINDOW
+   REAL, INTENT(IN) :: AC2(MDC,MSC), SPCSIG(MSC), ALFA
+   REAL, INTENT(OUT) :: AC2OLD(MDC,MSC)
+   REAL, INTENT(INOUT) :: IMATDA(MDC,MSC), IMATRA(MDC,MSC)
+   LOGICAL, INTENT(IN) :: DO_ALFA, COPY_SECTOR
+
+   INTEGER :: IS, ID, ISEG, NSEG, IDFIRST(2), IDLAST(2), ID_MIN, ID_MAX
+   REAL :: ASIG, AVAL
+
+   IF (COPY_SECTOR) THEN
+      IF (WINDOW%same_range) THEN
+         NSEG = WINDOW%nseg
+         IDFIRST = WINDOW%seg_first
+         IDLAST = WINDOW%seg_last
+         IF (DO_ALFA) THEN
+            DO IS = 1, MSC
+               ASIG = ALFA * SPCSIG(IS)
+               DO ISEG = 1, NSEG
+                  !$OMP SIMD PRIVATE(AVAL)
+                  DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                     AVAL = AC2(ID, IS)
+                     AC2OLD(ID, IS) = AVAL
+                     IMATDA(ID, IS) = IMATDA(ID, IS) + ASIG
+                     IMATRA(ID, IS) = IMATRA(ID, IS) + ASIG * AVAL
+                  END DO
+               END DO
+            END DO
+         ELSE
+            DO IS = 1, MSC
+               DO ISEG = 1, NSEG
+                  !$OMP SIMD
+                  DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                     AC2OLD(ID, IS) = AC2(ID, IS)
+                  END DO
+               END DO
+            END DO
+         END IF
+      ELSE
+         DO IS = 1, MSC
+            ID_MIN = WINDOW%IDCMIN(IS)
+            ID_MAX = WINDOW%IDCMAX(IS)
+            IF (ID_MAX.LT.ID_MIN) CYCLE
+            IF (ID_MAX - ID_MIN + 1 .GE. MDC) THEN
+               NSEG = 1
+               IDFIRST(1) = 1
+               IDLAST(1) = MDC
+            ELSE IF (ID_MIN.GE.1 .AND. ID_MAX.LE.MDC) THEN
+               NSEG = 1
+               IDFIRST(1) = ID_MIN
+               IDLAST(1) = ID_MAX
+            ELSE
+               CALL direction_segments(ID_MIN, ID_MAX, NSEG, IDFIRST, IDLAST)
+            END IF
+            IF (DO_ALFA .AND. IS.LE.WINDOW%ISSTOP) THEN
+               ASIG = ALFA * SPCSIG(IS)
+               DO ISEG = 1, NSEG
+                  !$OMP SIMD PRIVATE(AVAL)
+                  DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                     AVAL = AC2(ID, IS)
+                     AC2OLD(ID, IS) = AVAL
+                     IMATDA(ID, IS) = IMATDA(ID, IS) + ASIG
+                     IMATRA(ID, IS) = IMATRA(ID, IS) + ASIG * AVAL
+                  END DO
+               END DO
+            ELSE
+               DO ISEG = 1, NSEG
+                  !$OMP SIMD
+                  DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                     AC2OLD(ID, IS) = AC2(ID, IS)
+                  END DO
+               END DO
+            END IF
+         END DO
+      END IF
+   ELSE
+      IF (DO_ALFA) THEN
+         IF (WINDOW%same_range) THEN
+            NSEG = WINDOW%nseg
+            IDFIRST = WINDOW%seg_first
+            IDLAST = WINDOW%seg_last
+            DO IS = 1, WINDOW%ISSTOP
+               ASIG = ALFA * SPCSIG(IS)
+               DO ISEG = 1, NSEG
+                  !$OMP SIMD
+                  DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                     IMATDA(ID, IS) = IMATDA(ID, IS) + ASIG
+                     IMATRA(ID, IS) = IMATRA(ID, IS) + ASIG * AC2(ID, IS)
+                  END DO
+               END DO
+            END DO
+         ELSE
+            DO IS = 1, WINDOW%ISSTOP
+               ID_MIN = WINDOW%IDCMIN(IS)
+               ID_MAX = WINDOW%IDCMAX(IS)
+               IF (ID_MAX.LT.ID_MIN) CYCLE
+               CALL direction_segments(ID_MIN, ID_MAX, NSEG, IDFIRST, IDLAST)
+               ASIG = ALFA * SPCSIG(IS)
+               DO ISEG = 1, NSEG
+                  !$OMP SIMD
+                  DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                     IMATDA(ID, IS) = IMATDA(ID, IS) + ASIG
+                     IMATRA(ID, IS) = IMATRA(ID, IS) + ASIG * AC2(ID, IS)
+                  END DO
+               END DO
+            END DO
+         END IF
+      END IF
+      DO IS = 1, MSC
+         !$OMP SIMD
+         DO ID = 1, MDC
+            AC2OLD(ID, IS) = AC2(ID, IS)
+         END DO
+      END DO
+   END IF
+END SUBROUTINE SOLPRE_ALFA_COPY
+
 !************************************************************************
 
 SUBROUTINE PHILIM(AC2,AC2OLD,CGO,KWAVE,SPCSIG,ANYBIN,ISLMIN,NFLIM, &
@@ -9242,13 +9335,13 @@ SUBROUTINE RESCALE (AC2, WINDOW, NRSCAL, IGP, TESTFL)
 
    INTEGER, SAVE :: IENT = 0
    INTEGER  IS      ,ID      ,IDDUM
-   INTEGER :: FIRST, LAST
+   INTEGER :: FIRST, LAST, ISEG, NSEG, IDFIRST(2), IDLAST(2), NNEG
 
 !         ATOT       integral of action density for one frequency
 !         ATOTP      integral of positive action density for one frequency
 !         FACTOR
 
-   REAL     ATOT    ,ATOTP   ,FACTOR
+   REAL     ATOT    ,ATOTP   ,FACTOR, AVAL
 
 !         NEGVAL      if True, there are negative values in the spectrum
 
@@ -9258,6 +9351,66 @@ SUBROUTINE RESCALE (AC2, WINDOW, NRSCAL, IGP, TESTFL)
 
 !     *** if negative action density occur rescale with a factor ***
 !     *** only the sector computed is rescaled !!                ***
+
+   IF (WINDOW%same_range) THEN
+!     Fast path when all frequencies share one direction range: reuse the
+!     cached contiguous segments (in exact sweep order, so ATOT and ATOTP
+!     sum in the same order as the scalar loop below), accumulate NRSCAL
+!     in a local counter, and vectorise the rescaling pass with branchless
+!     MAX(0., AC2).
+      NSEG = WINDOW%nseg
+      IDFIRST = WINDOW%seg_first
+      IDLAST = WINDOW%seg_last
+      NNEG = 0
+      DO IS = 1, WINDOW%ISSTOP
+         IF (.NOT.ANY(AC2(IDFIRST(1):IDLAST(1),IS,IGP).LT.0.)) THEN
+            IF (NSEG.EQ.1) CYCLE
+            IF (.NOT.ANY(AC2(IDFIRST(2):IDLAST(2),IS,IGP).LT.0.)) CYCLE
+         END IF
+
+         ATOT   = 0.
+         ATOTP  = 0.
+         NEGVAL = .FALSE.
+         DO ISEG = 1, NSEG
+            DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+               AVAL = AC2(ID,IS,IGP)
+               ATOT = ATOT + AVAL
+               IF (AVAL.LT.0.) THEN
+                  NNEG = NNEG + 1
+                  NEGVAL = .TRUE.
+               ELSE
+                  ATOTP = ATOTP + AVAL
+               END IF
+            END DO
+         END DO
+
+         IF (NEGVAL) THEN
+            IF (ATOTP.LT.1.E-15) ATOTP = 1.E-15
+            FACTOR = ATOT / ATOTP
+            IF (FACTOR.GE.0.) THEN
+               DO ISEG = 1, NSEG
+                  !$OMP SIMD
+                  DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                     AC2(ID,IS,IGP) = FACTOR * MAX(0., AC2(ID,IS,IGP))
+                  END DO
+               END DO
+            ELSE
+               DO ISEG = 1, NSEG
+                  !$OMP SIMD
+                  DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                     AC2(ID,IS,IGP) = MAX(0., AC2(ID,IS,IGP))
+                  END DO
+               END DO
+            END IF
+
+            IF (ITEST.GE.120 .AND. TESTFL) &
+               WRITE (PRINTF, "(' Rescale at point, Isig, Factor, ATOT, ATOTP:', 2I8, 3(1X,E11.4))") IGP, IS, &
+               FACTOR, ATOT, ATOTP
+         END IF
+      END DO
+      IF (NNEG.GT.0) NRSCAL(IGP) = NRSCAL(IGP) + NNEG
+      RETURN
+   END IF
 
    do IS = 1 , WINDOW%ISSTOP
       FIRST = WINDOW%IDCMIN(IS)

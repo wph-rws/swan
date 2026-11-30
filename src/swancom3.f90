@@ -2097,6 +2097,79 @@ SUBROUTINE SWIND3 (SPCSIG, THETAW, KWAVE, IMATRA, GENC0, WINDOW, AC2, UFRIC, FPM
 
    IF (LTRACE) CALL STRACE (IENT,'SWIND3')
 
+!     Fast path when all frequencies share one direction range (same_range):
+!     if none of the sweep's directions fall within 90 deg of the wind
+!     (ANYWND all false, common on upwind sweeps), wind input is zero
+!     everywhere in this sweep and we return before COS/SIN or the IS loop.
+!     Otherwise compute WND_COS only for active directions and hoist the
+!     cached segments out of the IS loop while keeping identical arithmetic.
+   IF (.NOT.TESTFL .AND. .NOT.esmf_coupling_enabled .AND. MDC.LE.256 .AND. WINDOW%same_range) THEN
+      BLOCK
+         REAL :: WND_COS(256), SRC_VAL
+         INTEGER :: NSEG, ISEG, IDFIRST(2), IDLAST(2)
+         LOGICAL :: STORE_GEN, HAS_WND
+
+         NSEG = WINDOW%nseg
+         IDFIRST = WINDOW%seg_first
+         IDLAST = WINDOW%seg_last
+         HAS_WND = .FALSE.
+         DO ISEG = 1, NSEG
+            DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+               IF (ANYWND(ID)) THEN
+                  HAS_WND = .TRUE.
+                  EXIT
+               END IF
+            END DO
+            IF (HAS_WND) EXIT
+         END DO
+         IF (.NOT.HAS_WND) RETURN
+
+         CTW   = COS(THETAW)
+         STW   = SIN(THETAW)
+         TEMP1 = 0.25 * PWIND(9)
+         IF ( AICELOC.GT.0. ) THEN
+            FACTOR_ON_SIN = (1.-AICELOC*(1.-ICEWIND))
+            TEMP1 = TEMP1 * FACTOR_ON_SIN
+         ENDIF
+         TEMP2 = 28.0 * UFRIC
+         STORE_GEN = BUDGET_AT(IGP) .OR. IDRAG.EQ.6
+         DO ISEG = 1, NSEG
+            !$OMP SIMD
+            DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+               WND_COS(ID) = MERGE(SPCDIR(ID,2)*CTW + SPCDIR(ID,3)*STW, -1.0E10, ANYWND(ID))
+            END DO
+         END DO
+         IF (STORE_GEN) THEN
+            DO IS = 1, WINDOW%ISSTOP
+               SIGMA = SPCSIG(IS)
+               TEMP3 = TEMP2 * (KWAVE(IS,1) / SIGMA)
+               DO ISEG = 1, NSEG
+                  !$OMP SIMD PRIVATE(SWINEB, SRC_VAL)
+                  DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                     SWINEB = MAX(0., TEMP1 * (TEMP3 * WND_COS(ID) - 1.0) * SIGMA)
+                     SRC_VAL = SWINEB * AC2(ID,IS,IGP)
+                     IMATRA(ID,IS)  = IMATRA(ID,IS)  + SRC_VAL
+                     GENC0(ID,IS,1) = GENC0(ID,IS,1) + SRC_VAL
+                  END DO
+               END DO
+            END DO
+         ELSE
+            DO IS = 1, WINDOW%ISSTOP
+               SIGMA = SPCSIG(IS)
+               TEMP3 = TEMP2 * (KWAVE(IS,1) / SIGMA)
+               DO ISEG = 1, NSEG
+                  !$OMP SIMD PRIVATE(SWINEB)
+                  DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                     SWINEB = MAX(0., TEMP1 * (TEMP3 * WND_COS(ID) - 1.0) * SIGMA)
+                     IMATRA(ID,IS) = IMATRA(ID,IS) + SWINEB * AC2(ID,IS,IGP)
+                  END DO
+               END DO
+            END DO
+         END IF
+      END BLOCK
+      RETURN
+   END IF
+
    CTW   = COS(THETAW)
    STW   = SIN(THETAW)
    TEMP1 = 0.25 * PWIND(9)

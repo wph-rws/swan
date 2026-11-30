@@ -532,106 +532,178 @@ SUBROUTINE SBOT (ABRBOT, DEP2, ECOS, ESIN, AC2, IMATDA, KWAVE, SPCSIG, UBOT, UX2
       ENDIF
 
       KEEP_BUDGET = BUDGET_AT(IGP)
-!     With one friction coefficient for the whole spectrum and the depth
-!     factors in the propagation cache, FACB of every frequency is formed in
-!     one SIMD loop before the loop over the frequencies. One division per
-!     frequency inside that loop, between its branches and calls, kept the
-!     divisions and their loads from overlapping. Same formula, same result.
-      FACB_READY = IBOT.NE.4 .AND. MSC.LE.256 .AND. ALLOCATED(prop_sinh2) .AND. &
-         DEP2(IGP).GT.DEPMIN
-      IF (FACB_READY) THEN
-         !$OMP SIMD
-         DO IS = 1, WINDOW%ISSTOP
-            FACB_IS(IS) = CFBOT_S * (SPCSIG(IS)**2 / prop_sinh2(IS,IGP))
+!     Scan downward to find the highest active frequency with k*d < 10.
+!     Higher frequencies have negligible bottom motion (skipped by KD < 10
+!     below), so limiting the loop to 1..IS_BOT_MAX avoids divisions by
+!     prop_sinh2 and matrix passes on deep water. When all frequencies share
+!     one direction range (same_range), reuse WINDOW's cached segments
+!     instead of calling direction_segments per frequency.
+      BLOCK
+         INTEGER :: IS_BOT_MAX
+         REAL :: DEP_LOC
+         DEP_LOC = DEP2(IGP)
+         IS_BOT_MAX = 0
+         DO IS = WINDOW%ISSTOP, 1, -1
+            IF (KWAVE(IS,1) * DEP_LOC .LT. 10.) THEN
+               IS_BOT_MAX = IS
+               EXIT
+            END IF
          END DO
-      END IF
-      do IS = 1, WINDOW%ISSTOP
-         KD = KWAVE(IS,1) * DEP2(IGP)
-         IF ( KD .LT. 10. ) THEN
-            IF (IBOT.EQ.4) THEN
+         IF (IS_BOT_MAX.EQ.0) RETURN
+
+!        With one friction coefficient for the whole spectrum and the depth
+!        factors in the propagation cache, FACB of every frequency up to
+!        IS_BOT_MAX is formed in one SIMD loop before the loop over the
+!        frequencies.
+         FACB_READY = IBOT.NE.4 .AND. IS_BOT_MAX.LE.256 .AND. ALLOCATED(prop_sinh2) .AND. &
+            DEP_LOC.GT.DEPMIN
+         IF (FACB_READY) THEN
+            !$OMP SIMD
+            DO IS = 1, IS_BOT_MAX
+               FACB_IS(IS) = CFBOT_S * (SPCSIG(IS)**2 / prop_sinh2(IS,IGP))
+            END DO
+         END IF
+
+         IF (.NOT.TESTFL .AND. IBOT.NE.4 .AND. WINDOW%same_range .AND. &
+            .NOT.(IBOT.EQ.2 .AND. ICUR.EQ.1 .AND. PBOT(1).GT.0.)) THEN
+            NSEG = WINDOW%nseg
+            IDFIRST = WINDOW%seg_first
+            IDLAST = WINDOW%seg_last
+            IF (KEEP_BUDGET) THEN
+               DO IS = 1, IS_BOT_MAX
+                  KD = KWAVE(IS,1) * DEP_LOC
+                  IF (KD.GE.10.) CYCLE
+                  IF (FACB_READY) THEN
+                     FACB = FACB_IS(IS)
+                  ELSE IF (ALLOCATED(prop_sinh2) .AND. DEP_LOC.GT.DEPMIN) THEN
+                     FACB = CFBOT_S * (SPCSIG(IS)**2 / prop_sinh2(IS,IGP))
+                  ELSE
+                     FACB = CFBOT_S * (SPCSIG(IS) / SINH(KD))**2
+                  END IF
+                  DO ISEG = 1, NSEG
+                     !$OMP SIMD
+                     DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                        IMATDA(ID,IS)   = IMATDA(ID,IS)   + FACB
+                        DISSC1(ID,IS,3) = DISSC1(ID,IS,3) + FACB
+                     END DO
+                  END DO
+               END DO
+            ELSE
+               DO IS = 1, IS_BOT_MAX
+                  KD = KWAVE(IS,1) * DEP_LOC
+                  IF (KD.GE.10.) CYCLE
+                  IF (FACB_READY) THEN
+                     FACB = FACB_IS(IS)
+                  ELSE IF (ALLOCATED(prop_sinh2) .AND. DEP_LOC.GT.DEPMIN) THEN
+                     FACB = CFBOT_S * (SPCSIG(IS)**2 / prop_sinh2(IS,IGP))
+                  ELSE
+                     FACB = CFBOT_S * (SPCSIG(IS) / SINH(KD))**2
+                  END IF
+                  DO ISEG = 1, NSEG
+                     !$OMP SIMD
+                     DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                        IMATDA(ID,IS) = IMATDA(ID,IS) + FACB
+                     END DO
+                  END DO
+               END DO
+            END IF
+            RETURN
+         END IF
+
+         do IS = 1, IS_BOT_MAX
+            KD = KWAVE(IS,1) * DEP_LOC
+            IF ( KD .LT. 10. ) THEN
+               IF (IBOT.EQ.4) THEN
 !              Jonswap model with variable friction coefficient as function of
 !              frequency-dependent directional spreading (0.038 - 0.067)
-               ETOT = 0.
-               EEX  = 0.
-               EEY  = 0.
-               DO ID = 1, MDC
-                  EAD  = SPCSIG(IS)*AC2(ID,IS,IGP)
-                  ETOT = ETOT + EAD
-                  EEX  = EEX  + EAD * ECOS(ID)
-                  EEY  = EEY  + EAD * ESIN(ID)
-               ENDDO
-               IF ( ETOT.GT.0. ) THEN
-                  XDUM = 1.-MIN(1.,SQRT(EEX*EEX+EEY*EEY)/ETOT)
-                  DSP  = SQRT(2.*XDUM) *180./PI
-               ELSE
-                  DSP  = 0.
+                  ETOT = 0.
+                  EEX  = 0.
+                  EEY  = 0.
+                  DO ID = 1, MDC
+                     EAD  = SPCSIG(IS)*AC2(ID,IS,IGP)
+                     ETOT = ETOT + EAD
+                     EEX  = EEX  + EAD * ECOS(ID)
+                     EEY  = EEY  + EAD * ESIN(ID)
+                  ENDDO
+                  IF ( ETOT.GT.0. ) THEN
+                     XDUM = 1.-MIN(1.,SQRT(EEX*EEX+EEY*EEY)/ETOT)
+                     DSP  = SQRT(2.*XDUM) *180./PI
+                  ELSE
+                     DSP  = 0.
+                  ENDIF
+                  IF ( DSP.LT.PBOT(8) ) THEN
+                     CFBOT_S = PBOT(6)
+                  ELSEIF ( DSP.GT.PBOT(9) ) THEN
+                     CFBOT_S = PBOT(7)
+                  ELSE
+                     CFBOT_S = PBOT(6) + (PBOT(7)-PBOT(6))*(DSP-PBOT(8))/ &
+                        (PBOT(9)-PBOT(8))
+                  ENDIF
+                  CFBOT_S = CFBOT_S / GRAV**2
                ENDIF
-               IF ( DSP.LT.PBOT(8) ) THEN
-                  CFBOT_S = PBOT(6)
-               ELSEIF ( DSP.GT.PBOT(9) ) THEN
-                  CFBOT_S = PBOT(7)
+               IF (FACB_READY) THEN
+                  FACB = FACB_IS(IS)
+               ELSE IF (ALLOCATED(prop_sinh2) .AND. DEP_LOC.GT.DEPMIN) THEN
+                  FACB = CFBOT_S * (SPCSIG(IS)**2 / prop_sinh2(IS,IGP))
                ELSE
-                  CFBOT_S = PBOT(6) + (PBOT(7)-PBOT(6))*(DSP-PBOT(8))/ &
-                     (PBOT(9)-PBOT(8))
-               ENDIF
-               CFBOT_S = CFBOT_S / GRAV**2
-            ENDIF
-            IF (FACB_READY) THEN
-               FACB = FACB_IS(IS)
-            ELSE IF (ALLOCATED(prop_sinh2) .AND. DEP2(IGP).GT.DEPMIN) THEN
-               FACB = CFBOT_S * (SPCSIG(IS)**2 / prop_sinh2(IS,IGP))
-            ELSE
-               FACB = CFBOT_S * (SPCSIG(IS) / SINH(KD)) **2
-            END IF
+                  FACB = CFBOT_S * (SPCSIG(IS) / SINH(KD)) **2
+               END IF
 
 !           Without the current term of Collins and outside a test point
 !           every bin gets the same FACB: one loop over the contiguous
 !           directions, and the budget only where the output reads it.
-            IF (.NOT.TESTFL .AND. .NOT.(IBOT.EQ.2 .AND. ICUR.EQ.1 .AND. PBOT(1).GT.0.)) THEN
-               CALL direction_segments(WINDOW%IDCMIN(IS), WINDOW%IDCMAX(IS), NSEG, IDFIRST, IDLAST)
-               DO ISEG = 1, NSEG
-                  !$OMP SIMD
-                  DO ID = IDFIRST(ISEG), IDLAST(ISEG)
-                     IMATDA(ID,IS) = IMATDA(ID,IS) + FACB
-                  END DO
-                  IF (KEEP_BUDGET) THEN
+               IF (.NOT.TESTFL .AND. .NOT.(IBOT.EQ.2 .AND. ICUR.EQ.1 .AND. PBOT(1).GT.0.)) THEN
+                  IF (WINDOW%same_range) THEN
+                     NSEG = WINDOW%nseg
+                     IDFIRST = WINDOW%seg_first
+                     IDLAST = WINDOW%seg_last
+                  ELSE
+                     CALL direction_segments(WINDOW%IDCMIN(IS), WINDOW%IDCMAX(IS), NSEG, IDFIRST, IDLAST)
+                  END IF
+                  DO ISEG = 1, NSEG
                      !$OMP SIMD
                      DO ID = IDFIRST(ISEG), IDLAST(ISEG)
-                        DISSC1(ID,IS,3) = DISSC1(ID,IS,3) + FACB
+                        IMATDA(ID,IS) = IMATDA(ID,IS) + FACB
                      END DO
-                  END IF
-               END DO
-               CYCLE
-            END IF
+                     IF (KEEP_BUDGET) THEN
+                        !$OMP SIMD
+                        DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                           DISSC1(ID,IS,3) = DISSC1(ID,IS,3) + FACB
+                        END DO
+                     END IF
+                  END DO
+                  CYCLE
+               END IF
 
-            do IDDUM = WINDOW%IDCMIN(IS) , WINDOW%IDCMAX(IS)
-               ID = IDDUM
-               IF (ID.LT.1) ID = ID + MDC
-               IF (ID.GT.MDC) ID = ID - MDC
+               do IDDUM = WINDOW%IDCMIN(IS) , WINDOW%IDCMAX(IS)
+                  ID = IDDUM
+                  IF (ID.LT.1) ID = ID + MDC
+                  IF (ID.GT.MDC) ID = ID - MDC
 
-               SBOTEO = FACB
-               IF (IBOT.EQ.2 .AND. ICUR.EQ.1 .AND. PBOT(1).GT.0.) THEN
+                  SBOTEO = FACB
+                  IF (IBOT.EQ.2 .AND. ICUR.EQ.1 .AND. PBOT(1).GT.0.) THEN
 !               additional dissipation due to current, seldom used
-                  CURR = UX2(IGP)*ECOS(ID) + UY2(IGP)*ESIN(ID)
-                  UC   = ABS(CURR)
+                     CURR = UX2(IGP)*ECOS(ID) + UY2(IGP)*ESIN(ID)
+                     UC   = ABS(CURR)
 !               PBOT(1) = [cfc]
-                  IF (ALLOCATED(prop_sinh2) .AND. DEP2(IGP).GT.DEPMIN) THEN
-                     SBOTEO = FACB + PBOT(1) * UC * (SPCSIG(IS)**2 / prop_sinh2(IS,IGP))
-                  ELSE
-                     SBOTEO = FACB + PBOT(1) * UC * &
-                        (SPCSIG(IS) / SINH(KD)) **2
-                  END IF
-               ENDIF
+                     IF (ALLOCATED(prop_sinh2) .AND. DEP2(IGP).GT.DEPMIN) THEN
+                        SBOTEO = FACB + PBOT(1) * UC * (SPCSIG(IS)**2 / prop_sinh2(IS,IGP))
+                     ELSE
+                        SBOTEO = FACB + PBOT(1) * UC * &
+                           (SPCSIG(IS) / SINH(KD)) **2
+                     END IF
+                  ENDIF
 
 !             *** store the results in the array IMATDA             ***
 !             *** if testfl store results in array for isoline plot ***
 
-               IMATDA(ID,IS) = IMATDA(ID,IS) + SBOTEO
-               IF (TESTFL) PLBTFR(ID,IS,IPTST) = -1.* SBOTEO
-               DISSC1(ID,IS,3) = DISSC1(ID,IS,3) + SBOTEO
-            end do
-         ENDIF
-      end do
+                  IMATDA(ID,IS) = IMATDA(ID,IS) + SBOTEO
+                  IF (TESTFL) PLBTFR(ID,IS,IPTST) = -1.* SBOTEO
+                  DISSC1(ID,IS,3) = DISSC1(ID,IS,3) + SBOTEO
+               end do
+            ENDIF
+         end do
+      END BLOCK
 
    ENDIF
 
@@ -2351,31 +2423,67 @@ SUBROUTINE SSURF (ETOT, HM, QB, SMEBRK, KTETA, KMESPC, SPCSIG, AC2, IMATRA, IMAT
       SURFA1 = TEMP2
       SURFA1_R = REAL(SURFA1)
       IF (.NOT.TESTFL) THEN
+!        When all frequencies share one direction range (same_range), hoist
+!        the cached segments out of the IS loop instead of calling
+!        direction_segments at every frequency.
          IF (BUDGET_AT(IGP)) THEN
-            DO IS = 1, WINDOW%ISSTOP
-               CALL direction_segments(WINDOW%IDCMIN(IS), WINDOW%IDCMAX(IS), NSEG, IDFIRST, IDLAST)
-               DO ISEG = 1, NSEG
-                  !$OMP SIMD PRIVATE(DIS0_R)
-                  DO ID = IDFIRST(ISEG), IDLAST(ISEG)
-                     DIS0_R = REAL(SURFA0 * DBLE(AC2(ID,IS,IGP)))
-                     IMATDA(ID,IS)   = IMATDA(ID,IS)   + SURFA1_R
-                     IMATRA(ID,IS)   = IMATRA(ID,IS)   + DIS0_R
-                     DISSC0(ID,IS,2) = DISSC0(ID,IS,2) - DIS0_R
-                     DISSC1(ID,IS,2) = DISSC1(ID,IS,2) + SURFA1_R
+            IF (WINDOW%same_range) THEN
+               NSEG = WINDOW%nseg
+               IDFIRST = WINDOW%seg_first
+               IDLAST = WINDOW%seg_last
+               DO IS = 1, WINDOW%ISSTOP
+                  DO ISEG = 1, NSEG
+                     !$OMP SIMD PRIVATE(DIS0_R)
+                     DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                        DIS0_R = REAL(SURFA0 * DBLE(AC2(ID,IS,IGP)))
+                        IMATDA(ID,IS)   = IMATDA(ID,IS)   + SURFA1_R
+                        IMATRA(ID,IS)   = IMATRA(ID,IS)   + DIS0_R
+                        DISSC0(ID,IS,2) = DISSC0(ID,IS,2) - DIS0_R
+                        DISSC1(ID,IS,2) = DISSC1(ID,IS,2) + SURFA1_R
+                     END DO
                   END DO
                END DO
-            END DO
+            ELSE
+               DO IS = 1, WINDOW%ISSTOP
+                  CALL direction_segments(WINDOW%IDCMIN(IS), WINDOW%IDCMAX(IS), NSEG, IDFIRST, IDLAST)
+                  DO ISEG = 1, NSEG
+                     !$OMP SIMD PRIVATE(DIS0_R)
+                     DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                        DIS0_R = REAL(SURFA0 * DBLE(AC2(ID,IS,IGP)))
+                        IMATDA(ID,IS)   = IMATDA(ID,IS)   + SURFA1_R
+                        IMATRA(ID,IS)   = IMATRA(ID,IS)   + DIS0_R
+                        DISSC0(ID,IS,2) = DISSC0(ID,IS,2) - DIS0_R
+                        DISSC1(ID,IS,2) = DISSC1(ID,IS,2) + SURFA1_R
+                     END DO
+                  END DO
+               END DO
+            END IF
          ELSE
-            DO IS = 1, WINDOW%ISSTOP
-               CALL direction_segments(WINDOW%IDCMIN(IS), WINDOW%IDCMAX(IS), NSEG, IDFIRST, IDLAST)
-               DO ISEG = 1, NSEG
-                  !$OMP SIMD
-                  DO ID = IDFIRST(ISEG), IDLAST(ISEG)
-                     IMATDA(ID,IS) = IMATDA(ID,IS) + SURFA1_R
-                     IMATRA(ID,IS) = IMATRA(ID,IS) + REAL(SURFA0 * DBLE(AC2(ID,IS,IGP)))
+            IF (WINDOW%same_range) THEN
+               NSEG = WINDOW%nseg
+               IDFIRST = WINDOW%seg_first
+               IDLAST = WINDOW%seg_last
+               DO IS = 1, WINDOW%ISSTOP
+                  DO ISEG = 1, NSEG
+                     !$OMP SIMD
+                     DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                        IMATDA(ID,IS) = IMATDA(ID,IS) + SURFA1_R
+                        IMATRA(ID,IS) = IMATRA(ID,IS) + REAL(SURFA0 * DBLE(AC2(ID,IS,IGP)))
+                     END DO
                   END DO
                END DO
-            END DO
+            ELSE
+               DO IS = 1, WINDOW%ISSTOP
+                  CALL direction_segments(WINDOW%IDCMIN(IS), WINDOW%IDCMAX(IS), NSEG, IDFIRST, IDLAST)
+                  DO ISEG = 1, NSEG
+                     !$OMP SIMD
+                     DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                        IMATDA(ID,IS) = IMATDA(ID,IS) + SURFA1_R
+                        IMATRA(ID,IS) = IMATRA(ID,IS) + REAL(SURFA0 * DBLE(AC2(ID,IS,IGP)))
+                     END DO
+                  END DO
+               END DO
+            END IF
          END IF
       ELSE
          do IS = 1, WINDOW%ISSTOP
@@ -2827,93 +2935,156 @@ SUBROUTINE SWCAP  (SPCDIR, SPCSIG, KWAVE, AC2, WINDOW, ETOT, IMATDA, IMATRA, PLW
 
       IF ( IWCAP.LT.7 ) THEN
 
+!        Fast path for Komen whitecapping (IWCAP 1 or 2) when all frequencies
+!        share one direction range: hoist invariant scalars, compute
+!        K_RATIO = KWAVE(IS,1)/KM_WAM once per frequency in SIMD instead of
+!        dividing twice (preserving bit-identical rounding), and reuse
+!        WINDOW's cached segments outside the IS loop.
+         IF (.NOT.TESTFL .AND. (IWCAP.EQ.1 .OR. IWCAP.EQ.2) .AND. &
+            WINDOW%same_range .AND. WINDOW%ISSTOP.LE.256) THEN
+            BLOCK
+               REAL :: WCAP_V(256), DELTA_C, ONE_M_D, PWC1
+               PWC1    = PWCAP(1)
+               DELTA_C = PWCAP(10)
+               ONE_M_D = 1. - DELTA_C
+               IF (N1.EQ.1.) THEN
+                  !$OMP SIMD PRIVATE(K_RATIO, C_K_IS)
+                  DO IS = 1, WINDOW%ISSTOP
+                     K_RATIO = KWAVE(IS,1) / KM_WAM
+                     C_K_IS = PWC1 * (ONE_M_D + DELTA_C * K_RATIO) * STP_RATIO_N2
+                     WCAP_V(IS) = C_K_IS * SIGM_10 * K_RATIO
+                  END DO
+               ELSE IF (N1.EQ.2.) THEN
+                  !$OMP SIMD PRIVATE(K_RATIO, C_K_IS)
+                  DO IS = 1, WINDOW%ISSTOP
+                     K_RATIO = KWAVE(IS,1) / KM_WAM
+                     C_K_IS = PWC1 * (ONE_M_D + DELTA_C * (K_RATIO * K_RATIO)) * STP_RATIO_N2
+                     WCAP_V(IS) = C_K_IS * SIGM_10 * K_RATIO
+                  END DO
+               ELSE
+                  DO IS = 1, WINDOW%ISSTOP
+                     K_RATIO = KWAVE(IS,1) / KM_WAM
+                     C_K_IS = PWC1 * (ONE_M_D + DELTA_C * (K_RATIO**N1)) * STP_RATIO_N2
+                     WCAP_V(IS) = C_K_IS * SIGM_10 * K_RATIO
+                  END DO
+               END IF
+               NSEG = WINDOW%nseg
+               IDFIRST = WINDOW%seg_first
+               IDLAST = WINDOW%seg_last
+               IF (BUDGET_AT(IGP)) THEN
+                  DO IS = 1, WINDOW%ISSTOP
+                     WCAP_IS = WCAP_V(IS)
+                     DO ISEG = 1, NSEG
+                        !$OMP SIMD
+                        DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                           IMATDA(ID,IS)   = IMATDA(ID,IS)   + WCAP_IS
+                           DISSC1(ID,IS,1) = DISSC1(ID,IS,1) + WCAP_IS
+                        END DO
+                     END DO
+                  END DO
+               ELSE
+                  DO IS = 1, WINDOW%ISSTOP
+                     WCAP_IS = WCAP_V(IS)
+                     DO ISEG = 1, NSEG
+                        !$OMP SIMD
+                        DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                           IMATDA(ID,IS) = IMATDA(ID,IS) + WCAP_IS
+                        END DO
+                     END DO
+                  END DO
+               END IF
+            END BLOCK
+         ELSE
+
 ! Calculate the whitecapping source term WCAP(IS) and fill the matrix
 
-         DO IS=1, WINDOW%ISSTOP
-            WCIMPL_IS = 0.
-            IF ((IWCAP.EQ.1).OR.(IWCAP.EQ.2).OR.(IWCAP.EQ.5)) THEN
-               K_RATIO = KWAVE(IS,1) / KM_WAM
-               IF (N1.EQ.1.) THEN
-                  K_POW = K_RATIO
-               ELSE IF (N1.EQ.2.) THEN
-                  K_POW = K_RATIO * K_RATIO
-               ELSE
-                  K_POW = K_RATIO**N1
+            DO IS=1, WINDOW%ISSTOP
+               WCIMPL_IS = 0.
+               IF ((IWCAP.EQ.1).OR.(IWCAP.EQ.2).OR.(IWCAP.EQ.5)) THEN
+                  K_RATIO = KWAVE(IS,1) / KM_WAM
+                  IF (N1.EQ.1.) THEN
+                     K_POW = K_RATIO
+                  ELSE IF (N1.EQ.2.) THEN
+                     K_POW = K_RATIO * K_RATIO
+                  ELSE
+                     K_POW = K_RATIO**N1
+                  END IF
+                  C_K_IS = PWCAP(1) * (1. - PWCAP(10) + PWCAP(10) * K_POW) * STP_RATIO_N2
                END IF
-               C_K_IS = PWCAP(1) * (1. - PWCAP(10) + PWCAP(10) * K_POW) * STP_RATIO_N2
-            END IF
-            IF ((IWCAP.EQ.1).OR. &
-               (IWCAP.EQ.2).OR. &
-               ((IWCAP.EQ.5).AND.(C_BJ.LE.C_K_IS))) THEN
-               WCAP_IS = C_K_IS * SIGM_10 * (KWAVE(IS,1) / KM_WAM)
-            ELSE IF (IWCAP.EQ.3) THEN
-               C_LH_IS = LH_FAC * SPCSIG(IS)**2 / GRAV
-               WCAP_IS = C_LH_IS
-            ELSE IF ((IWCAP.EQ.4).OR. &
-               ((IWCAP.EQ.5).AND.(C_BJ.GE.C_K_IS))) THEN
-               IF (IWCAP.EQ.4) WCAP_IS = C_BJ*SIGM01 *(KWAVE(IS,1)/KM01  )
-               IF (IWCAP.EQ.5) WCAP_IS = C_BJ*SIGM_10*(KWAVE(IS,1)/KM_WAM)
+               IF ((IWCAP.EQ.1).OR. &
+                  (IWCAP.EQ.2).OR. &
+                  ((IWCAP.EQ.5).AND.(C_BJ.LE.C_K_IS))) THEN
+                  WCAP_IS = C_K_IS * SIGM_10 * (KWAVE(IS,1) / KM_WAM)
+               ELSE IF (IWCAP.EQ.3) THEN
+                  C_LH_IS = LH_FAC * SPCSIG(IS)**2 / GRAV
+                  WCAP_IS = C_LH_IS
+               ELSE IF ((IWCAP.EQ.4).OR. &
+                  ((IWCAP.EQ.5).AND.(C_BJ.GE.C_K_IS))) THEN
+                  IF (IWCAP.EQ.4) WCAP_IS = C_BJ*SIGM01 *(KWAVE(IS,1)/KM01  )
+                  IF (IWCAP.EQ.5) WCAP_IS = C_BJ*SIGM_10*(KWAVE(IS,1)/KM_WAM)
 
 ! Calculate a term that is added to both sides of the equation to compensate
 ! for the strong non-linearity in the fraction of breaking waves Qb
 
-               IF (HRMS.LT.HM) THEN
-                  WCIMPL_IS = WCAP_IS * ((1.-QB_WC)/((HRMS**2/HM**2)-QB_WC))
-                  WCAP_IS   = WCAP_IS + WCIMPL_IS
-               END IF
-            ELSE
-               CALL MSGERR(2,'Whitecapping is inactive')
-               WRITE (PRINTF,*) 'Occurs in gridpoint: ', IGP
-               WCAP_IS = 0.
-            END IF
-
-            IF (.NOT.TESTFL .AND. IWCAP.LE.3) THEN
-               DLO = WINDOW%IDCMIN(IS)
-               DHI = WINDOW%IDCMAX(IS)
-               IF (DHI.LT.DLO) THEN
-                  NSEG = 0
-               ELSE IF (DHI - DLO + 1 .GE. MDC) THEN
-                  NSEG = 1
-                  IDFIRST(1) = 1
-                  IDLAST(1) = MDC
-               ELSE IF (DLO.GE.1 .AND. DHI.LE.MDC) THEN
-                  NSEG = 1
-                  IDFIRST(1) = DLO
-                  IDLAST(1) = DHI
-               ELSE
-                  CALL direction_segments(DLO, DHI, NSEG, IDFIRST, IDLAST)
-               END IF
-               IF (BUDGET_AT(IGP)) THEN
-                  DO ISEG = 1, NSEG
-                     !$OMP SIMD
-                     DO ID = IDFIRST(ISEG), IDLAST(ISEG)
-                        IMATDA(ID,IS)   = IMATDA(ID,IS)   + WCAP_IS
-                        DISSC1(ID,IS,1) = DISSC1(ID,IS,1) + WCAP_IS
-                     END DO
-                  END DO
-               ELSE
-                  DO ISEG = 1, NSEG
-                     !$OMP SIMD
-                     DO ID = IDFIRST(ISEG), IDLAST(ISEG)
-                        IMATDA(ID,IS) = IMATDA(ID,IS) + WCAP_IS
-                     END DO
-                  END DO
-               END IF
-            ELSE
-               DO IDDUM = WINDOW%IDCMIN(IS), WINDOW%IDCMAX(IS)
-                  ID = IDDUM
-                  IF (ID.LT.1) ID = ID + MDC
-                  IF (ID.GT.MDC) ID = ID - MDC
-                  IMATDA(ID,IS)   = IMATDA(ID,IS)   + WCAP_IS
-                  DISSC1(ID,IS,1) = DISSC1(ID,IS,1) + WCAP_IS
-                  IF (TESTFL) PLWCAP(ID,IS,IPTST) = -1.*(WCAP_IS-WCIMPL_IS)
-                  IF ((IWCAP.EQ.4).OR.(IWCAP.EQ.5)) THEN
-                     IMATRA(ID,IS)   = IMATRA(ID,IS) + WCIMPL_IS * AC2(ID,IS,IGP)
-                     DISSC0(ID,IS,1) = DISSC0(ID,IS,1) + WCIMPL_IS * AC2(ID,IS,IGP)
+                  IF (HRMS.LT.HM) THEN
+                     WCIMPL_IS = WCAP_IS * ((1.-QB_WC)/((HRMS**2/HM**2)-QB_WC))
+                     WCAP_IS   = WCAP_IS + WCIMPL_IS
                   END IF
-               END DO
-            END IF
-         END DO
+               ELSE
+                  CALL MSGERR(2,'Whitecapping is inactive')
+                  WRITE (PRINTF,*) 'Occurs in gridpoint: ', IGP
+                  WCAP_IS = 0.
+               END IF
+
+               IF (.NOT.TESTFL .AND. IWCAP.LE.3) THEN
+                  DLO = WINDOW%IDCMIN(IS)
+                  DHI = WINDOW%IDCMAX(IS)
+                  IF (DHI.LT.DLO) THEN
+                     NSEG = 0
+                  ELSE IF (DHI - DLO + 1 .GE. MDC) THEN
+                     NSEG = 1
+                     IDFIRST(1) = 1
+                     IDLAST(1) = MDC
+                  ELSE IF (DLO.GE.1 .AND. DHI.LE.MDC) THEN
+                     NSEG = 1
+                     IDFIRST(1) = DLO
+                     IDLAST(1) = DHI
+                  ELSE
+                     CALL direction_segments(DLO, DHI, NSEG, IDFIRST, IDLAST)
+                  END IF
+                  IF (BUDGET_AT(IGP)) THEN
+                     DO ISEG = 1, NSEG
+                        !$OMP SIMD
+                        DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                           IMATDA(ID,IS)   = IMATDA(ID,IS)   + WCAP_IS
+                           DISSC1(ID,IS,1) = DISSC1(ID,IS,1) + WCAP_IS
+                        END DO
+                     END DO
+                  ELSE
+                     DO ISEG = 1, NSEG
+                        !$OMP SIMD
+                        DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                           IMATDA(ID,IS) = IMATDA(ID,IS) + WCAP_IS
+                        END DO
+                     END DO
+                  END IF
+               ELSE
+                  DO IDDUM = WINDOW%IDCMIN(IS), WINDOW%IDCMAX(IS)
+                     ID = IDDUM
+                     IF (ID.LT.1) ID = ID + MDC
+                     IF (ID.GT.MDC) ID = ID - MDC
+                     IMATDA(ID,IS)   = IMATDA(ID,IS)   + WCAP_IS
+                     DISSC1(ID,IS,1) = DISSC1(ID,IS,1) + WCAP_IS
+                     IF (TESTFL) PLWCAP(ID,IS,IPTST) = -1.*(WCAP_IS-WCIMPL_IS)
+                     IF ((IWCAP.EQ.4).OR.(IWCAP.EQ.5)) THEN
+                        IMATRA(ID,IS)   = IMATRA(ID,IS) + WCIMPL_IS * AC2(ID,IS,IGP)
+                        DISSC0(ID,IS,1) = DISSC0(ID,IS,1) + WCIMPL_IS * AC2(ID,IS,IGP)
+                     END IF
+                  END DO
+               END IF
+            END DO
+
+         END IF
 
       END IF
 

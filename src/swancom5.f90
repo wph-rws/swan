@@ -608,6 +608,7 @@ SUBROUTINE SWPSEL(SWPDIR    ,WINDOW    ,CAX       , &
    WINDOW%IDDLOW =  9999
    WINDOW%IDDTOP = -9999
    SECTOR_1 = 0
+   IRREGULAR = .FALSE.
    WINDOW%exact_sector = .TRUE.
 
    IF (ICUR.GT.0 .AND. MDC.LE.256 .AND. .NOT.(TESTFL .AND. ITEST.GE.190)) THEN
@@ -993,6 +994,35 @@ SUBROUTINE SWPSEL(SWPDIR    ,WINDOW    ,CAX       , &
       WINDOW%IDDLOW = 1
       WINDOW%IDDTOP = MDC
       IDTOT  = MDC
+   END IF
+
+!     Record whether every frequency 1..MSC has the same non-empty direction
+!     range and store its 1 or 2 contiguous segments once per sweep visit.
+!     Without a current (and without an irregular sector warning) SWPSEL
+!     already copied IDCMIN(1)..IDCMAX(1) to every frequency, so no scan is
+!     needed there. Downstream source, refraction and solver routines read
+!     these cached segments instead of calling direction_segments per IS.
+   WINDOW%same_range = .FALSE.
+   WINDOW%nseg = 0
+   WINDOW%seg_first = 1
+   WINDOW%seg_last = 0
+   IF ( WINDOW%ISSTOP.EQ.MSC .AND. IDTOT.GT.0 ) THEN
+      IF ( WINDOW%IDCMIN(1).LE.WINDOW%IDCMAX(1) ) THEN
+         WINDOW%same_range = .TRUE.
+         IF (ICUR.NE.0 .OR. IRREGULAR) THEN
+            DO IS = 2, MSC
+               IF (WINDOW%IDCMIN(IS).NE.WINDOW%IDCMIN(1) .OR. &
+                  WINDOW%IDCMAX(IS).NE.WINDOW%IDCMAX(1)) THEN
+                  WINDOW%same_range = .FALSE.
+                  EXIT
+               END IF
+            END DO
+         END IF
+         IF (WINDOW%same_range) THEN
+            CALL direction_segments(WINDOW%IDCMIN(1), WINDOW%IDCMAX(1), &
+               WINDOW%nseg, WINDOW%seg_first, WINDOW%seg_last)
+         END IF
+      END IF
    END IF
 
 !     *** check if the lowest frequency is not blocked !    ***
@@ -5989,80 +6019,212 @@ SUBROUTINE STRSD (DD      ,WINDOW  , &
    PN2 =  (1. + PNUMS(PNUMS_CDD) ) * PNH
 
    IF (FULCIR .AND. WINDOW%exact_sector .AND. .NOT.KEEP_TRAN .AND. MDC.LE.256) THEN
-!     On a full circle with one contiguous sector per frequency, pack the
-!     sector's CAD values with its two neighbour bins so every face flux
-!     is evaluated once in a branchless SIMD loop, then update the matrix
-!     across contiguous direction segments.
-      DO IS = 1, WINDOW%ISSTOP
-         DLO = WINDOW%IDCMIN(IS)
-         DHI = WINDOW%IDCMAX(IS)
-         IF (DLO.GT.DHI) CYCLE
+!     On a full circle with one contiguous sector per frequency, evaluate
+!     every face flux once in a branchless SIMD loop and update the matrix
+!     across contiguous direction segments. When all frequencies share the
+!     same sector (no current), segment bounds are hoisted out of the
+!     frequency loop and interior sectors read CAD directly without copying.
+      IF (WINDOW%same_range .AND. WINDOW%ISSTOP.GE.1) THEN
+!        Every frequency shares one direction range, so segment bounds and
+!        neighbour indices IIDM/IIDP are computed once outside the IS loop.
+         DLO = WINDOW%IDCMIN(1)
+         DHI = WINDOW%IDCMAX(1)
          ND = DHI - DLO + 1
          FULL_SECT = (ND.EQ.MDC)
-         CALL prop_direction_segments(DLO, DHI, NSEG, IDFIRST, IDLAST)
+         NSEG = WINDOW%nseg
+         IDFIRST = WINDOW%seg_first
+         IDLAST = WINDOW%seg_last
          IIDM = IDFIRST(1) - 1
          IF (IIDM.LT.1) IIDM = MDC
          IIDP = IDLAST(NSEG) + 1
          IF (IIDP.GT.MDC) IIDP = 1
-         C_LOC(0) = CAD(IIDM, IS, 1)
-         OFF = 0
-         DO ISEG = 1, NSEG
-            LEN_SEG = IDLAST(ISEG) - IDFIRST(ISEG) + 1
-            C_LOC(OFF+1:OFF+LEN_SEG) = CAD(IDFIRST(ISEG):IDLAST(ISEG), IS, 1)
-            OFF = OFF + LEN_SEG
-         END DO
-         C_LOC(ND+1) = CAD(IIDP, IS, 1)
-
-         !$OMP SIMD PRIVATE(C1, C2, POS, NEG)
-         DO K = 0, ND
-            C1 = C_LOC(K)
-            C2 = C_LOC(K+1)
-            POS = C1.GT.1.E-8 .AND. C2.GT.1.E-8
-            NEG = C1.LT.-1.E-8 .AND. C2.LT.-1.E-8
-            F1(K) = MERGE(PN2, MERGE(PN1, PNH, NEG), POS) * C1
-            F2(K) = MERGE(PN1, MERGE(PN2, PNH, NEG), POS) * C2
-         END DO
-
-         IF (DO_OVERWRITE) THEN
-            OFF = 0
-            DO ISEG = 1, NSEG
-               LEN_SEG = IDLAST(ISEG) - IDFIRST(ISEG) + 1
-               ID = IDFIRST(ISEG) - 1
-               !$OMP SIMD
-               DO K = 1, LEN_SEG
-                  IMATLA(ID+K,IS) = -F1(OFF+K-1)
-                  IMATUA(ID+K,IS) =  F2(OFF+K)
-                  IMATDA(ID+K,IS) = IMATDA(ID+K,IS) + (-F2(OFF+K-1)) + F1(OFF+K)
+         IF (NSEG.EQ.1 .AND. IDFIRST(1).GT.1 .AND. IDLAST(1).LT.MDC) THEN
+!           The sector and both of its neighbouring bins (IDFIRST-1 and
+!           IDLAST+1) lie strictly inside 1..MDC, so CAD(:,IS,1) is already
+!           contiguous and does not need to be copied into C_LOC.
+!           MIN(C1,C2) > 1e-8 is equivalent to (C1 > 1e-8 .AND. C2 > 1e-8),
+!           and MAX(C1,C2) < -1e-8 to (C1 < -1e-8 .AND. C2 < -1e-8), halving
+!           the SIMD comparisons per face with identical selection.
+            ID = IDFIRST(1) - 1
+            IF (DO_OVERWRITE) THEN
+               DO IS = 1, WINDOW%ISSTOP
+                  !$OMP SIMD PRIVATE(C1, C2, POS, NEG)
+                  DO K = 0, ND
+                     C1 = CAD(ID + K, IS, 1)
+                     C2 = CAD(ID + K + 1, IS, 1)
+                     POS = MIN(C1, C2).GT.1.E-8
+                     NEG = MAX(C1, C2).LT.-1.E-8
+                     F1(K) = MERGE(PN2, MERGE(PN1, PNH, NEG), POS) * C1
+                     F2(K) = MERGE(PN1, MERGE(PN2, PNH, NEG), POS) * C2
+                  END DO
+                  !$OMP SIMD
+                  DO K = 1, ND
+                     IMATLA(ID + K, IS) = -F1(K - 1)
+                     IMATUA(ID + K, IS) =  F2(K)
+                     IMATDA(ID + K, IS) = IMATDA(ID + K, IS) + (-F2(K - 1)) + F1(K)
+                  END DO
+                  IMATLA(IDFIRST(1), IS) = 0.
+                  IMATUA(IDLAST(1), IS) = 0.
+                  IMATRA(IDFIRST(1), IS) = IMATRA(IDFIRST(1), IS) + F1(0) * AC2(IIDM, IS, st_kc1)
+                  IMATRA(IDLAST(1), IS) = IMATRA(IDLAST(1), IS) - F2(ND) * AC2(IIDP, IS, st_kc1)
                END DO
-               OFF = OFF + LEN_SEG
-            END DO
-            IF (.NOT.FULL_SECT) THEN
-               IMATLA(IDFIRST(1), IS) = 0.
-               IMATUA(IDLAST(NSEG), IS) = 0.
-               IMATRA(IDFIRST(1), IS) = IMATRA(IDFIRST(1), IS) + F1(0) * AC2(IIDM, IS, st_kc1)
-               IMATRA(IDLAST(NSEG), IS) = IMATRA(IDLAST(NSEG), IS) - F2(ND) * AC2(IIDP, IS, st_kc1)
+            ELSE
+               DO IS = 1, WINDOW%ISSTOP
+                  !$OMP SIMD PRIVATE(C1, C2, POS, NEG)
+                  DO K = 0, ND
+                     C1 = CAD(ID + K, IS, 1)
+                     C2 = CAD(ID + K + 1, IS, 1)
+                     POS = MIN(C1, C2).GT.1.E-8
+                     NEG = MAX(C1, C2).LT.-1.E-8
+                     F1(K) = MERGE(PN2, MERGE(PN1, PNH, NEG), POS) * C1
+                     F2(K) = MERGE(PN1, MERGE(PN2, PNH, NEG), POS) * C2
+                  END DO
+                  !$OMP SIMD
+                  DO K = 1, ND
+                     IMATLA(ID + K, IS) = IMATLA(ID + K, IS) - F1(K - 1)
+                     IMATUA(ID + K, IS) = IMATUA(ID + K, IS) + F2(K)
+                     IMATDA(ID + K, IS) = IMATDA(ID + K, IS) + (-F2(K - 1)) + F1(K)
+                  END DO
+                  IMATLA(IDFIRST(1), IS) = IMATLA(IDFIRST(1), IS) + F1(0)
+                  IMATUA(IDLAST(1), IS) = IMATUA(IDLAST(1), IS) - F2(ND)
+                  IMATRA(IDFIRST(1), IS) = IMATRA(IDFIRST(1), IS) + F1(0) * AC2(IIDM, IS, st_kc1)
+                  IMATRA(IDLAST(1), IS) = IMATRA(IDLAST(1), IS) - F2(ND) * AC2(IIDP, IS, st_kc1)
+               END DO
             END IF
          ELSE
+            DO IS = 1, WINDOW%ISSTOP
+               C_LOC(0) = CAD(IIDM, IS, 1)
+               OFF = 0
+               DO ISEG = 1, NSEG
+                  LEN_SEG = IDLAST(ISEG) - IDFIRST(ISEG) + 1
+                  C_LOC(OFF+1:OFF+LEN_SEG) = CAD(IDFIRST(ISEG):IDLAST(ISEG), IS, 1)
+                  OFF = OFF + LEN_SEG
+               END DO
+               C_LOC(ND+1) = CAD(IIDP, IS, 1)
+
+               !$OMP SIMD PRIVATE(C1, C2, POS, NEG)
+               DO K = 0, ND
+                  C1 = C_LOC(K)
+                  C2 = C_LOC(K+1)
+                  POS = MIN(C1, C2).GT.1.E-8
+                  NEG = MAX(C1, C2).LT.-1.E-8
+                  F1(K) = MERGE(PN2, MERGE(PN1, PNH, NEG), POS) * C1
+                  F2(K) = MERGE(PN1, MERGE(PN2, PNH, NEG), POS) * C2
+               END DO
+
+               IF (DO_OVERWRITE) THEN
+                  OFF = 0
+                  DO ISEG = 1, NSEG
+                     LEN_SEG = IDLAST(ISEG) - IDFIRST(ISEG) + 1
+                     ID = IDFIRST(ISEG) - 1
+                     !$OMP SIMD
+                     DO K = 1, LEN_SEG
+                        IMATLA(ID+K,IS) = -F1(OFF+K-1)
+                        IMATUA(ID+K,IS) =  F2(OFF+K)
+                        IMATDA(ID+K,IS) = IMATDA(ID+K,IS) + (-F2(OFF+K-1)) + F1(OFF+K)
+                     END DO
+                     OFF = OFF + LEN_SEG
+                  END DO
+                  IF (.NOT.FULL_SECT) THEN
+                     IMATLA(IDFIRST(1), IS) = 0.
+                     IMATUA(IDLAST(NSEG), IS) = 0.
+                     IMATRA(IDFIRST(1), IS) = IMATRA(IDFIRST(1), IS) + F1(0) * AC2(IIDM, IS, st_kc1)
+                     IMATRA(IDLAST(NSEG), IS) = IMATRA(IDLAST(NSEG), IS) - F2(ND) * AC2(IIDP, IS, st_kc1)
+                  END IF
+               ELSE
+                  OFF = 0
+                  DO ISEG = 1, NSEG
+                     LEN_SEG = IDLAST(ISEG) - IDFIRST(ISEG) + 1
+                     ID = IDFIRST(ISEG) - 1
+                     !$OMP SIMD
+                     DO K = 1, LEN_SEG
+                        IMATLA(ID+K,IS) = IMATLA(ID+K,IS) - F1(OFF+K-1)
+                        IMATUA(ID+K,IS) = IMATUA(ID+K,IS) + F2(OFF+K)
+                        IMATDA(ID+K,IS) = IMATDA(ID+K,IS) + (-F2(OFF+K-1)) + F1(OFF+K)
+                     END DO
+                     OFF = OFF + LEN_SEG
+                  END DO
+                  IF (.NOT.FULL_SECT) THEN
+                     IMATLA(IDFIRST(1), IS) = IMATLA(IDFIRST(1), IS) + F1(0)
+                     IMATUA(IDLAST(NSEG), IS) = IMATUA(IDLAST(NSEG), IS) - F2(ND)
+                     IMATRA(IDFIRST(1), IS) = IMATRA(IDFIRST(1), IS) + F1(0) * AC2(IIDM, IS, st_kc1)
+                     IMATRA(IDLAST(NSEG), IS) = IMATRA(IDLAST(NSEG), IS) - F2(ND) * AC2(IIDP, IS, st_kc1)
+                  END IF
+               END IF
+            END DO
+         END IF
+      ELSE
+         DO IS = 1, WINDOW%ISSTOP
+            DLO = WINDOW%IDCMIN(IS)
+            DHI = WINDOW%IDCMAX(IS)
+            IF (DLO.GT.DHI) CYCLE
+            ND = DHI - DLO + 1
+            FULL_SECT = (ND.EQ.MDC)
+            CALL prop_direction_segments(DLO, DHI, NSEG, IDFIRST, IDLAST)
+            IIDM = IDFIRST(1) - 1
+            IF (IIDM.LT.1) IIDM = MDC
+            IIDP = IDLAST(NSEG) + 1
+            IF (IIDP.GT.MDC) IIDP = 1
+            C_LOC(0) = CAD(IIDM, IS, 1)
             OFF = 0
             DO ISEG = 1, NSEG
                LEN_SEG = IDLAST(ISEG) - IDFIRST(ISEG) + 1
-               ID = IDFIRST(ISEG) - 1
-               !$OMP SIMD
-               DO K = 1, LEN_SEG
-                  IMATLA(ID+K,IS) = IMATLA(ID+K,IS) - F1(OFF+K-1)
-                  IMATUA(ID+K,IS) = IMATUA(ID+K,IS) + F2(OFF+K)
-                  IMATDA(ID+K,IS) = IMATDA(ID+K,IS) + (-F2(OFF+K-1)) + F1(OFF+K)
-               END DO
+               C_LOC(OFF+1:OFF+LEN_SEG) = CAD(IDFIRST(ISEG):IDLAST(ISEG), IS, 1)
                OFF = OFF + LEN_SEG
             END DO
-            IF (.NOT.FULL_SECT) THEN
-               IMATLA(IDFIRST(1), IS) = IMATLA(IDFIRST(1), IS) + F1(0)
-               IMATUA(IDLAST(NSEG), IS) = IMATUA(IDLAST(NSEG), IS) - F2(ND)
-               IMATRA(IDFIRST(1), IS) = IMATRA(IDFIRST(1), IS) + F1(0) * AC2(IIDM, IS, st_kc1)
-               IMATRA(IDLAST(NSEG), IS) = IMATRA(IDLAST(NSEG), IS) - F2(ND) * AC2(IIDP, IS, st_kc1)
+            C_LOC(ND+1) = CAD(IIDP, IS, 1)
+
+            !$OMP SIMD PRIVATE(C1, C2, POS, NEG)
+            DO K = 0, ND
+               C1 = C_LOC(K)
+               C2 = C_LOC(K+1)
+               POS = MIN(C1, C2).GT.1.E-8
+               NEG = MAX(C1, C2).LT.-1.E-8
+               F1(K) = MERGE(PN2, MERGE(PN1, PNH, NEG), POS) * C1
+               F2(K) = MERGE(PN1, MERGE(PN2, PNH, NEG), POS) * C2
+            END DO
+
+            IF (DO_OVERWRITE) THEN
+               OFF = 0
+               DO ISEG = 1, NSEG
+                  LEN_SEG = IDLAST(ISEG) - IDFIRST(ISEG) + 1
+                  ID = IDFIRST(ISEG) - 1
+                  !$OMP SIMD
+                  DO K = 1, LEN_SEG
+                     IMATLA(ID+K,IS) = -F1(OFF+K-1)
+                     IMATUA(ID+K,IS) =  F2(OFF+K)
+                     IMATDA(ID+K,IS) = IMATDA(ID+K,IS) + (-F2(OFF+K-1)) + F1(OFF+K)
+                  END DO
+                  OFF = OFF + LEN_SEG
+               END DO
+               IF (.NOT.FULL_SECT) THEN
+                  IMATLA(IDFIRST(1), IS) = 0.
+                  IMATUA(IDLAST(NSEG), IS) = 0.
+                  IMATRA(IDFIRST(1), IS) = IMATRA(IDFIRST(1), IS) + F1(0) * AC2(IIDM, IS, st_kc1)
+                  IMATRA(IDLAST(NSEG), IS) = IMATRA(IDLAST(NSEG), IS) - F2(ND) * AC2(IIDP, IS, st_kc1)
+               END IF
+            ELSE
+               OFF = 0
+               DO ISEG = 1, NSEG
+                  LEN_SEG = IDLAST(ISEG) - IDFIRST(ISEG) + 1
+                  ID = IDFIRST(ISEG) - 1
+                  !$OMP SIMD
+                  DO K = 1, LEN_SEG
+                     IMATLA(ID+K,IS) = IMATLA(ID+K,IS) - F1(OFF+K-1)
+                     IMATUA(ID+K,IS) = IMATUA(ID+K,IS) + F2(OFF+K)
+                     IMATDA(ID+K,IS) = IMATDA(ID+K,IS) + (-F2(OFF+K-1)) + F1(OFF+K)
+                  END DO
+                  OFF = OFF + LEN_SEG
+               END DO
+               IF (.NOT.FULL_SECT) THEN
+                  IMATLA(IDFIRST(1), IS) = IMATLA(IDFIRST(1), IS) + F1(0)
+                  IMATUA(IDLAST(NSEG), IS) = IMATUA(IDLAST(NSEG), IS) - F2(ND)
+                  IMATRA(IDFIRST(1), IS) = IMATRA(IDFIRST(1), IS) + F1(0) * AC2(IIDM, IS, st_kc1)
+                  IMATRA(IDLAST(NSEG), IS) = IMATRA(IDLAST(NSEG), IS) - F2(ND) * AC2(IIDP, IS, st_kc1)
+               END IF
             END IF
-         END IF
-      END DO
+         END DO
+      END IF
    ELSE IF (FULCIR .AND. WINDOW%exact_sector .AND. .NOT.KEEP_TRAN) THEN
 !     On a full circle with one contiguous sector per frequency, every
 !     interior bin has active neighbours on both sides and shares its right

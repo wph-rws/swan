@@ -55,6 +55,13 @@ module swan_spectral_grid
 !     (set by SWPSEL and SwanSweepSel). A routine that wants to step over
 !     the sector without a look at ANYBIN must ask this first.
       logical :: exact_sector = .false.
+!     Whether all frequencies 1..MSC share the same non-empty direction range
+!     IDCMIN(1)..IDCMAX(1) (always true without a current when IDTOT > 0),
+!     together with its 1 or 2 contiguous direction segments in sweep order.
+      logical :: same_range = .false.
+      integer :: nseg = 0
+      integer :: seg_first(2) = 1
+      integer :: seg_last(2) = 0
    end type spectral_window_t
 
 !     MSC : number of frequencies

@@ -410,6 +410,31 @@ subroutine SwanSweepSel (WINDOW, anybin, idtot, isslow, istot, cax, cay, rdx, rd
 
    enddo
 
+   ! Record whether every frequency shares the same non-empty directional
+   ! range and precompute its one or two contiguous segments once here, so
+   ! downstream source and transport routines do not repeat that lookup
+   ! inside their frequency loops.
+   WINDOW%same_range = .false.
+   WINDOW%nseg = 0
+   WINDOW%seg_first = 1
+   WINDOW%seg_last = 0
+   if ( WINDOW%ISSTOP == MSC .and. idtot > 0 ) then
+      if ( WINDOW%IDCMIN(1) <= WINDOW%IDCMAX(1) ) then
+         WINDOW%same_range = .true.
+         do is = 2, MSC
+            if ( WINDOW%IDCMIN(is) /= WINDOW%IDCMIN(1) .or. &
+                 WINDOW%IDCMAX(is) /= WINDOW%IDCMAX(1) ) then
+               WINDOW%same_range = .false.
+               exit
+            endif
+         enddo
+         if ( WINDOW%same_range ) then
+            call direction_segments(WINDOW%IDCMIN(1), WINDOW%IDCMAX(1), &
+               WINDOW%nseg, WINDOW%seg_first, WINDOW%seg_last)
+         endif
+      endif
+   endif
+
 end subroutine SwanSweepSel
 
 end module swan_sweep_sel
