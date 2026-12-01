@@ -714,6 +714,14 @@ if( BUILD_TESTING )
             ${CMAKE_SOURCE_DIR}/tests/test_dia_current_rotation.py -q
   )
 
+  add_test(
+    NAME speed_routes
+    COMMAND ${CMAKE_COMMAND} -E env ${SWAN_PYTEST_ENVIRONMENT}
+            ${Python3_EXECUTABLE} -m pytest
+            ${CMAKE_SOURCE_DIR}/tests/test_speed_routes.py -q
+  )
+  set_tests_properties( speed_routes PROPERTIES RUN_SERIAL TRUE TIMEOUT 300 )
+
   # SWMAIN sets abrupt underflow, and only the run time shows when that is
   # lost. This shows it in the output: the source terms of a test point hold
   # subnormal numbers when the run computes with gradual underflow.
