@@ -3253,6 +3253,7 @@ SUBROUTINE SWCAP8 (SPCDIR, SPCSIG, KWAVE, AC2, WINDOW, ETOT, IMATDA, IMATRA, PLW
    USE swan_math_constants
    USE swan_test_output
    USE swan_diagnostics_level
+   USE swan_budget_points, ONLY: BUDGET_AT
    USE SdsBabanin
 
    IMPLICIT NONE(TYPE, EXTERNAL)
@@ -3343,7 +3344,10 @@ SUBROUTINE SWCAP8 (SPCDIR, SPCSIG, KWAVE, AC2, WINDOW, ETOT, IMATDA, IMATRA, PLW
 !     REAL              :: CPOW, CTOT, GAMMAF
 !     REAL              :: BINSIZE
 
-   REAL, ALLOCATABLE :: WCAP(:)
+   REAL              :: WCAP(MSC)
+   REAL              :: DDIR_2PI, INV_2PI, WCAP_IS
+   INTEGER           :: NSEG, ISEG, IDFIRST(2), IDLAST(2), DLO, DHI
+   LOGICAL           :: DO_BUDGET
 
 !     REAL              :: B, P, BRKD, FBR
 !     REAL              :: PWCAP1, PWCAP2, PWCAP9, PWCAP10, PWCAP11
@@ -3396,16 +3400,27 @@ SUBROUTINE SWCAP8 (SPCDIR, SPCSIG, KWAVE, AC2, WINDOW, ETOT, IMATDA, IMATRA, PLW
       IF (ACTOT.LE.0.) RETURN
       IF (EDRKTOT.LE.0.) RETURN
 
-      ALLOCATE ( WCAP(MSC))
-
-      DO  IS = 1, MSC
-         EDENS(IS) = 0.
-         DO  ID = 1, MDC
-            EDENS(IS) = EDENS(IS) + SPCSIG(IS) * AC2(ID,IS,IGP)
+!     Reuse the raw directional action sum WCAP_WORKSPACE%integral_terms(IS,2)
+!     computed in SINTGRL instead of re-summing AC2(1:MDC,IS,IGP) per visit.
+!     WCAP(MSC) is an automatic stack array to avoid heap traffic on every point.
+      DDIR_2PI = DDIR * (2.0 * PI)
+      INV_2PI  = 1.0 / (2.0 * PI)
+      IF (ALLOCATED(WCAP_WORKSPACE%integral_terms)) THEN
+         !$OMP SIMD
+         DO IS = 1, MSC
+            EDENS(IS) = WCAP_WORKSPACE%integral_terms(IS,2) * SPCSIG(IS) * DDIR_2PI
+            FREQ(IS)  = SPCSIG(IS) * INV_2PI
          END DO
-         EDENS(IS)=EDENS(IS)*DDIR*(2.0*PI) ! multiply by 2pi, so it is m^2/Hz not m^2/(radHz)
-         FREQ(IS)=SPCSIG(IS)/(2.0*PI) ! divide by 2pi, so it is Hz not radHz
-      END DO
+      ELSE
+         DO IS = 1, MSC
+            EDENS(IS) = 0.
+            DO ID = 1, MDC
+               EDENS(IS) = EDENS(IS) + SPCSIG(IS) * AC2(ID,IS,IGP)
+            END DO
+            EDENS(IS) = EDENS(IS) * DDIR_2PI
+            FREQ(IS)  = SPCSIG(IS) * INV_2PI
+         END DO
+      END IF
 
       ! BEGIN Calculations for ANAR
       !
@@ -3419,9 +3434,7 @@ SUBROUTINE SWCAP8 (SPCDIR, SPCSIG, KWAVE, AC2, WINDOW, ETOT, IMATDA, IMATRA, PLW
       ! At revision 358, we have 2a commented and 2b used...but ANAR is
       ! At revision >358, we use (3) here , thus no longer wasting compu
 
-      DO  IS = 1, MSC
-         ANAR(IS)=1.0
-      END DO
+      ANAR(1:MSC) = 1.0
 
       ! END  Calculations for ANAR
 !
@@ -3430,51 +3443,89 @@ SUBROUTINE SWCAP8 (SPCDIR, SPCSIG, KWAVE, AC2, WINDOW, ETOT, IMATDA, IMATRA, PLW
 
       CALL CALC_SDS(MSC,EDENS,FREQ,WCAP,ANAR,TESTFL,KWAVE,CGO)
 
-!       DO IS=1, ISSTOP
-!            WCAP(IS) = C_K(IS) * SIGM_10 * (KWAVE(IS,1) / KM_WAM)
-!       END DO
-!
-!
-! calculate stress (test point only)
-!NRL      IF(TESTFL)THEN
-!NRL         TAUX=0.0
-!NRL         TAUY=0.0
-!NRL         ENCHECK=0.0
-!NRL         DO  IS = 1, MSC
-!NRL            CINV=KWAVE(IS,1)/SPCSIG(IS)
-!NRL            do ID = 1, MDC
-!NRL               CTH = SPCDIR(ID,2) ! new local variable = cos(theta)
-!NRL               STH = SPCDIR(ID,3) ! new local variable = sin(theta)
-!NRL               EN=SPCSIG(IS)*AC2(ID,IS,KCGRD(1))
-!NRL               TAUX   =TAUX +CTH*CINV*WCAP(IS)*EN*DDIR*FRINTF*SPCSIG(IS)
-!NRL               TAUY   =TAUY +STH*CINV*WCAP(IS)*EN*DDIR*FRINTF*SPCSIG(IS)
-!NRL               ENCHECK=ENCHECK+                EN*DDIR*FRINTF*SPCSIG(IS)
-!NRL            end do
-!NRL         end do
-!NRL         TAUX=TAUX*PWIND(17)*GRAV
-!NRL         TAUY=TAUY*PWIND(17)*GRAV
-!NRL         WRITE(*,*)'SWCAP: TAUX,TAUY,HM0 = ',TAUX,TAUY,(4*SQRT(ENCHECK))
-!NRL      ENDIF
-!
-! Fill the diagonal of the matrix and the PLWCAP-array
+! Fill the diagonal of the matrix and the PLWCAP-array.
+! Fast path skips DISSC1 writes when BUDGET_AT(IGP) is false, hoists cached
+! WINDOW%same_range segments outside DO IS, and walks contiguous direction
+! segments in SIMD. The ELSE branch stays for test points.
 
-      DO IS=1, WINDOW%ISSTOP
+      IF (.NOT.TESTFL) THEN
+         DO_BUDGET = BUDGET_AT(IGP)
+         IF (WINDOW%same_range) THEN
+            NSEG = WINDOW%nseg
+            IDFIRST = WINDOW%seg_first
+            IDLAST = WINDOW%seg_last
+            IF (DO_BUDGET) THEN
+               DO IS = 1, WINDOW%ISSTOP
+                  WCAP_IS = WCAP(IS)
+                  DO ISEG = 1, NSEG
+                     !$OMP SIMD
+                     DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                        IMATDA(ID,IS)   = IMATDA(ID,IS)   + WCAP_IS
+                        DISSC1(ID,IS,1) = DISSC1(ID,IS,1) + WCAP_IS
+                     END DO
+                  END DO
+               END DO
+            ELSE
+               DO IS = 1, WINDOW%ISSTOP
+                  WCAP_IS = WCAP(IS)
+                  DO ISEG = 1, NSEG
+                     !$OMP SIMD
+                     DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                        IMATDA(ID,IS) = IMATDA(ID,IS) + WCAP_IS
+                     END DO
+                  END DO
+               END DO
+            END IF
+         ELSE
+            DO IS = 1, WINDOW%ISSTOP
+               DLO = WINDOW%IDCMIN(IS)
+               DHI = WINDOW%IDCMAX(IS)
+               IF (DHI.LT.DLO) CYCLE
+               IF (DHI - DLO + 1 .GE. MDC) THEN
+                  NSEG = 1
+                  IDFIRST(1) = 1
+                  IDLAST(1) = MDC
+               ELSE IF (DLO.GE.1 .AND. DHI.LE.MDC) THEN
+                  NSEG = 1
+                  IDFIRST(1) = DLO
+                  IDLAST(1) = DHI
+               ELSE
+                  CALL direction_segments(DLO, DHI, NSEG, IDFIRST, IDLAST)
+               END IF
+               WCAP_IS = WCAP(IS)
+               IF (DO_BUDGET) THEN
+                  DO ISEG = 1, NSEG
+                     !$OMP SIMD
+                     DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                        IMATDA(ID,IS)   = IMATDA(ID,IS)   + WCAP_IS
+                        DISSC1(ID,IS,1) = DISSC1(ID,IS,1) + WCAP_IS
+                     END DO
+                  END DO
+               ELSE
+                  DO ISEG = 1, NSEG
+                     !$OMP SIMD
+                     DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                        IMATDA(ID,IS) = IMATDA(ID,IS) + WCAP_IS
+                     END DO
+                  END DO
+               END IF
+            END DO
+         END IF
+      ELSE
+         DO IS = 1, WINDOW%ISSTOP
 
-!         Only fill the values for the current sweep
+!            Only fill the values for the current sweep
 
-         DO IDDUM = WINDOW%IDCMIN(IS), WINDOW%IDCMAX(IS)
-            ID = IDDUM
-            IF (ID.LT.1) ID = ID + MDC
-            IF (ID.GT.MDC) ID = ID - MDC
-            IMATDA(ID,IS)   = IMATDA(ID,IS)   + WCAP(IS)
-            DISSC1(ID,IS,1) = DISSC1(ID,IS,1) + WCAP(IS)
-            IF (TESTFL) PLWCAP(ID,IS,IPTST) = -1.*(WCAP(IS))
+            DO IDDUM = WINDOW%IDCMIN(IS), WINDOW%IDCMAX(IS)
+               ID = IDDUM
+               IF (ID.LT.1) ID = ID + MDC
+               IF (ID.GT.MDC) ID = ID - MDC
+               IMATDA(ID,IS)   = IMATDA(ID,IS)   + WCAP(IS)
+               DISSC1(ID,IS,1) = DISSC1(ID,IS,1) + WCAP(IS)
+               IF (TESTFL) PLWCAP(ID,IS,IPTST) = -1.*(WCAP(IS))
+            END DO
          END DO
-      END DO
-
-! Calculations complete
-
-      DEALLOCATE (WCAP)
+      END IF
 
    END ASSOCIATE
    RETURN

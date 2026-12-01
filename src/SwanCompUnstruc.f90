@@ -464,8 +464,8 @@ subroutine SwanCompUnstruc ( ac2, ac1, compda, spcsig, spcdir, xytst, cross, it,
 
    if ( IWIND == 8 ) then
       istat = 0
-      allocate(memsina(MDC,MSC,nverts), stat = istat)
-      if ( istat == 0 ) allocate(memsinb(MDC,MSC,nverts), stat = istat)
+      allocate(memsina(0,0,0))
+      allocate(memsinb(MDC,MSC,nverts), stat = istat)
       if ( istat /= 0 ) then
          call msgerr ( 4, 'Allocation problem in SwanCompUnstruc: array memsin ' )
          return
@@ -900,7 +900,6 @@ subroutine SwanCompUnstruc ( ac2, ac1, compda, spcsig, spcdir, xytst, cross, it,
          if ( IBRAG == 3 ) membrg(1:MDC,1:MSC,kvert) = 0.
          if ( IQCM   > 0 ) memqcm(1:MDC,1:MSC,kvert) = 0.
          if ( IWIND == 8 ) then
-            memsina(1:MDC,1:MSC,kvert) = 0.
             memsinb(1:MDC,1:MSC,kvert) = 0.
          endif
          if ( ISURF > 0 .and. IGEN == 4 ) memqcb(1:MDC,1:MSC,kvert) = 0.

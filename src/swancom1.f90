@@ -1354,9 +1354,12 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
 
    IF ( IWIND.EQ.8 ) THEN
 !        *** prior to every iteration full directional domain ***
+!        Linear wind input (SWIND0_NRL) is merged into MEMSINB inside
+!        SWIND_DBYB via a local 2D buffer in SOURCE, so MEMSINA does not
+!        need a 3D grid-sized allocation.
       ISTAT=0
-      ALLOCATE(MEMSINA(MDC,MSC,MCGRD),STAT=ISTAT)
-      IF (ISTAT.EQ.0) ALLOCATE(MEMSINB(MDC,MSC,MCGRD),STAT=ISTAT)
+      ALLOCATE(MEMSINA(0,0,0))
+      ALLOCATE(MEMSINB(MDC,MSC,MCGRD),STAT=ISTAT)
       IF ( ISTAT.NE.0 ) THEN
          CHARS(1) = NUMSTR(ISTAT,RNAN,'(I6)')
          CALL TXPBLA(CHARS(1),IF1,IL1)
@@ -1439,7 +1442,6 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
    IF ( IBRAG.EQ.3 ) MEMBRG = 0.
    IF ( IQCM .GT.0 ) MEMQCM = 0.
    IF ( ISURF.GT.0 .AND. IGEN.EQ.4 ) MEMQCB = 0.
-   IF ( IWIND.EQ.8 ) MEMSINA = 0.
    IF ( IWIND.EQ.8 ) MEMSINB = 0.
    IF ( LSETUP.GT.0 ) SETPDA = 0.
 
@@ -1946,7 +1948,6 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
          DO IP = I1GRD,I2GRD
             DO ISC = 1,MSC
                DO IDC = 1,MDC
-                  MEMSINA(IDC,ISC,IP)=0.
                   MEMSINB(IDC,ISC,IP)=0.
                END DO
             END DO
@@ -8409,30 +8410,14 @@ SUBROUTINE SOURCE (ITER, IX, IY, SWPDIR, KWAVE, SPCSIG, ECOS, ESIN, AC2, DEP2, I
    IF (timing_enabled) CALL SWTSTO(131)
 !
    IF (timing_enabled) CALL SWTSTA(132)
-   IF ( IWIND .GE. 3 &
-      ) THEN
+   IF ( IWIND .GE. 3 .AND. IWIND .NE. 8 ) THEN
 
 !       *** linear wind input according to Cavaleri and Malanotte ***
 !       *** Rizolli (1981) for a third generation mode of SWAN    ***
 
       IF (PWIND(31) .GT. 1.E-20) THEN
-         IF ( IWIND.NE.8 ) THEN
-            CALL SWIND0 (WINDOW, SPCSIG, THETAW, ANYWND, UFRIC, POINT_INTEGRALS%fpm, &
-                  TEST_OUTPUT%plwnds, IMATRA, SPCDIR, SOURCE_BUDGET%genc0, KWAVE, AICELOC, IGP, TESTFL, IPTST)
-         ELSE
-            IF ( SWPDIR .EQ. 1 .OR. &
-               (SWPDIR .EQ. 2 .AND. IX .EQ. 1) .OR. &
-               (SWPDIR .EQ. 3 .AND. IY .EQ. 1) .OR. &
-               (SWPDIR .EQ. 4 .AND. (IX.EQ.MXC .AND. IY.EQ.1)) ) &
-               CALL SWIND0_NRL (SPCSIG  ,THETAW  ,ANYWND  , &
-               UFRIC   ,POINT_INTEGRALS%fpm     ,MEMSINA , &
-               SPCDIR  ,KWAVE   , IGP, TESTFL)
-
-!       *** get source term value of array MEMSINA for the bin that  ***
-!       *** falls within a sweep and store in right hand side IMATRA ***
-
-            CALL FILSIN(MEMSINA, WINDOW, IMATRA, ANYWND, TEST_OUTPUT%plwnds, SOURCE_BUDGET%genc0, AICELOC, IGP, TESTFL, IPTST)
-         ENDIF
+         CALL SWIND0 (WINDOW, SPCSIG, THETAW, ANYWND, UFRIC, POINT_INTEGRALS%fpm, &
+               TEST_OUTPUT%plwnds, IMATRA, SPCDIR, SOURCE_BUDGET%genc0, KWAVE, AICELOC, IGP, TESTFL, IPTST)
       ENDIF
    ENDIF
 
@@ -8468,19 +8453,36 @@ SUBROUTINE SOURCE (ITER, IX, IY, SWPDIR, KWAVE, SPCSIG, ECOS, ESIN, AC2, DEP2, I
 
 !       *** wind according to Rogers et al. (JTECH 2012)
 !           based on work of Donelan, Babanin, Tsagareli and others
+!       *** Linear wind input (SWIND0_NRL) and exponential wind input
+!           (SWIND_DBYB) are computed together on the same sweep condition,
+!           merged into MEMSINB, and applied once per sweep by FILSIN.
 
-      IF ( SWPDIR .EQ. 1 .OR. &
-         (SWPDIR .EQ. 2 .AND. IX .EQ. 1) .OR. &
-         (SWPDIR .EQ. 3 .AND. IY .EQ. 1) .OR. &
-         (SWPDIR .EQ. 4 .AND. (IX.EQ.MXC .AND. IY.EQ.1)) ) &
-         CALL SWIND_DBYB (SPCSIG  ,THETAW  ,KWAVE  ,MEMSINA , &
-         MEMSINB ,AC2     ,UFRIC  ,POINT_INTEGRALS%wind10  , &
-         SPCDIR  ,ANYWND  ,CGO    ,POINT_INTEGRALS%zelen   ,IGP, st_n, TESTFL, RDFSIN)
+      BLOCK
+         REAL :: SINA_LOC(MDC,MSC), TAUX_LIN, TAUY_LIN
+         LOGICAL :: HAS_SINA, DO_ST6_WIND
 
-!       *** get source term value of array MEMSINB for the bin that  ***
-!       *** falls within a sweep and store in right hand side IMATRA ***
+         DO_ST6_WIND = ( SWPDIR .EQ. 1 .OR. &
+            (SWPDIR .EQ. 2 .AND. IX .EQ. 1) .OR. &
+            (SWPDIR .EQ. 3 .AND. IY .EQ. 1) .OR. &
+            (SWPDIR .EQ. 4 .AND. (IX.EQ.MXC .AND. IY.EQ.1)) )
+         IF (DO_ST6_WIND) THEN
+            HAS_SINA = (PWIND(31) .GT. 1.E-20)
+            IF (HAS_SINA) THEN
+               CALL SWIND0_NRL (SPCSIG, THETAW, ANYWND, UFRIC, &
+                  POINT_INTEGRALS%fpm, SINA_LOC, TAUX_LIN, TAUY_LIN, &
+                  SPCDIR, KWAVE, IGP, TESTFL)
+            ELSE
+               TAUX_LIN = 0.0
+               TAUY_LIN = 0.0
+            END IF
+            CALL SWIND_DBYB (SPCSIG, THETAW, KWAVE, SINA_LOC, HAS_SINA, &
+               TAUX_LIN, TAUY_LIN, MEMSINB, AC2, UFRIC, &
+               POINT_INTEGRALS%wind10, SPCDIR, ANYWND, CGO, &
+               POINT_INTEGRALS%zelen, IGP, st_n, TESTFL, RDFSIN)
+         END IF
 
-      CALL FILSIN(MEMSINB, WINDOW, IMATRA, ANYWND, TEST_OUTPUT%plwnds, SOURCE_BUDGET%genc0, AICELOC, IGP, TESTFL, IPTST)
+         CALL FILSIN(MEMSINB, WINDOW, IMATRA, ANYWND, TEST_OUTPUT%plwnds, SOURCE_BUDGET%genc0, AICELOC, IGP, TESTFL, IPTST)
+      END BLOCK
 
    END IF
    IF (timing_enabled) CALL SWTSTO(132)
@@ -8504,11 +8506,11 @@ SUBROUTINE SOURCE (ITER, IX, IY, SWPDIR, KWAVE, SPCSIG, ECOS, ESIN, AC2, DEP2, I
                TESTFL, IPTST, TEST_OUTPUT%plswel, IGP)
       ELSE IF (ROGERS) THEN
          CALL SSWELL_ROGERS (SPCSIG, KWAVE, WINDOW, SOURCE_BUDGET%dissc1, POINT_INTEGRALS%etot, &
-               IMATDA, URMSTOP(IGP), GRAV, PWIND(9), MDC, TESTFL, IPTST, TEST_OUTPUT%plswel, CGO, CDSV, FESWELL)
+               IMATDA, URMSTOP(IGP), GRAV, PWIND(9), MDC, TESTFL, IPTST, TEST_OUTPUT%plswel, CGO, CDSV, FESWELL, IGP)
       ELSE IF (ARDHUIN) THEN
          CALL SSWELL_ARDHUIN (SPCSIG, THETAW, KWAVE, WINDOW, SOURCE_BUDGET%dissc1, &
                POINT_INTEGRALS%etot, IMATDA, SPCDIR, UFRIC, URMSTOP(IGP), GRAV, PWIND(9), TESTFL, &
-               IPTST, TEST_OUTPUT%plswel, MDC, CGO, CDSV)
+               IPTST, TEST_OUTPUT%plswel, MDC, CGO, CDSV, IGP)
       ELSE
          CALL MSGERR(4,' Sswell must be defined! ')
 !           note that CGO is for diagnostic purposes only, may be omitted

@@ -3,7 +3,8 @@
 MODULE SDSBABANIN
    USE swan_service_interfaces, ONLY: STRACE
    use swan_output_variables, only: UST
-   use swan_spectral_grid, only: spectral_window_t
+   use swan_spectral_grid, only: spectral_window_t, direction_segments
+   use swan_budget_points, only: BUDGET_AT
    use swan_time, only: CHTIME
    IMPLICIT NONE(TYPE, EXTERNAL)
 
@@ -133,123 +134,116 @@ SUBROUTINE CALC_SDS(NFREQ,EDENS,F,KDS,ANAR_IN,TESTFL,KWAVE,CG)
    ! every grid point, so heap traffic must stay out of it
    REAL              ::  NDEDENS(NFREQ)
    ! NDEDENS(f)=DEDENS(f)/EDENST(f)
-   REAL              ::  DEDENS(NFREQ) ! DEDENS(f)=EDENS(f)-EDENST(f)
-   REAL              ::  EDENST(NFREQ) ! E(f) threshold for breaking
-   REAL              ::  T1(NFREQ) ! inherent dissipation/E(f)
-   REAL              ::  T2(NFREQ) ! induced dissipation/E(f)
-   REAL              ::  ANAR(NFREQ)
-   ! ANAR = directional narrowness as defined in Babanin publications
-   REAL              ::  ADF(NFREQ) ! temporary array
-   REAL              :: ASUM ! temporary variable for integration
-   REAL              :: BNT
-   ! BNT is an empirical coefficient related to the spectral density in the
-   ! saturation range (Babanin et al 2007)
-   INTEGER           :: IS ! counter
-   ! *_INT: integrated values (for test output only)
-   ! IMAX,I3FP, fp,  FD(:) re: T1 and T2 at 3fp (for test output only)
-   REAL ::  ELIM ! needed for UPWARDS=.FALSE.
-   REAL ::  CTMP1 ! temporary variable
+   REAL              ::  POW1(NFREQ) ! NDEDENS**P1SDS
+   REAL              ::  ADF(NFREQ) ! NDEDENS**P2SDS (for T2 cumulative sum)
+   REAL              ::  ASUM ! temporary variable for integration
+   REAL              ::  BNT
+   INTEGER           ::  IS ! counter
+   REAL              ::  CTMP1, K_IS, EDENST_IS, DED_IS, ND_IS, X2, T1_IS
 
    ! ------- START SUBROUTINE -------------------------------------------------
 
-   BNT=(0.035**2) !  Bnt value given by Babanin et al (2007)
+   BNT = (0.035**2) ! Bnt value given by Babanin et al (2007)
 
-   ! --------------------------------------------------------------------------
-   ! get a1 and a2 as a function of U/cp
-   ! --------------------------------------------------------------------------
-   !
-   ! needed: A(f), see Young and Babanin eq 19.
-   ! Originally, it was read in and applied, but per recommendation by Alex
-   ! that A(f) is unnecessary/obsolete, I set it to 1.0 here:
-   ANAR=1.0 ! option 1
-!   ANAR=ANAR_IN ! option 2
-
-   ! (point output write location 1)
-   !IF(TESTFL)WRITE(*,*)'calc_Sds : a1,a2 = ',A1SDS,A2SDS
-
-!   new calculation, depends on k and Cg instead of f :
-   CTMP1=2.0*PI*BNT
-   DO IS=1,NFREQ
-      EDENST(IS)=CTMP1/(CG(IS,1)*KWAVE(IS,1)**3)
-   END DO
-!   potential optimization: if ANAR is always unity, then EDENST does not vary
-!     with time step and only needs to be calculated once, rather than every
-!     time this routine is called.
-
-   DEDENS=EDENS-EDENST ! matrix operation
-
-   ! if DEDENS < 0 set to zero
-   DEDENS=MAX(0.0,DEDENS)
-
-! notes: Mar 22 2011, Stefan has noticed sensitivity to ELIM.  (this variable
-!   only applies to concave down case). I have experimented with ELIM=0.0 and
-!   noticed no sensitivity for the U10=12 m/s point model case.
-!
-! ELIM is needed for "concave down"
-!   ELIM=maxval(Edens)*1.0e-5 ! option 1
-   ELIM=0.0 ! option 2
-
-!   See notes above re: UPWARDS
-
-   IF(UPWARDS)THEN
-      NDEDENS(1:NFREQ)=DEDENS(1:NFREQ)/EDENST(1:NFREQ)
+   ! ANAR is fixed to 1.0 in this version (see Rogers et al. 2012 notes above),
+   ! so we skip storing and multiplying by an array of ones.
+   ! Compute threshold EDENST, excess DEDENS and normalized excess NDEDENS in
+   ! one SIMD pass.
+   CTMP1 = 2.0 * PI * BNT
+   IF (UPWARDS) THEN
+      !$OMP SIMD PRIVATE(K_IS, EDENST_IS, DED_IS)
+      DO IS = 1, NFREQ
+         K_IS = KWAVE(IS,1)
+         EDENST_IS = CTMP1 / (CG(IS,1) * (K_IS * K_IS * K_IS))
+         DED_IS = MAX(0.0, EDENS(IS) - EDENST_IS)
+         NDEDENS(IS) = MAX(0.0, DED_IS / EDENST_IS)
+      END DO
    ELSE
-      DO IS=1,NFREQ
-         IF(EDENS(IS).GT.ELIM)THEN
-            NDEDENS(IS)=DEDENS(IS)/EDENS(IS)
-         ELSE
-            NDEDENS(IS)=0.0
-         END IF
-      ENDDO
-   ENDIF
+      !$OMP SIMD PRIVATE(K_IS, EDENST_IS, DED_IS)
+      DO IS = 1, NFREQ
+         K_IS = KWAVE(IS,1)
+         EDENST_IS = CTMP1 / (CG(IS,1) * (K_IS * K_IS * K_IS))
+         DED_IS = MAX(0.0, EDENS(IS) - EDENST_IS)
+         NDEDENS(IS) = MERGE(MAX(0.0, DED_IS / MAX(EDENS(IS), 1.0E-30)), 0.0, EDENS(IS) .GT. 0.0)
+      END DO
+   END IF
 
-   NDEDENS=MAX(0.0,NDEDENS)
-   ! --------------------------------------------------------------------------
-   !                      calculate T1
-   !  -------------------------------------------------------------------------
-
-   DO  IS=1,NFREQ
-      T1(IS)=A1SDS*F(IS)*ANAR(IS)*NDEDENS(IS)**P1SDS
-   END DO
-
-   ! --------------------------------------------------------------------------
-   !                      calculate  T2  an integration from fp to f
-   ! --------------------------------------------------------------------------
-   !
-   ! Note that we do not worry about starting at fp (which can be difficult to
-   !  define), since stuff below fp is typically not breaking, so it is not
-   !  part of the calculation anyway.
-
-   IF(A2SDS.GT.0.)THEN
-      ! Upstream computes ADF again for every IS and integrates it from 1
-      ! to IS with INTEGRATE: NFREQ**2/2 powers at every grid point visit.
-      ! Here ADF is computed once and the same trapezoidal rule is kept as
-      ! a running sum. The terms are added in the same order, but the last
-      ! bits differ from upstream: at -O3 gfortran vectorises the ADF loop
-      ! with libmvec's vector powf, which rounds about 5% of results one ulp
-      ! differently from the scalar powf of the remainder loop, and which
-      ! element takes which path depends on the loop length, which was IS
-      ! and is now NFREQ.
-      DO IS=1,NFREQ
-         ADF(IS)=ANAR(IS)*NDEDENS(IS)**P2SDS
-      ENDDO
-      ASUM=0.0
-      T2(1)=0.0
-      DO IS=2,NFREQ
-         ASUM=ASUM+.5*(ADF(IS-1)+ADF(IS))*(F(IS)-F(IS-1))
-         T2(IS)=A2SDS*ASUM
-      ENDDO
+   ! Evaluate NDEDENS**P1SDS. Standard ST6 uses small integer exponents (4.0 in
+   ! Rogers et al. 2012 and Zieger et al. 2015), where explicit multiplication
+   ! avoids general powf calls.
+   IF (P1SDS .EQ. 4.0) THEN
+      !$OMP SIMD PRIVATE(X2)
+      DO IS = 1, NFREQ
+         X2 = NDEDENS(IS) * NDEDENS(IS)
+         POW1(IS) = X2 * X2
+      END DO
+   ELSE IF (P1SDS .EQ. 2.0) THEN
+      !$OMP SIMD
+      DO IS = 1, NFREQ
+         POW1(IS) = NDEDENS(IS) * NDEDENS(IS)
+      END DO
+   ELSE IF (P1SDS .EQ. 1.0) THEN
+      POW1(1:NFREQ) = NDEDENS(1:NFREQ)
+   ELSE IF (P1SDS .EQ. 3.0) THEN
+      !$OMP SIMD PRIVATE(ND_IS)
+      DO IS = 1, NFREQ
+         ND_IS = NDEDENS(IS)
+         POW1(IS) = (ND_IS * ND_IS) * ND_IS
+      END DO
    ELSE
-      T2=0.
-   ENDIF
+      !$OMP SIMD
+      DO IS = 1, NFREQ
+         POW1(IS) = NDEDENS(IS)**P1SDS
+      END DO
+   END IF
 
-   T1=MAX(0.0,T1)
-   IF(A2SDS.GT.0.)THEN
-      T2=MAX(0.0,T2)
-      KDS=(T1+T2)
+   ! --------------------------------------------------------------------------
+   !                      calculate T1 and cumulative T2
+   ! --------------------------------------------------------------------------
+   IF (A2SDS .GT. 0.) THEN
+      ! Reuse POW1 directly when P2SDS == P1SDS (the standard ST6 setting);
+      ! otherwise apply the same small-integer-power specialisation for P2SDS.
+      IF (P2SDS .EQ. P1SDS) THEN
+         ADF(1:NFREQ) = POW1(1:NFREQ)
+      ELSE IF (P2SDS .EQ. 4.0) THEN
+         !$OMP SIMD PRIVATE(X2)
+         DO IS = 1, NFREQ
+            X2 = NDEDENS(IS) * NDEDENS(IS)
+            ADF(IS) = X2 * X2
+         END DO
+      ELSE IF (P2SDS .EQ. 2.0) THEN
+         !$OMP SIMD
+         DO IS = 1, NFREQ
+            ADF(IS) = NDEDENS(IS) * NDEDENS(IS)
+         END DO
+      ELSE IF (P2SDS .EQ. 1.0) THEN
+         ADF(1:NFREQ) = NDEDENS(1:NFREQ)
+      ELSE IF (P2SDS .EQ. 3.0) THEN
+         !$OMP SIMD PRIVATE(ND_IS)
+         DO IS = 1, NFREQ
+            ND_IS = NDEDENS(IS)
+            ADF(IS) = (ND_IS * ND_IS) * ND_IS
+         END DO
+      ELSE
+         !$OMP SIMD
+         DO IS = 1, NFREQ
+            ADF(IS) = NDEDENS(IS)**P2SDS
+         END DO
+      END IF
+
+      ASUM = 0.0
+      KDS(1) = MAX(0.0, A1SDS * F(1) * POW1(1))
+      DO IS = 2, NFREQ
+         ASUM = ASUM + 0.5 * (ADF(IS - 1) + ADF(IS)) * (F(IS) - F(IS - 1))
+         T1_IS = MAX(0.0, A1SDS * F(IS) * POW1(IS))
+         KDS(IS) = T1_IS + MAX(0.0, A2SDS * ASUM)
+      END DO
    ELSE
-      KDS=T1
-   ENDIF
+      !$OMP SIMD
+      DO IS = 1, NFREQ
+         KDS(IS) = MAX(0.0, A1SDS * F(IS) * POW1(IS))
+      END DO
+   END IF
 
   ! (test output for NRL purposes)
 !NRL    IF(TESTFL)THEN
@@ -288,7 +282,7 @@ SUBROUTINE CALC_SDS(NFREQ,EDENS,F,KDS,ANAR_IN,TESTFL,KWAVE,CG)
 END SUBROUTINE CALC_SDS
 
  !****************************************************************************
-SUBROUTINE SWIND_DBYB ( SPCSIG,THETAW,KWAVE,MEMSINA,MEMSINB, &
+SUBROUTINE SWIND_DBYB ( SPCSIG,THETAW,KWAVE,SINA_LOC,HAS_SINA,TAUX_LIN,TAUY_LIN,MEMSINB, &
                         AC2,UFRIC,WIND10,SPCDIR,ANYWND,CG &
                        ,ZELEN,IGP,icmax, TESTFL, RDFSIN )
  !****************************************************************************
@@ -494,27 +488,25 @@ SUBROUTINE SWIND_DBYB ( SPCSIG,THETAW,KWAVE,MEMSINA,MEMSINB, &
    REAL    SPCDIR(MDC,6)
    REAL    SPCSIG(MSC)
    REAL    THETAW, KWAVE(MSC,icmax)
-   REAL    MEMSINA(MDC,MSC,MCGRD), MEMSINB(MDC,MSC,MCGRD)
+   REAL, INTENT(IN) :: SINA_LOC(MDC,MSC), TAUX_LIN, TAUY_LIN
+   LOGICAL, INTENT(IN) :: HAS_SINA
+   REAL    MEMSINB(MDC,MSC,MCGRD)
    REAL    UFRIC ,AC2(MDC,MSC,MCGRD) , WIND10
    REAL    CG(MSC,icmax)
    REAL    ZELEN(MCGRD)
    LOGICAL ANYWND(MDC)
 
    ! Local variables:
-   INTEGER ID    ,IS
-   REAL    SIGMA    ,SWINEB, CTW   ,STW   ,COSDIF
+   INTEGER ID    ,IS, NSEG_W, ISEG, WFIRST(2), WLAST(2)
+   LOGICAL IN_SEG
+   REAL    SIGMA    ,CTW   ,STW
    REAL    TEMP2 ,UoverC
    REAL    S_IN(MDC,MSC)
-   REAL    DMAX,AINV
-   ! Ktheta is like D(theta), except max value at each freq is unity
-   REAL    KTHETA(MSC,MDC)
-   REAL    ANAR(MSC),SIGDENS(MSC),SQRTBN(MSC),CINV(MSC)
-   REAL    GAMMAD,GDONEL,TEMP4,WPSI,TEMP5,TEMP6,BN
+   REAL    DMAX
+   REAL    SQRTBN(MSC), CINV(MSC)
+   REAL    COSDIF_V(MDC)
+   REAL    GAMMAD, TEMP4, WPSI, BN, SQRTBN_IS, FAC_IS, SCALE_IS, K_IS
    INTEGER, SAVE :: IENT = 0
-
-   REAL CINV2,CTH,STH
-   REAL TAUX_linear,TAUY_linear
-!NRL    REAL TAUX_tmp,TAUY_tmp,ENCHECK
    REAL ZE !roughness length
 
    IF (LTRACE) CALL STRACE (IENT,'SWIND_DBYB')
@@ -522,225 +514,165 @@ SUBROUTINE SWIND_DBYB ( SPCSIG,THETAW,KWAVE,MEMSINA,MEMSINB, &
    CTW   = COS(THETAW)
    STW   = SIN(THETAW)
 
-!   Calculate 1d spectrum E(sigma)
-   DO  IS = 1, MSC
-      SIGDENS(IS) = 0.
-      DO  ID = 1, MDC
-         SIGDENS(IS) = SIGDENS(IS) + SPCSIG(IS) * AC2(ID,IS,IGP)
-         KTHETA(IS,ID)=AC2(ID,IS,IGP)
+!   Compute SQRT(Bn(IS)) without building the transposed KTHETA(MSC,MDC) array.
+!   Upstream defines DMAX = max_d(AC2(d,IS,IGP)), KTHETA = AC2/DMAX,
+!   AINV = sum(KTHETA)*DDIR = (sum(AC2)/DMAX)*DDIR, and SIGDENS = sum(AC2)*SIG*DDIR.
+!   Therefore ANAR*SIGDENS = (1/AINV)*SIGDENS = DMAX*SIG algebraically (and 0
+!   when DMAX == 0), so only the directional maximum per frequency is needed.
+   DO IS = 1, MSC
+      DMAX = 0.0
+      !$OMP SIMD REDUCTION(MAX:DMAX)
+      DO ID = 1, MDC
+         DMAX = MAX(DMAX, AC2(ID,IS,IGP))
       END DO
-      SIGDENS(IS)=SIGDENS(IS)*DDIR ! units m^2/(radHz)
+      K_IS = KWAVE(IS,1)
+      BN = (DMAX * SPCSIG(IS)) * (K_IS * K_IS * K_IS) * CG(IS,1)
+      SQRTBN(IS) = SQRT(BN)
+      CINV(IS) = K_IS / SPCSIG(IS)
    END DO
 
-!   Calculate K(sigma,theta)
-   DO  IS = 1, MSC
-      DMAX=-1.0
-      DO  ID = 1, MDC
-         IF(KTHETA(IS,ID).GT.DMAX)DMAX=KTHETA(IS,ID)
-      END DO
-      IF(DMAX.EQ.0.0)THEN
-         ! a fix for freq bins (usually first two or so) that are empty
-         DMAX=1.0
-         DO  ID = 1, MDC
-            KTHETA(IS,ID)=1.0
-         END DO
-      ENDIF
-
-!      Optional: Calculate circular RMS directional spread (for comparison with
-!      AINV) :
-!      rmsdir(is)=kuik(ktheta(is,:),ddir,spcdir(:,2),spcdir(:,3),.true./.false)
-
-      DO  ID = 1, MDC
-         KTHETA(IS,ID)=KTHETA(IS,ID)/DMAX
-      END DO
+!   Find the contiguous ANYWND=.TRUE. segments (1 or 2 on a circle) so the
+!   positive wind-input loop only evaluates TANH on the wind-sector half of
+!   the circle rather than all MDC bins.
+   NSEG_W = 0
+   IN_SEG = .FALSE.
+   DO ID = 1, MDC
+      IF (ANYWND(ID)) THEN
+         IF (.NOT.IN_SEG) THEN
+            IF (NSEG_W .LT. 2) THEN
+               NSEG_W = NSEG_W + 1
+               WFIRST(NSEG_W) = ID
+               IN_SEG = .TRUE.
+            ELSE
+               WFIRST(1) = 1
+               WLAST(1) = MDC
+               NSEG_W = 1
+               IN_SEG = .FALSE.
+               EXIT
+            END IF
+         END IF
+         WLAST(NSEG_W) = ID
+      ELSE IF (IN_SEG) THEN
+         IN_SEG = .FALSE.
+      END IF
    END DO
 
-!   Calculate SQRT(Bn(IS))
-   DO IS=1,MSC
-      AINV=0.0
-      DO  ID = 1, MDC
-         AINV=AINV+KTHETA(IS,ID)*DDIR
-      END DO
-
-!   Optional: use RMSDIR in place of AINV: to see how to do this, read notes in
-!      rev 622 and prior
-
-      ANAR(IS)=1.0/AINV
-      BN=ANAR(IS)*SIGDENS(IS)*(KWAVE(IS,1)**3)*CG(IS,1)
-      SQRTBN(IS)=SQRT(BN)
-
+!   Precompute wind-wave direction cosines once for all frequencies.
+   !$OMP SIMD
+   DO ID = 1, MDC
+      COSDIF_V(ID) = SPCDIR(ID,2) * CTW + SPCDIR(ID,3) * STW
    END DO
 
-! Calculate S_in for *ALL* directions (not just current sweep). Though this
-!   is somewhat wasteful (S_in will end up being calculated 4 times for
-!   each bin), it is nececessary in order to have the correct stress going
-!   into CALC_LFACTOR
-! Update May 2017: Above issue was addressed by Marcel Z. via "memsin".
-!
 ! Note, if this setting for TEMP2 is modified, it should also be modified in
-! subroutine "CALC_TAU_TOTAL"
-   IF(TRUE_U10)THEN
-      TEMP2 = WIND10 !  "TEMP2=WIND10" is basically saying "use DBYB as is"
+! subroutine "CALC_LFACTOR" and "CALC_TAU_TOTAL".
+   IF (TRUE_U10) THEN
+      TEMP2 = WIND10
    ELSE
       TEMP2 = WNDSCL * UFRIC
-   ENDIF
-   S_IN=0.0
+   END IF
 
-   DO IS = 1, MSC
-      SIGMA = SPCSIG(IS)
-      CINV(IS)  = KWAVE(IS,1) / SIGMA
-      UOVERC = TEMP2 * CINV(IS)
-      DO ID=1,MDC
-         IF ( ANYWND(ID) ) THEN
-            COSDIF = SPCDIR(ID,2)*CTW + SPCDIR(ID,3)*STW
-
-!-------------------------------------------------------------------------------
-! Yalin Fan, 08/06/13: Below equations calculate W(f,theta) in eq6 of Rogers et al (2012)
-! This equation limits the grow rate to be positve, while Tolman and Chalikov (1996)
-! gives negative growth rate when wind and wave have large angle
-! If the 0 constraint is removed and the sign of TEMP4 is maintained, then W(f,theta)
-! is very similar to Beta in Tolman and Chalikov (1996)
-!-------------------------------------------------------------------------------
-
-            TEMP4=( UOVERC * COSDIF - 1.0 )
-            TEMP4=MAX(0.0,TEMP4)
-            WPSI=TEMP4**2
-            TEMP5=10.0*SQRTBN(IS)*WPSI-11.0
-            TEMP6=1.0+TANH(TEMP5)
-            GDONEL=2.8-TEMP6
-            GAMMAD=GDONEL*SQRTBN(IS)*WPSI
-            SWINEB = GAMMAD * SIGMA * PWIND(9) ! NEW SWINEB
-
-! In Donelan notation, SWINEB is BETA, so I use BETA=GAMMA*sigma*rhoa/rhow
-!   (Donelan eq 3)
-!
-! Calculate actual wind input term Sin=Beta*Edens
-
-            S_IN(ID,IS)=SWINEB*AC2(ID,IS,IGP)*SPCSIG(IS)
-
-! Note that IMATRA calculation will be done after reduction operation
-
-         END IF
-      ENDDO
-   ENDDO
-
-! calculate stress for the linear wind input part
-   TAUX_linear=0.0
-   TAUY_linear=0.0
-   DO  IS = 1, MSC
-      CINV2=KWAVE(IS,1)/SPCSIG(IS)
-      DO ID = 1, MDC
-         CTH = SPCDIR(ID,2) ! cos(theta)
-         STH = SPCDIR(ID,3) ! sin(theta)
-         TAUX_linear=TAUX_linear+CTH*MEMSINA(ID,IS,IGP)*CINV2* SPCSIG(IS)**2*FRINTF*DDIR
-         TAUY_linear=TAUY_linear+STH*MEMSINA(ID,IS,IGP)*CINV2* SPCSIG(IS)**2*FRINTF*DDIR
+!   Positive wind input (Rogers et al. 2012 eq. 6).
+!   When UOVERC <= 1.0, UOVERC*COSDIF - 1.0 <= 0 for every direction; when
+!   SQRTBN == 0, GAMMAD is zero. Skip TANH completely on those frequencies,
+!   and only walk the active ANYWND segments on the remaining frequencies.
+   S_IN = 0.0
+   IF (NSEG_W .GT. 0) THEN
+      DO IS = 1, MSC
+         SIGMA     = SPCSIG(IS)
+         UOVERC    = TEMP2 * CINV(IS)
+         SQRTBN_IS = SQRTBN(IS)
+         IF (UOVERC .LE. 1.0 .OR. SQRTBN_IS .LE. 0.0) CYCLE
+         FAC_IS = (SIGMA * SIGMA) * PWIND(9) * SQRTBN_IS
+         DO ISEG = 1, NSEG_W
+            !$OMP SIMD PRIVATE(TEMP4, WPSI, GAMMAD)
+            DO ID = WFIRST(ISEG), WLAST(ISEG)
+               TEMP4  = MAX(0.0, UOVERC * COSDIF_V(ID) - 1.0)
+               WPSI   = TEMP4 * TEMP4
+               GAMMAD = (1.8 - TANH(10.0 * SQRTBN_IS * WPSI - 11.0)) * WPSI
+               S_IN(ID,IS) = (FAC_IS * GAMMAD) * AC2(ID,IS,IGP)
+            END DO
+         END DO
       END DO
-   END DO
-   TAUX_linear=TAUX_linear*PWIND(17)*GRAV
-   TAUY_linear=TAUY_linear*PWIND(17)*GRAV
-! Note: test output that was here has been deleted. See rev 622 or earlier.
+   END IF
 
-   CALL CALC_LFACTOR(TAUX_linear,TAUY_linear,RDFSIN,S_IN,UFRIC,PWIND,DDIR,SPCSIG,FRINTF,CINV,GRAV, &
+   CALL CALC_LFACTOR(TAUX_LIN,TAUY_LIN,RDFSIN,S_IN,UFRIC,PWIND,DDIR,SPCSIG,FRINTF,CINV,GRAV, &
                      WIND10,TESTFL,SPCDIR,VECTOR_TAU,TRUE_U10,CTW,STW,ZE)
 
    ZELEN(IGP) = ZE
 
 !-------------------------------------------------------------------------------
-!   Begin negative wind input
+!   Negative wind input for opposing/cross swell (Zieger et al. 2015).
+!   RDCOEF defaults to 0.0 unless NEGATINP is specified; skip the entire loop
+!   when RDCOEF == 0.0 so we do not evaluate MDC*MSC TANH calls only to
+!   multiply them by zero.
 !-------------------------------------------------------------------------------
-!
-!-------------------------------------------------------------------------------
-! Yalin, Aug30, 2013.    Add negative input when wind and wave have large angle
-! RDCOEF is the user adjustable reduction coefficient for the negative energy.
-! RDCOEF = 0.4 is the suggested value. It is specified in INPUT as "NEGATINP 0.4"
-! If no keyword "NEGATINP" specified, RDCOEF is default to 0.0
-! ------------------------------------------------------------------------------
-! WER, June 8, 2017. "0.4" is from Donelan (1999, Book Chapter, "Wind-induced growth
-! and attenuation of laboratory waves") (See also discussion in Donelan et al. (2006).)
-! Zieger et al. (2015) use reduction_coef = 0.04 in conjunction with the WW3 v4.18
-! swell dissipation (see their table 1). (At time of writing, the WW3 v5.08 swell
-! dissipation mentioned in the same table is not implemented in SWAN)
-! ------------------------------------------------------------------------------
-! WER, June 9, 2017. For efficiency, only go into this loop if ZIEGER. (Changed)
-! ------------------------------------------------------------------------------
-! WER, Jun 12 2017: I confirmed that use of ANYWND here is a bug, since it disables
-! negative wind input for case of component in the +/- 90 deg arc opposing the wind.
-! I have removed the ANYWND operation.
-
-   IF(ZIEGER)THEN
-
+   IF (ZIEGER .AND. RDCOEF .NE. 0.0) THEN
       DO IS = 1, MSC
-         SIGMA = SPCSIG(IS)
-         CINV(IS)  = KWAVE(IS,1) / SIGMA
-         UoverC = TEMP2 * CINV(IS)
-         DO ID=1,MDC
-            COSDIF = SPCDIR(ID,2)*CTW + SPCDIR(ID,3)*STW
-            TEMP4 = ( UoverC * COSDIF - 1.0 ) ! modify Rogers_etal_2012 eq 6
-            TEMP4 = MIN(0.0,TEMP4) ! modify Rogers_etal_2012 eq 6
-            WPSI = TEMP4**2 ! modify Rogers_etal_2012 eq 6
-            TEMP5 = 10.0*SQRTBN(IS)*WPSI-11.0
-            TEMP6 = 1.0+TANH(TEMP5)
-            GDONEL = 2.8-TEMP6
-            GAMMAD = GDONEL*SQRTBN(IS)*WPSI
-            SWINEB = GAMMAD * SIGMA * PWIND(9)
-            S_IN(ID,IS)= S_IN(ID,IS) - SWINEB*AC2(ID,IS,IGP)*SPCSIG(IS)*RDCOEF
-         ENDDO
-      ENDDO
-
+         SQRTBN_IS = SQRTBN(IS)
+         IF (SQRTBN_IS .LE. 0.0) CYCLE
+         SIGMA  = SPCSIG(IS)
+         UOVERC = TEMP2 * CINV(IS)
+         FAC_IS = (SIGMA * SIGMA) * PWIND(9) * RDCOEF * SQRTBN_IS
+         !$OMP SIMD PRIVATE(TEMP4, WPSI, GAMMAD)
+         DO ID = 1, MDC
+            TEMP4  = MIN(0.0, UOVERC * COSDIF_V(ID) - 1.0)
+            WPSI   = TEMP4 * TEMP4
+            GAMMAD = (1.8 - TANH(10.0 * SQRTBN_IS * WPSI - 11.0)) * WPSI
+            S_IN(ID,IS) = S_IN(ID,IS) - (FAC_IS * GAMMAD) * AC2(ID,IS,IGP)
+         END DO
+      END DO
    END IF
 
-!-------------------------------------------------------------------------------
-!   End negative wind input
-!-------------------------------------------------------------------------------
-!
-! We want to add B*N to RHS. This is SWINEB*AC2, see SWIND3.
-! Above, we had S_IN(ID,IS)=SWINEB*AC2(ID,IS,IGP)*SPCSIG(IS)
-! Thus, we just need to divide out SPCSIG(IS).
-! Store this wind input in MEMSINB array for every grid point,
-! which can be filled in IMATRA in next four sweeps
-! (see subroutine FILSIN).
-! Also note that this part, B*N, is explicit and stored in PLWNDS,
-! which represents total wind input (=A+BE)
-! (see subroutine FILSIN)
-
-   DO IS = 1, MSC
-      DO ID = 1, MDC
-         S_IN(ID,IS)= S_IN(ID,IS) * RDFSIN(IS)
-         MEMSINB(ID,IS,IGP) = S_IN(ID,IS) / SPCSIG(IS)
-         IF (esmf_coupling_enabled) CALL accumulate_exponential_wind_input(ID, IS, IGP, &
-            S_IN(ID,IS)/SPCSIG(IS))
-      ENDDO
-   ENDDO
-
-! calculate stress (test point only)
-!NRL      IF(TESTFL)THEN
-!NRL         TAUX_tmp=0.0
-!NRL         TAUY_tmp=0.0
-!NRL         ENCHECK=0.0
-!NRL         DO  IS = 1, MSC
-!NRL            CINV2=KWAVE(IS,1)/SPCSIG(IS)
-!NRL            DO ID = 1, MDC
-!NRL               CTH = SPCDIR(ID,2) ! cos(theta)
-!NRL               STH = SPCDIR(ID,3) ! sin(theta)
-!NRL               TAUX_tmp=TAUX_tmp+CTH*CINV2*S_IN(ID,IS)*DDIR*FRINTF*SPCSIG(IS)
-!NRL               TAUY_tmp=TAUY_tmp+STH*CINV2*S_IN(ID,IS)*DDIR*FRINTF*SPCSIG(IS)
-!NRL               ENCHECK=ENCHECK+AC2(ID,IS,IGP)*DDIR*FRINTF*SPCSIG(IS)**2
-!NRL            END DO
-!NRL         END DO
-!NRL         TAUX_tmp=TAUX_tmp*PWIND(17)*GRAV
-!NRL         TAUY_tmp=TAUY_tmp*PWIND(17)*GRAV
-!NRL         WRITE(*,*)'SWIND: TAUX,TAUY,HM0 = ',TAUX_tmp,TAUY_tmp,(4*SQRT(ENCHECK))
-!NRL      ENDIF
-
-   !     *** test output ***
-   IF (ITEST.GE. 80.AND.TESTFL) THEN
-      WRITE(PRTEST,"(' SWIND_DBYB: POINT  THETAW        :',I5,E12.4)") IGP, THETAW*180./PI
-      WRITE(PRTEST,"(' SWIND_DBYB: TEMP2 UFRC     :',3E12.4, /, '  IS ID1 ID2       Wind source term')") TEMP2, UFRIC
+!   Store total ST6 wind input in MEMSINB(ID,IS,IGP) for reuse across all sweeps
+!   of this iteration via one FILSIN call. When linear wind input (SWIND0_NRL)
+!   is active, merge SINA_LOC into MEMSINB here so FILSIN reads one 3D array
+!   instead of two. ESMF coupling and ITEST >= 80 diagnostics still see the
+!   exponential part alone first.
+   IF (esmf_coupling_enabled .OR. (ITEST.GE.80 .AND. TESTFL)) THEN
       DO IS = 1, MSC
-         WRITE(PRTEST,"(3I4, 600e12.4)") IS, 1, MDC,(MEMSINB(ID,IS,IGP), &
-            ID=1,MDC)
-      ENDDO
-      WRITE(PRTEST,*)
+         SCALE_IS = RDFSIN(IS)
+         SIGMA = SPCSIG(IS)
+         DO ID = 1, MDC
+            MEMSINB(ID,IS,IGP) = (S_IN(ID,IS) * SCALE_IS) / SIGMA
+            IF (esmf_coupling_enabled) CALL accumulate_exponential_wind_input(ID, IS, IGP, &
+               MEMSINB(ID,IS,IGP))
+         END DO
+      END DO
+      IF (ITEST.GE.80 .AND. TESTFL) THEN
+         WRITE(PRTEST,"(' SWIND_DBYB: POINT  THETAW        :',I5,E12.4)") IGP, THETAW*180./PI
+         WRITE(PRTEST,"(' SWIND_DBYB: TEMP2 UFRC     :',3E12.4, /, '  IS ID1 ID2       Wind source term')") TEMP2, UFRIC
+         DO IS = 1, MSC
+            WRITE(PRTEST,"(3I4, 600e12.4)") IS, 1, MDC,(MEMSINB(ID,IS,IGP), &
+               ID=1,MDC)
+         END DO
+         WRITE(PRTEST,*)
+      END IF
+      IF (HAS_SINA) THEN
+         DO IS = 1, MSC
+            !$OMP SIMD
+            DO ID = 1, MDC
+               MEMSINB(ID,IS,IGP) = MEMSINB(ID,IS,IGP) + SINA_LOC(ID,IS)
+            END DO
+         END DO
+      END IF
+   ELSE IF (HAS_SINA) THEN
+      DO IS = 1, MSC
+         SCALE_IS = RDFSIN(IS)
+         SIGMA = SPCSIG(IS)
+         !$OMP SIMD
+         DO ID = 1, MDC
+            MEMSINB(ID,IS,IGP) = (S_IN(ID,IS) * SCALE_IS) / SIGMA + SINA_LOC(ID,IS)
+         END DO
+      END DO
+   ELSE
+      DO IS = 1, MSC
+         SCALE_IS = RDFSIN(IS)
+         SIGMA = SPCSIG(IS)
+         !$OMP SIMD
+         DO ID = 1, MDC
+            MEMSINB(ID,IS,IGP) = (S_IN(ID,IS) * SCALE_IS) / SIGMA
+         END DO
+      END DO
    END IF
 
    RETURN
@@ -749,6 +681,8 @@ END SUBROUTINE SWIND_DBYB
 SUBROUTINE CALC_LFACTOR(TAUX_linear,TAUY_linear,LFACTOR_L,S_IN,UFRIC,PWIND,DDIR_RAD,SIGMA_S,FRINTF, &
                         CINV_S,GRAV,WIND10,TESTFL,SPCDIR,VECTOR_TAU,TRUE_U10,CTHETA_WIND, &
                         STHETA_WIND, ZE)
+
+   USE swan_physics_selection, ONLY: WNDSCL
 
    IMPLICIT NONE(TYPE, EXTERNAL)
 
@@ -851,20 +785,6 @@ SUBROUTINE CALC_LFACTOR(TAUX_linear,TAUY_linear,LFACTOR_L,S_IN,UFRIC,PWIND,DDIR_
    LOGICAL          , INTENT(IN)  ::  TESTFL
    LOGICAL          , INTENT(IN)  ::  VECTOR_TAU,TRUE_U10
 
-   REAL             , ALLOCATABLE  ::  S_IN1D_L(:)
-   REAL             , ALLOCATABLE  ::  S_IN_L(:,:)
-   REAL             , ALLOCATABLE  ::  DF(:)
-   REAL             , ALLOCATABLE  ::  CINV_L(:)
-   REAL             , ALLOCATABLE  ::  SIGMA_L(:)
-
-!   The stress that each frequency carries without reduction, summed over
-!   the directions: its x- and y-component and its magnitude. The reduction
-!   factor depends on the frequency only, so CALC_TAU_TOTAL, which is called
-!   at every step of the iteration below, needs these three sums and not
-!   S_in(theta,freq) itself.
-   REAL             , ALLOCATABLE  ::  STRESS_X(:),STRESS_Y(:),STRESS_S(:)
-
-   REAL :: DSIGMA
    REAL :: REDUC
    REAL :: SIGN_NEW,SIGN_OLD
    REAL :: FRAT
@@ -872,20 +792,12 @@ SUBROUTINE CALC_LFACTOR(TAUX_linear,TAUY_linear,LFACTOR_L,S_IN,UFRIC,PWIND,DDIR_
    REAL :: RCHANGE
    REAL :: Z0
    REAL :: AFA
-
-!   tau_total_max is the maximum allowed value for total wind stress
-!   tau_total is the value for the total wind stress computed from tau_wave and
-!     tau_visc (i.e. tau_normal and tau_tangential)
-!   tau_sin_x,tau_sin_y are tau contribution from wind input: in this routine,
-!     it is only used for test output
-
    REAL :: TAU_TOTAL, TAU_wav
    REAL :: TAU_TOTAL_MAX
-   REAL :: TAU_SIN_X,TAU_SIN_Y
-   REAL :: DDIR_DEG
    REAL :: RHOA,RHOW,PI
    REAL :: FREQ_TMP
-   REAL :: U10PROXY,TAU_VISC,TAU_VISC_X,TAU_VISC_Y
+   REAL :: U10PROXY,TAU_VISC,TAU_VISC_X,TAU_VISC_Y,TAU_VISC_MAG
+   REAL :: TEMP2, STRESS_FAC, SIG_OLD, TAIL_SCALE
 
    INTEGER :: NF_OLD,NF_NEW,NDIR
    INTEGER :: ITER
@@ -900,10 +812,10 @@ SUBROUTINE CALC_LFACTOR(TAUX_linear,TAUY_linear,LFACTOR_L,S_IN,UFRIC,PWIND,DDIR_
 
    AFA = 0.01
 
-!...find nf_new
+!...find nf_new (first extended bin with f > 10 Hz)
    FRAT=FRINTF+1.0 ! =freq(nf_old)/freq(nf_old-1)
    FREQ_TMP=SIGMA_S(NF_OLD)/(2.0*PI)
-   NF_NEW=-99
+   NF_NEW=NF_OLD+100
    DO IS=(NF_OLD+1),(NF_OLD+100)
       FREQ_TMP=FREQ_TMP*FRAT
       IF(FREQ_TMP > 10.0)THEN ! 10.0 here is f=10 Hz
@@ -912,302 +824,237 @@ SUBROUTINE CALC_LFACTOR(TAUX_linear,TAUY_linear,LFACTOR_L,S_IN,UFRIC,PWIND,DDIR_
       ENDIF
    ENDDO
 
-!   shortcoming of this method: the maximum frequency changes slightly from
-!   one simulation to the next, depending on the frequency bands the user
-!   selects. To correct this, we should stop at 10 Hz and change df of last bin
-!   df for the last bin would have to use finite differencing, instead of
-!   FRINTF (as used below), e.g. DF=FREQ(nf_new)-FREQ(nf_new-1)
-!
-!... allocate arrays on nf_new
-   ALLOCATE(S_IN_L(NDIR,NF_NEW))
-   ALLOCATE(S_IN1D_L(NF_NEW)) ! for diagnostic output only
-   ALLOCATE(DF(NF_NEW))
-   ALLOCATE(CINV_L(NF_NEW))
-   ALLOCATE(SIGMA_L(NF_NEW))
-   ALLOCATE(STRESS_X(NF_NEW),STRESS_Y(NF_NEW),STRESS_S(NF_NEW))
+!  Stack-allocated workspace sized to NF_NEW (avoids the 8 per-point heap
+!  ALLOCATE/DEALLOCATE calls of upstream). We never build S_IN_L(NDIR,NF_NEW)
+!  or S_IN1D_L(NF_NEW):
+!  - In STRESS_X/Y/S, the 2*PI conversion on S_IN cancels 1/(2*PI) in DF.
+!  - On the f^-2 tail (IS = NF_OLD+1..NF_NEW), (SIG_OLD/SIG_L)^2 cancels
+!    SIG_L^2 in CINV_L*DF = (0.102*SIG_L)*(SIG_L*FRINTF/(2*PI)), so every tail
+!    bin carries the same unreduced stress as NF_OLD scaled by 0.102*SIG_OLD/CINV_OLD.
+!  - Frequencies with U/c <= 1 always have LFACTOR = 1 and are summed once into
+!    BASE_X/Y/S before the search loop; only bins with U/c > 1 run EXP() in SIMD.
+!  - Final TAU_wav equals SUM(STRESS_S * LFACTOR_L) directly.
+   BLOCK
+      REAL :: STRESS_X(NF_NEW), STRESS_Y(NF_NEW), STRESS_S(NF_NEW)
+      REAL :: UOVERC_M1(NF_NEW)
+      REAL :: ACT_UM1(NF_NEW), ACT_X(NF_NEW), ACT_Y(NF_NEW), ACT_S(NF_NEW)
+      REAL :: SX, SY, SS, BASE_X, BASE_Y, BASE_S, SIG_L, FAC_IS, EL
+      INTEGER :: N_ACT, K
+      LOGICAL :: IS_THIS_A_NAN
 
-!... extend freqs to nf_new
-   SIGMA_L(1:NF_OLD)=SIGMA_S(1:NF_OLD)
-   CINV_L(1:NF_OLD)=CINV_S(1:NF_OLD)
-   S_IN_L(:,1:NF_OLD)=S_IN(:,1:NF_OLD)
+      RHOA = PWIND(16)
+      RHOW = PWIND(17)
+      TAU_TOTAL_MAX = (UFRIC * UFRIC) * RHOA
 
-   DO IS=(NF_OLD+1),NF_NEW
-      SIGMA_L(IS)=SIGMA_L(IS-1)*FRAT
-      CINV_L(IS)=SIGMA_L(IS)*0.102 ! deep water assumption for hf tail is OK
-!...   For Sin, we use an f-2 approximation
-!...   ...Sin=Beta*E~sigma*(U/C)^2*E = f * f^2 * f^-5 = f^-2
-      DO IDIR=1,NDIR
-         S_IN_L(IDIR,IS)=S_IN_L(IDIR,NF_OLD)*(SIGMA_L(NF_OLD)/SIGMA_L(IS))**2
-      ENDDO
-   ENDDO
+      U10PROXY = MIN(WIND10, 14.66666666)
+      TAU_VISC = (1.408E-3) * (U10PROXY * U10PROXY) - (6.4E-5) * (U10PROXY * U10PROXY * U10PROXY)
+      TAU_VISC = MIN(0.9 * TAU_TOTAL_MAX, TAU_VISC)
+      TAU_VISC_X = TAU_VISC * CTHETA_WIND
+      TAU_VISC_Y = TAU_VISC * STHETA_WIND
+      TAU_VISC_MAG = SQRT(TAU_VISC_X * TAU_VISC_X + TAU_VISC_Y * TAU_VISC_Y)
 
-   S_IN_L=S_IN_L*(2.0*PI) ! was in units of m2/(rad-Hz)/rad, so put in
-                          ! units m2/Hz/rad
-
-   S_IN1D_L=SUM(S_IN_L,1)*DDIR_RAD ! note that variable is S_in(ID,IS)
-!NRL    IF(TESTFL)THEN
-!NRL       WRITE(416,*)CHTIME,' % CHTIME'
-!NRL       WRITE(416,*)' % (freq , old S_in)'
-!NRL       DO IS=1,NF_NEW
-!NRL          WRITE(416,211)(SIGMA_L(IS)/(2.0*PI)),S_IN1D_L(IS)
-!NRL       END DO
-!NRL    ENDIF
-   S_IN1D_L=0.0
-
-   RHOA=PWIND(16)
-   RHOW=PWIND(17)
-
-   TAU_TOTAL_MAX=(UFRIC**2)*RHOA
-   DDIR_DEG=DDIR_RAD*180.0/PI
-
-!   Method: Tsagareli (thesis, 2009); Tsagareli et al. (JPO 2010, eq 3.7);
-!     based on fitting to data of Banner and Peirson (JFM 1998).
-!
-!   New Aug 30 2013: Previously, tau_visc would go to zero for high wind speeds
-!     (U10>22 m/s), which looks strange when plotted. This is addressed now by
-!     reformulating such that tau_visc remains constant beyond the wind speed
-!     at which tau_visc is maximum, i.e. U10 at which dtau/dU=0. This is 14.667
-!     m/s, which also happens to be close to the maximum wind speed in the plot
-!     of Banner and Peirson, which Tsagareli used. So we are also holding
-!     tau_visc constant for wind speeds for which we have no guidance from
-!     the observations.
-
-   U10proxy=min(WIND10,14.66666666)
-   tau_visc=(1.408e-3)*(U10proxy**2) - (6.4e-5)*(U10proxy**3)
-
-!   Notes, Aug 15 2012: Stefan noticed that at low wind speeds, |Cv| is
-!     slightly larger than |Cd|. This probably is not reasonable. To address
-!     this, we say "tau_visc cannot be more than 90% of tau_total_max,
-!     regardless". The 90% is semi-arbitrary, selected because it implies that
-!     this "fix" has a very minor impact on computations, relative to, say,
-!     60%.
-
-   tau_visc=min((0.9*tau_total_max),tau_visc)
-
-!   Note, Aug 30 2013: We may consider using a formulation based on "Law of the
-!     Wall", (the subset that deals with  hydraulically smooth flow). This is
-!     used by Makin et al. (BLM 1995), Donelan et al. (JGR 2012), Edson et al
-!     (JPO 2013),  Hayes et al. (Icarus 2013), and George Mellor, among
-!     others. The method results in tau_visc very similar to that of our
-!     existing method in cases of low winds (U10<3 m/s) which is the regime
-!     where tau_visc is expected to be important. However, it is very different
-!     at high wind speeds, since it grows indefinitely with U10. The result is
-!     that skin drag (tau_visc) is greater than 28% of total stress when U10
-!     is greater than 25 m/s. See my matlab script Makin_iter.m. If we do this,
-!     we may want to reduce tau_visc to account for sheltering. Donelan et al.
-!     (JPO 2012) do this, though they use Cd, and I think using mss would be
-!     better. But even if we reduce tau_visc to 15% of total stress in high
-!     winds, this still implies a 15% reduction of wind stress, which would be
-!     similar to a 8% reduction in Ustar for our hurricane modeling vs. our
-!     current approach based on Banner and Peirson.
-!     Example computations for U10=40 m/s:
-!         tau_visc as implemented prior to Aug 30 2013 : zero
-!         tau_visc as implemented after Aug 30 2013: 0.1 Pa
-!         tau_visc from Makin_iter.m : 1.4 Pa
-!         tau_total: 4.3 Pa
-!
-!   We will assume that viscous stress is in wind direction
-   TAU_VISC_X=TAU_VISC*CTHETA_WIND
-   TAU_VISC_Y=TAU_VISC*STHETA_WIND
-
-!   DF is needed by calc_tau_total
-   DO IS=1,NF_NEW
-      DSIGMA=SIGMA_L(IS)*FRINTF ! since DF=FREQ*FRINTF
-      DF(IS)=DSIGMA/(2.0*PI)
-   END DO
-
-!   the stress per frequency without reduction, for calc_tau_total
-   DO IS=1,NF_NEW
-      STRESS_X(IS)=0.0
-      STRESS_Y(IS)=0.0
-      STRESS_S(IS)=0.0
-      DO IDIR=1,NDIR
-         STRESS_S(IS)=STRESS_S(IS)+RHOW*GRAV*S_IN_L(IDIR,IS)*CINV_L(IS) &
-                        *DF(IS)*DDIR_RAD
-         STRESS_X(IS)=STRESS_X(IS)+RHOW*GRAV*S_IN_L(IDIR,IS)*CINV_L(IS)*DF(IS) &
-                        *SPCDIR(IDIR,2)*DDIR_RAD
-         STRESS_Y(IS)=STRESS_Y(IS)+RHOW*GRAV*S_IN_L(IDIR,IS)*CINV_L(IS)*DF(IS) &
-                        *SPCDIR(IDIR,3)*DDIR_RAD
-      END DO
-   END DO
-
-   ! calculate without reduction
-   REDUC=0.0
-   CALL CALC_TAU_TOTAL(TAU_TOTAL,LFACTOR_L,REDUC,STRESS_X,STRESS_Y,STRESS_S, &
-      CINV_L,WIND10,VECTOR_TAU,TRUE_U10,UFRIC,TAU_VISC_X,TAU_VISC_Y, &
-      TAU_SIN_X,TAU_SIN_Y,TAUX_linear,TAUY_linear)
-
-!NRL    IF(TESTFL)THEN
-!NRL       WRITE(*,"('tau_total_max = ',F9.6,' ; tau_total = ',F10.6,' ; tau_visc = ', F9.6)")TAU_TOTAL_MAX,TAU_TOTAL,TAU_VISC
-!NRL    ENDIF
-
-   IF(TAU_TOTAL < TAU_TOTAL_MAX .OR. TAU_TOTAL < 1E-10)THEN
-      DO IS=1,NF_OLD
-         LFACTOR_L(IS)=1.0
-      END DO
-      DO IS=NF_OLD+1,NF_NEW
-         LFACTOR_L(IS)=0.0
-      END DO
-! ZE is INTENT(OUT) and SWIND_DBYB stores it in ZELEN, but this return left it
-! unset. Without reduction the relation below holds with the LFACTOR just set;
-! without any stress there is no wave-supported part and ZE equals Z0.
-      Z0 = AFA * UFRIC**2 / GRAV
-      IF (TAU_TOTAL < 1E-10) THEN
-         ZE = Z0
+      IF (TRUE_U10) THEN
+         TEMP2 = WIND10
       ELSE
-         S_IN1D_L=SUM(S_IN_L,1)*DDIR_RAD
-         TAU_wav=0.0
-         DO IS=1,NF_NEW
-            TAU_wav=TAU_wav+RHOW*GRAV*S_IN1D_L(IS)*LFACTOR_L(IS) &
-                         *CINV_L(IS)*DF(IS)
-         END DO
-         ZE = Z0/SQRT(1-TAU_wav/TAU_TOTAL)
+         TEMP2 = WNDSCL * UFRIC
       END IF
-! Deallocate and return
-      DEALLOCATE(S_IN_L)
-      DEALLOCATE(S_IN1D_L)
-      DEALLOCATE(DF)
-      DEALLOCATE(CINV_L)
-      DEALLOCATE(SIGMA_L)
-      DEALLOCATE(STRESS_X,STRESS_Y,STRESS_S)
-      RETURN
-   ELSE
-!NRL       IF(TESTFL)THEN
-!NRL          WRITE(*,*)'REDUCING SIN TO MAKE TAU_TOTAL = TAU_TOTAL_MAX'
-!NRL       ENDIF
-   ENDIF
 
-!   test output
-!   e.g. 132+ for NGOM Katrina case, 502+ for GMEX HRD_buoy Ivan case...
-!   note that if Edens is too large due to weak Sds, this will be large as
-!   a result
-!NRL    IF(TESTFL)THEN
-!NRL       IF(TAU_TOTAL > 500.0)THEN
-!NRL          WRITE(*,*)'WARNING: tau_total without reduction seems large: ', &
-!NRL          TAU_TOTAL
-!NRL       ENDIF
-!NRL    ENDIF
+!     Unreduced stress per frequency over resolved bins IS = 1..NF_OLD.
+      STRESS_FAC = RHOW * GRAV * FRINTF * DDIR_RAD
+      DO IS = 1, NF_OLD
+         SS = 0.0
+         SX = 0.0
+         SY = 0.0
+         !$OMP SIMD REDUCTION(+:SS, SX, SY)
+         DO IDIR = 1, NDIR
+            SS = SS + S_IN(IDIR,IS)
+            SX = SX + S_IN(IDIR,IS) * SPCDIR(IDIR,2)
+            SY = SY + S_IN(IDIR,IS) * SPCDIR(IDIR,3)
+         END DO
+         FAC_IS = STRESS_FAC * CINV_S(IS) * SIGMA_S(IS)
+         STRESS_S(IS) = SS * FAC_IS
+         STRESS_X(IS) = SX * FAC_IS
+         STRESS_Y(IS) = SY * FAC_IS
+         UOVERC_M1(IS) = 1.0 - TEMP2 * CINV_S(IS)
+      END DO
 
-   ! calculate *with* reduction, start value arbitrary
-   REDUC=0.05
-   CALL CALC_TAU_TOTAL(TAU_TOTAL,LFACTOR_L,REDUC,STRESS_X,STRESS_Y,STRESS_S, &
-      CINV_L,WIND10,VECTOR_TAU,TRUE_U10,UFRIC,TAU_VISC_X,TAU_VISC_Y, &
-      TAU_SIN_X,TAU_SIN_Y,TAUX_linear,TAUY_linear)
-   ERR=TAU_TOTAL-TAU_TOTAL_MAX
-   SIGN_NEW=SIGN(1.0,ERR)
-!NRL    IF(TESTFL)THEN
-!NRL       WRITE(*,"('iter = ',I3,' ; REDUC = ',F9.6,' ; RCHANGE = ',F9.6, ' ; tau_total = ', F9.6,' ; err = ',F7.4,' ; tau_sin_x = ',F9.6, ' ; tau_sin_y = ',F9.6)")0,REDUC,0.0,TAU_TOTAL,ERR
-!NRL    ENDIF
-   SLOW_DOWN=0
-   RCHANGE=2.0
-   ISOL=0
+!     Analytical 1D high-frequency tail for IS = NF_OLD+1..NF_NEW.
+      SIG_OLD = SIGMA_S(NF_OLD)
+      TAIL_SCALE = (0.102 * SIG_OLD) / CINV_S(NF_OLD)
+      SS = STRESS_S(NF_OLD) * TAIL_SCALE
+      SX = STRESS_X(NF_OLD) * TAIL_SCALE
+      SY = STRESS_Y(NF_OLD) * TAIL_SCALE
+      SIG_L = SIG_OLD
+      DO IS = NF_OLD + 1, NF_NEW
+         SIG_L = SIG_L * FRAT
+         STRESS_S(IS) = SS
+         STRESS_X(IS) = SX
+         STRESS_Y(IS) = SY
+         UOVERC_M1(IS) = 1.0 - TEMP2 * (SIG_L * 0.102)
+      END DO
 
-! Notes: Objective: find value of REDUC that yields desired tau_total.
-!        Current method is to change REDUC sequentially, and slow down the
-!        incrementing of REDUC if there is a sign change in the err value.
-!        [incrementing of REDUC=RCHANGE]. It might be useful to experiment with
-!        Newton-Raphson as an alternative
+!     Split bins into constant (U/c <= 1, LFACTOR = 1) and active (U/c > 1).
+      BASE_X = TAU_VISC_X + TAUX_linear
+      BASE_Y = TAU_VISC_Y + TAUY_linear
+      BASE_S = TAU_VISC_MAG
+      SX = BASE_X
+      SY = BASE_Y
+      SS = BASE_S
+      N_ACT = 0
+      DO IS = 1, NF_NEW
+         SX = SX + STRESS_X(IS)
+         SY = SY + STRESS_Y(IS)
+         SS = SS + STRESS_S(IS)
+         IF (UOVERC_M1(IS) .GE. 0.0) THEN
+            BASE_X = BASE_X + STRESS_X(IS)
+            BASE_Y = BASE_Y + STRESS_Y(IS)
+            BASE_S = BASE_S + STRESS_S(IS)
+         ELSE
+            N_ACT = N_ACT + 1
+            ACT_UM1(N_ACT) = UOVERC_M1(IS)
+            ACT_X(N_ACT)   = STRESS_X(IS)
+            ACT_Y(N_ACT)   = STRESS_Y(IS)
+            ACT_S(N_ACT)   = STRESS_S(IS)
+         END IF
+      END DO
 
-   DO ITER=1,50
-      IF(TAU_TOTAL > TAU_TOTAL_MAX)THEN ! increase REDUC
-         REDUC=REDUC*RCHANGE
-      ELSE ! then reduce REDUC
-         REDUC=REDUC/RCHANGE
-      ENDIF
-      CALL CALC_TAU_TOTAL(TAU_TOTAL,LFACTOR_L,REDUC,STRESS_X,STRESS_Y,STRESS_S, &
-           CINV_L,WIND10,VECTOR_TAU,TRUE_U10,UFRIC,TAU_VISC_X, &
-           TAU_VISC_Y,TAU_SIN_X,TAU_SIN_Y,TAUX_linear,TAUY_linear)
-      ERR=TAU_TOTAL-TAU_TOTAL_MAX
-      SIGN_OLD=SIGN_NEW
-      SIGN_NEW=SIGN(1.0,ERR)
-!NRL       IF(TESTFL)THEN
-!NRL          WRITE(*,"('iter = ',I3,' ; REDUC = ',F9.6,' ; RCHANGE = ',F9.6, ' ; tau_total = ', F9.6,' ; err = ',F7.4,' ; tau_sin_x = ',F9.6, ' ; tau_sin_y = ',F9.6)")ITER,REDUC,RCHANGE,TAU_TOTAL,ERR,TAU_SIN_X,TAU_SIN_Y
-!NRL       ENDIF
-!
-!     once "slow_down" is set for a given iteration, it stays in this state
-!     for future iterations
-      IF(SIGN_NEW /= SIGN_OLD)THEN
-         SLOW_DOWN=1
-      ENDIF
-      IF(SLOW_DOWN==1)THEN
-         RCHANGE=0.5*(1.0+RCHANGE)
-      ENDIF
-
-! For notes re: alternative method that was experimented with,
-!   see rev 622 and prior.
-
-      IF((ABS(ERR)/TAU_TOTAL_MAX) < 5.E-04)THEN
-         ISOL=1
-         EXIT
-      ENDIF
-   END DO ! DO ITER=...
-
-!!  BEGIN: force stop in case of failure
-   IF(ISOL==0)THEN
-      IF((ABS(ERR)/TAU_TOTAL_MAX).GE.0.001)THEN
-         WRITE(*,*)'warning: no solution found'
-         WRITE(*,*)'  tau_total = ',TAU_TOTAL,' tau_total_max = ',TAU_TOTAL_MAX, &
-              ' err = ',ERR,'(abs(err)/tau_total_max)  = ',(ABS(ERR)/TAU_TOTAL_MAX)
-      ENDIF
-!NRL       IF((ABS(ERR)/TAU_TOTAL_MAX).GE.1.0)THEN
-!NRL          OPEN(411,FILE='DEBUG.DAT',FORM='UNFORMATTED')
-!NRL          WRITE(411)NF_NEW
-!NRL          WRITE(411)LFACTOR_L  ! LFACTOR_L(nf_new)
-!NRL          WRITE(411)S_IN_L     ! S_in_L(ndir,nf_new)
-!NRL          WRITE(411)DF         ! DF(nf_new)
-!NRL          WRITE(411)CINV_L     ! CINV_L(nf_new)
-!NRL          WRITE(411)TAU_TOTAL_MAX
-!NRL          WRITE(411)TAU_TOTAL
-!NRL          WRITE(411)REDUC
-!NRL          WRITE(411)WIND10
-!NRL          WRITE(411)RHOW
-!NRL          CLOSE(411)
-!NRL          WRITE(*,*)'stopping, see DEBUG.DAT'
-!NRL          STOP
-!NRL       END IF
-      IF(TAU_TOTAL.NE.TAU_TOTAL)THEN ! check for NaN
-         WRITE(*,*)'stopping due to tau_total=NaN'
+!     Total stress without reduction (REDUC = 0.0).
+      IF (VECTOR_TAU) THEN
+         TAU_TOTAL = SQRT(SX * SX + SY * SY)
+      ELSE
+         TAU_TOTAL = SS
+      END IF
+      IS_THIS_A_NAN = .NOT. (TAU_TOTAL .GE. -HUGE(TAU_TOTAL) .AND. TAU_TOTAL .LE. HUGE(TAU_TOTAL))
+      IF (IS_THIS_A_NAN) THEN
+         WRITE(*,*)'UFRIC = ',UFRIC
+         WRITE(*,*)'stopping ; tau_total = ',TAU_TOTAL
          STOP
-      ENDIF
-   END IF
-!!  END: force stop in case of failure
-!
-!!  BEGIN: test output for NRL purposes
-!NRL    IF(TESTFL)THEN
-!NRL       DO IS=1,NF_NEW
-!NRL          WRITE(413,"(F9.6,' ',E12.6,' % (freq , Lfactor)')") &
-!NRL             (SIGMA_L(IS)/(2.0*PI)),LFACTOR_L(IS)
-!NRL       END DO
-!NRL    ENDIF
+      END IF
 
-   S_IN1D_L=SUM(S_IN_L,1)*DDIR_RAD
-!NRL    IF(TESTFL)THEN
-!NRL       WRITE(414,*)CHTIME,' % CHTIME'
-!NRL       WRITE(414,*)' % (freq , new S_in)'
-!NRL       DO IS=1,NF_NEW
-!NRL          WRITE(414,"(F9.6,1X,E12.6)") &
-!NRL             (SIGMA_L(IS)/(2.0*PI)),(S_IN1D_L(IS)*LFACTOR_L(IS))
-!NRL       END DO
-!NRL    ENDIF
-!    S_IN1D_L=0.0
-!!  END: test output
+      IF (TAU_TOTAL < TAU_TOTAL_MAX .OR. TAU_TOTAL < 1E-10) THEN
+         LFACTOR_L(1:NF_OLD) = 1.0
+         LFACTOR_L(NF_OLD+1:NF_NEW) = 0.0
+!        ZE is INTENT(OUT) and SWIND_DBYB stores it in ZELEN; without reduction
+!        TAU_wav is the sum of STRESS_S over resolved frequencies 1..NF_OLD.
+         Z0 = AFA * UFRIC * UFRIC / GRAV
+         IF (TAU_TOTAL < 1E-10) THEN
+            ZE = Z0
+         ELSE
+            TAU_wav = 0.0
+            !$OMP SIMD REDUCTION(+:TAU_wav)
+            DO IS = 1, NF_OLD
+               TAU_wav = TAU_wav + STRESS_S(IS)
+            END DO
+            ZE = Z0 / SQRT(1.0 - TAU_wav / TAU_TOTAL)
+         END IF
+         RETURN
+      END IF
 
-   TAU_wav=0.0
-   DO IS=1,NF_NEW
-      TAU_wav=TAU_wav+RHOW*GRAV*S_IN1D_L(IS)*LFACTOR_L(IS) &
-                   *CINV_L(IS)*DF(IS)
-   END DO
+!     Initial probe with reduction (REDUC = 0.05).
+      REDUC = 0.05
+      IF (VECTOR_TAU) THEN
+         SX = BASE_X
+         SY = BASE_Y
+         !$OMP SIMD PRIVATE(EL) REDUCTION(+:SX, SY)
+         DO K = 1, N_ACT
+            EL = EXP(ACT_UM1(K) * REDUC)
+            SX = SX + ACT_X(K) * EL
+            SY = SY + ACT_Y(K) * EL
+         END DO
+         TAU_TOTAL = SQRT(SX * SX + SY * SY)
+      ELSE
+         SS = BASE_S
+         !$OMP SIMD PRIVATE(EL) REDUCTION(+:SS)
+         DO K = 1, N_ACT
+            EL = EXP(ACT_UM1(K) * REDUC)
+            SS = SS + ACT_S(K) * EL
+         END DO
+         TAU_TOTAL = SS
+      END IF
+      IS_THIS_A_NAN = .NOT. (TAU_TOTAL .GE. -HUGE(TAU_TOTAL) .AND. TAU_TOTAL .LE. HUGE(TAU_TOTAL))
+      IF (IS_THIS_A_NAN) THEN
+         WRITE(*,*)'UFRIC = ',UFRIC
+         WRITE(*,*)'stopping ; tau_total = ',TAU_TOTAL
+         STOP
+      END IF
 
-   Z0 = AFA * UFRIC**2 / GRAV
-   ZE = Z0/SQRT(1-TAU_wav/TAU_TOTAL)
+      ERR = TAU_TOTAL - TAU_TOTAL_MAX
+      SIGN_NEW = SIGN(1.0, ERR)
+      SLOW_DOWN = 0
+      RCHANGE = 2.0
+      ISOL = 0
 
-! Deallocate and return
-   DEALLOCATE(S_IN_L)
-   DEALLOCATE(S_IN1D_L)
-   DEALLOCATE(DF)
-   DEALLOCATE(CINV_L)
-   DEALLOCATE(SIGMA_L)
-   DEALLOCATE(STRESS_X,STRESS_Y,STRESS_S)
+!     Exact upstream multiplicative search for REDUC so TAU_TOTAL matches
+!     TAU_TOTAL_MAX within 5e-4 relative error.
+      DO ITER = 1, 50
+         IF (TAU_TOTAL > TAU_TOTAL_MAX) THEN
+            REDUC = REDUC * RCHANGE
+         ELSE
+            REDUC = REDUC / RCHANGE
+         END IF
+
+         IF (VECTOR_TAU) THEN
+            SX = BASE_X
+            SY = BASE_Y
+            !$OMP SIMD PRIVATE(EL) REDUCTION(+:SX, SY)
+            DO K = 1, N_ACT
+               EL = EXP(ACT_UM1(K) * REDUC)
+               SX = SX + ACT_X(K) * EL
+               SY = SY + ACT_Y(K) * EL
+            END DO
+            TAU_TOTAL = SQRT(SX * SX + SY * SY)
+         ELSE
+            SS = BASE_S
+            !$OMP SIMD PRIVATE(EL) REDUCTION(+:SS)
+            DO K = 1, N_ACT
+               EL = EXP(ACT_UM1(K) * REDUC)
+               SS = SS + ACT_S(K) * EL
+            END DO
+            TAU_TOTAL = SS
+         END IF
+         IS_THIS_A_NAN = .NOT. (TAU_TOTAL .GE. -HUGE(TAU_TOTAL) .AND. TAU_TOTAL .LE. HUGE(TAU_TOTAL))
+         IF (IS_THIS_A_NAN) THEN
+            WRITE(*,*)'UFRIC = ',UFRIC
+            WRITE(*,*)'stopping ; tau_total = ',TAU_TOTAL
+            STOP
+         END IF
+
+         ERR = TAU_TOTAL - TAU_TOTAL_MAX
+         SIGN_OLD = SIGN_NEW
+         SIGN_NEW = SIGN(1.0, ERR)
+         IF (SIGN_NEW /= SIGN_OLD) SLOW_DOWN = 1
+         IF (SLOW_DOWN == 1) RCHANGE = 0.5 * (1.0 + RCHANGE)
+         IF ((ABS(ERR) / TAU_TOTAL_MAX) < 5.E-04) THEN
+            ISOL = 1
+            EXIT
+         END IF
+      END DO
+
+      IF (ISOL == 0) THEN
+         IF ((ABS(ERR) / TAU_TOTAL_MAX) .GE. 0.001) THEN
+            WRITE(*,*)'warning: no solution found'
+            WRITE(*,*)'  tau_total = ',TAU_TOTAL,' tau_total_max = ',TAU_TOTAL_MAX, &
+                 ' err = ',ERR,'(abs(err)/tau_total_max)  = ',(ABS(ERR)/TAU_TOTAL_MAX)
+         END IF
+         IF (TAU_TOTAL .NE. TAU_TOTAL) THEN
+            WRITE(*,*)'stopping due to tau_total=NaN'
+            STOP
+         END IF
+      END IF
+
+!     Populate LFACTOR_L(1:NF_NEW) (tail entries are read by SURF_ROUGH_ECMWF)
+!     and compute TAU_wav directly from STRESS_S * LFACTOR_L.
+      TAU_wav = 0.0
+      !$OMP SIMD PRIVATE(EL) REDUCTION(+:TAU_wav)
+      DO IS = 1, NF_NEW
+         EL = MERGE(1.0, EXP(MIN(0.0, UOVERC_M1(IS)) * REDUC), UOVERC_M1(IS) .GE. 0.0)
+         LFACTOR_L(IS) = EL
+         TAU_wav = TAU_wav + STRESS_S(IS) * EL
+      END DO
+
+      Z0 = AFA * UFRIC * UFRIC / GRAV
+      ZE = Z0 / SQRT(1.0 - TAU_wav / TAU_TOTAL)
+   END BLOCK
 
 END SUBROUTINE CALC_LFACTOR
 
@@ -1371,7 +1218,7 @@ END SUBROUTINE CALC_TAU_TOTAL
 !****************************************************************
 
 SUBROUTINE SWIND0_NRL (SPCSIG,THETAW,ANYWND, &
-                       UFRIC,FPM,MEMSINA,SPCDIR,KWAVE,IGP, TESTFL)
+                       UFRIC,FPM,SINA_LOC,TAUX_LIN,TAUY_LIN,SPCDIR,KWAVE,IGP, TESTFL)
 
 !****************************************************************
 
@@ -1435,100 +1282,98 @@ SUBROUTINE SWIND0_NRL (SPCSIG,THETAW,ANYWND, &
    INTEGER, INTENT(IN) :: IGP
    REAL    SPCDIR(MDC,6)
    REAL    SPCSIG(MSC)
+   REAL, INTENT(OUT) :: SINA_LOC(MDC,MSC), TAUX_LIN, TAUY_LIN
    INTEGER ID      ,IS
-   REAL    FPM     ,UFRIC   ,THETA   ,THETAW
-   REAL    SWINEA(MDC,MSC)
+   REAL    FPM     ,UFRIC   ,THETAW
    REAL    TEMP1   ,TEMP2
    REAL    CTW     ,STW     ,COSDIF
-   REAL    TEMP3   ,FILTER
-   REAL    MEMSINA(MDC,MSC,MCGRD)
+   REAL    FILTER
    REAL    SIGMASIGMA1,REDUCTION
    REAL    KWAVE(MSC,MICMAX)
    LOGICAL ANYWND(MDC)
-   REAL    TAUX_linear,TAUY_linear,CINV2,CTH,STH,TAU_FROM_UFRIC,TAU_MAGNITUDE
+   REAL    TAU_FROM_UFRIC,TAU_MAGNITUDE
+   REAL    F_DIR(MDC), F_FREQ(MSC), DIR_X, DIR_Y, FREQ_SUM, FPM_CUT, INV_2PI, U_COS, F_IS
    INTEGER, SAVE :: IENT = 0
    REAL    ARGU
 
    IF (LTRACE) CALL STRACE (IENT,'SWIND0_NRL')
 
 !     *** calculate linear wind input term ***
+!     SWINEA(ID,IS) is rank-1 separable: F_DIR(ID) * F_FREQ(IS), where
+!     F_DIR(ID) = (UFRIC * MAX(0, cos(theta - thetaw)))**4 on active wind bins
+!     and F_FREQ(IS) holds the frequency filter, 1/sigma, and the f > 1 Hz
+!     f**-3 reduction. Computing the two 1D factors separately avoids an
+!     MDC*MSC stress reduction and lets us pass (TAUX_LIN, TAUY_LIN) straight
+!     to SWIND_DBYB without re-integrating a 3D MEMSINA array.
 
    CTW = COS(THETAW)
    STW = SIN(THETAW)
-   FPM =  GRAV / ( 28.0 * UFRIC )
-   TEMP1 = PWIND(31) / ( GRAV**2 * 2. * PI )
-   SWINEA=HUGE(SWINEA) ! initialize for error catching
+   FPM = GRAV / (28.0 * UFRIC)
+   FPM_CUT = 0.7 * FPM
+   TEMP1 = PWIND(31) / (GRAV * GRAV * 2.0 * PI)
+   INV_2PI = 1.0 / (2.0 * PI)
 
-   DO IS = 1, MSC
-      ARGU   = MIN (2., FPM / SPCSIG(IS))
-      FILTER = EXP ( - (ARGU*ARGU)**2 )
-
-! note that this SIGMA is not in eq A-2 of Ris (1997). Thus, we are calculating
-! "A/sigma" here, not "A"
-
-      TEMP2  = TEMP1 / SPCSIG(IS)
-      DO ID = 1, MDC
-! Note that we include the entire range for ID, since we need to calc stress
-
-         IF ( ANYWND(ID) .AND. SPCSIG(IS) .GE. (0.7 * FPM) ) THEN
-            THETA  = SPCDIR(ID,1)
-            COSDIF = SPCDIR(ID,2)*CTW + SPCDIR(ID,3)*STW
-            TEMP3  = ((( UFRIC *  MAX( 0. , COSDIF)))*(( UFRIC *  MAX( 0. , COSDIF))))**2
-            SWINEA(ID,IS) = MAX( 0. , TEMP2 * TEMP3 * FILTER )
-
-! begin method 1 for reduction
-            REDUCTION=1.0
-            SIGMASIGMA1=SPCSIG(IS)/(2.0*PI)
-! SIGMASIGMA1 is SIGMA/SIGMA1, where SIGMA1 corresponds to f=1 Hz.
-            IF(SIGMASIGMA1.GT.1.0)THEN
-               REDUCTION=SIGMASIGMA1**(-3)
-            ENDIF
-            SWINEA(ID,IS)=SWINEA(ID,IS)*REDUCTION
-! end method 1 for reduction
-         ELSE
-            SWINEA(ID,IS) = 0.0
-         END IF
-      ENDDO
-   ENDDO
-
-! calculate total stress
-! recall:   PWIND(16) 1D    Rho air (1.28)
-   TAU_FROM_UFRIC=PWIND(16)*UFRIC**2
-
-! calculate stress from linear wind input
-   TAUX_linear=0.0
-   TAUY_linear=0.0
-   DO IS = 1, MSC
-      CINV2=KWAVE(IS,1)/SPCSIG(IS)
-      DO ID = 1, MDC
-! Note that we include the entire range for ID, since we need to calc stress
-         CTH = SPCDIR(ID,2) ! cos(theta)
-         STH = SPCDIR(ID,3) ! sin(theta)
-         TAUX_linear=TAUX_linear+CTH*CINV2*SWINEA(ID,IS)*SPCSIG(IS)*DDIR*FRINTF*SPCSIG(IS)
-         TAUY_linear=TAUY_linear+STH*CINV2*SWINEA(ID,IS)*SPCSIG(IS)*DDIR*FRINTF*SPCSIG(IS)
-      END DO
+   DIR_X = 0.0
+   DIR_Y = 0.0
+   !$OMP SIMD PRIVATE(COSDIF, U_COS) REDUCTION(+:DIR_X, DIR_Y)
+   DO ID = 1, MDC
+      COSDIF = SPCDIR(ID,2) * CTW + SPCDIR(ID,3) * STW
+      U_COS = MERGE(UFRIC * MAX(0.0, COSDIF), 0.0, ANYWND(ID))
+      F_DIR(ID) = (U_COS * U_COS) * (U_COS * U_COS)
+      DIR_X = DIR_X + F_DIR(ID) * SPCDIR(ID,2)
+      DIR_Y = DIR_Y + F_DIR(ID) * SPCDIR(ID,3)
    END DO
-! recall:    PWIND(17)   Rho water (1025)
-   TAU_MAGNITUDE=SQRT(TAUX_linear**2+TAUY_linear**2)*PWIND(17)*GRAV
-   IF (TAU_MAGNITUDE.GT.(0.01*TAU_FROM_UFRIC))THEN
-      REDUCTION=(0.01*TAU_FROM_UFRIC)/TAU_MAGNITUDE ! method 2 for reduction
-      SWINEA=SWINEA*REDUCTION
-!NRL         IF(TESTFL)THEN
-!NRL            WRITE(*,*)'swind0 : tau_magnitude,tau_from_ufric,reduction 2 = ' ,&
-!NRL            TAU_MAGNITUDE,TAU_FROM_UFRIC,REDUCTION
-!NRL         ENDIF
-   ENDIF
+
+   FREQ_SUM = 0.0
+   DO IS = 1, MSC
+      IF (SPCSIG(IS) .GE. FPM_CUT) THEN
+         ARGU = MIN(2.0, FPM / SPCSIG(IS))
+         FILTER = EXP(-(ARGU * ARGU)**2)
+         TEMP2 = TEMP1 / SPCSIG(IS)
+         REDUCTION = 1.0
+         SIGMASIGMA1 = SPCSIG(IS) * INV_2PI
+         IF (SIGMASIGMA1 .GT. 1.0) THEN
+            REDUCTION = 1.0 / (SIGMASIGMA1 * SIGMASIGMA1 * SIGMASIGMA1)
+         END IF
+         F_IS = MAX(0.0, TEMP2 * FILTER) * REDUCTION
+         F_FREQ(IS) = F_IS
+         FREQ_SUM = FREQ_SUM + KWAVE(IS,1) * SPCSIG(IS) * F_IS
+      ELSE
+         F_FREQ(IS) = 0.0
+      END IF
+   END DO
+
+!     Total linear wind stress (Method 2 caps it at 1% of rho_a * u*^2).
+   TAU_FROM_UFRIC = PWIND(16) * UFRIC * UFRIC
+   TAUX_LIN = DIR_X * FREQ_SUM * (DDIR * FRINTF * PWIND(17) * GRAV)
+   TAUY_LIN = DIR_Y * FREQ_SUM * (DDIR * FRINTF * PWIND(17) * GRAV)
+   TAU_MAGNITUDE = SQRT(TAUX_LIN * TAUX_LIN + TAUY_LIN * TAUY_LIN)
+   REDUCTION = 1.0
+   IF (TAU_MAGNITUDE .GT. (0.01 * TAU_FROM_UFRIC)) THEN
+      REDUCTION = (0.01 * TAU_FROM_UFRIC) / TAU_MAGNITUDE
+      TAUX_LIN = TAUX_LIN * REDUCTION
+      TAUY_LIN = TAUY_LIN * REDUCTION
+   END IF
 
    DO IS = 1, MSC
-      IF ( SPCSIG(IS) .GE. (0.7 * FPM) ) THEN
+      F_IS = F_FREQ(IS) * REDUCTION
+      IF (F_IS .GT. 0.0) THEN
+         !$OMP SIMD
          DO ID = 1, MDC
-            MEMSINA(ID,IS,IGP) = SWINEA(ID,IS)
-!              *** test output ***
-            IF (ITEST .GE. 80 .AND. TESTFL )WRITE (PRTEST, &
-                  "(' ID IS FILTER  WIND SOURCE ',2I4, 1X, 2(1X,E11.4))") ID, IS, FILTER, SWINEA(ID,IS)
-         ENDDO
-      ENDIF
-   ENDDO
+            SINA_LOC(ID,IS) = F_IS * F_DIR(ID)
+         END DO
+         IF (ITEST .GE. 80 .AND. TESTFL) THEN
+            ARGU = MIN(2.0, FPM / SPCSIG(IS))
+            FILTER = EXP(-(ARGU * ARGU)**2)
+            DO ID = 1, MDC
+               WRITE (PRTEST, "(' ID IS FILTER  WIND SOURCE ',2I4, 1X, 2(1X,E11.4))") &
+                  ID, IS, FILTER, SINA_LOC(ID,IS)
+            END DO
+         END IF
+      ELSE
+         SINA_LOC(1:MDC,IS) = 0.0
+      END IF
+   END DO
 
 ! calculate stress (test point only)
 !NRL      IF(TESTFL)THEN
@@ -1681,6 +1526,173 @@ subroutine filsin (memsin, WINDOW, imatra, anywnd, plwnds, genc0, aiceloc, IGP, 
 
    if (ltrace) call strace (ient,'filsin')
 
+!  Fast path for non-test points: hoist cached WINDOW%same_range segments
+!  outside DO IS, vectorise with OMP SIMD, return early when ZIEGER is false
+!  and no active sweep direction has ANYWND, and skip GENC0 writes unless
+!  BUDGET_AT(IGP) is true or IDRAG == 6 (SURF_ROUGH_ECMWF reads GENC0).
+   if (.not.TESTFL .and. MDC .le. 256) then
+      block
+         integer :: nseg, iseg, idfirst(2), idlast(2), dlo, dhi
+         logical :: store_gen, has_wnd
+         real :: ice_fac, w_fac(256), src_val
+
+         ice_fac = 1.0
+         if (aiceloc > 0.0) ice_fac = 1.0 - aiceloc * (1.0 - icewind)
+         store_gen = BUDGET_AT(IGP) .or. IDRAG == 6
+
+         if (WINDOW%same_range) then
+            nseg = WINDOW%nseg
+            idfirst = WINDOW%seg_first
+            idlast = WINDOW%seg_last
+            if (ZIEGER) then
+               if (store_gen) then
+                  if (aiceloc > 0.0) then
+                     do is = 1, WINDOW%ISSTOP
+                        do iseg = 1, nseg
+                           !$OMP SIMD PRIVATE(src_val)
+                           do id = idfirst(iseg), idlast(iseg)
+                              src_val = memsin(id,is,IGP) * ice_fac
+                              imatra(id,is)  = imatra(id,is)  + src_val
+                              genc0(id,is,1) = genc0(id,is,1) + src_val
+                           end do
+                        end do
+                     end do
+                  else
+                     do is = 1, WINDOW%ISSTOP
+                        do iseg = 1, nseg
+                           !$OMP SIMD PRIVATE(src_val)
+                           do id = idfirst(iseg), idlast(iseg)
+                              src_val = memsin(id,is,IGP)
+                              imatra(id,is)  = imatra(id,is)  + src_val
+                              genc0(id,is,1) = genc0(id,is,1) + src_val
+                           end do
+                        end do
+                     end do
+                  end if
+               else
+                  if (aiceloc > 0.0) then
+                     do is = 1, WINDOW%ISSTOP
+                        do iseg = 1, nseg
+                           !$OMP SIMD
+                           do id = idfirst(iseg), idlast(iseg)
+                              imatra(id,is) = imatra(id,is) + memsin(id,is,IGP) * ice_fac
+                           end do
+                        end do
+                     end do
+                  else
+                     do is = 1, WINDOW%ISSTOP
+                        do iseg = 1, nseg
+                           !$OMP SIMD
+                           do id = idfirst(iseg), idlast(iseg)
+                              imatra(id,is) = imatra(id,is) + memsin(id,is,IGP)
+                           end do
+                        end do
+                     end do
+                  end if
+               end if
+            else
+               has_wnd = .false.
+               do iseg = 1, nseg
+                  do id = idfirst(iseg), idlast(iseg)
+                     if (anywnd(id)) then
+                        has_wnd = .true.
+                        exit
+                     end if
+                  end do
+                  if (has_wnd) exit
+               end do
+               if (.not.has_wnd) return
+               do iseg = 1, nseg
+                  !$OMP SIMD
+                  do id = idfirst(iseg), idlast(iseg)
+                     w_fac(id) = merge(ice_fac, 0.0, anywnd(id))
+                  end do
+               end do
+               if (store_gen) then
+                  do is = 1, WINDOW%ISSTOP
+                     do iseg = 1, nseg
+                        !$OMP SIMD PRIVATE(src_val)
+                        do id = idfirst(iseg), idlast(iseg)
+                           src_val = memsin(id,is,IGP) * w_fac(id)
+                           imatra(id,is)  = imatra(id,is)  + src_val
+                           genc0(id,is,1) = genc0(id,is,1) + src_val
+                        end do
+                     end do
+                  end do
+               else
+                  do is = 1, WINDOW%ISSTOP
+                     do iseg = 1, nseg
+                        !$OMP SIMD
+                        do id = idfirst(iseg), idlast(iseg)
+                           imatra(id,is) = imatra(id,is) + memsin(id,is,IGP) * w_fac(id)
+                        end do
+                     end do
+                  end do
+               end if
+            end if
+         else
+            if (.not.ZIEGER) then
+               !$OMP SIMD
+               do id = 1, MDC
+                  w_fac(id) = merge(ice_fac, 0.0, anywnd(id))
+               end do
+            end if
+            do is = 1, WINDOW%ISSTOP
+               dlo = WINDOW%IDCMIN(is)
+               dhi = WINDOW%IDCMAX(is)
+               if (dhi < dlo) cycle
+               if (dhi - dlo + 1 >= MDC) then
+                  nseg = 1
+                  idfirst(1) = 1
+                  idlast(1) = MDC
+               else if (dlo >= 1 .and. dhi <= MDC) then
+                  nseg = 1
+                  idfirst(1) = dlo
+                  idlast(1) = dhi
+               else
+                  call direction_segments(dlo, dhi, nseg, idfirst, idlast)
+               end if
+               if (ZIEGER) then
+                  if (store_gen) then
+                     do iseg = 1, nseg
+                        !$OMP SIMD PRIVATE(src_val)
+                        do id = idfirst(iseg), idlast(iseg)
+                           src_val = memsin(id,is,IGP) * ice_fac
+                           imatra(id,is)  = imatra(id,is)  + src_val
+                           genc0(id,is,1) = genc0(id,is,1) + src_val
+                        end do
+                     end do
+                  else
+                     do iseg = 1, nseg
+                        !$OMP SIMD
+                        do id = idfirst(iseg), idlast(iseg)
+                           imatra(id,is) = imatra(id,is) + memsin(id,is,IGP) * ice_fac
+                        end do
+                     end do
+                  end if
+               else if (store_gen) then
+                  do iseg = 1, nseg
+                     !$OMP SIMD PRIVATE(src_val)
+                     do id = idfirst(iseg), idlast(iseg)
+                        src_val = memsin(id,is,IGP) * w_fac(id)
+                        imatra(id,is)  = imatra(id,is)  + src_val
+                        genc0(id,is,1) = genc0(id,is,1) + src_val
+                     end do
+                  end do
+               else
+                  do iseg = 1, nseg
+                     !$OMP SIMD
+                     do id = idfirst(iseg), idlast(iseg)
+                        imatra(id,is) = imatra(id,is) + memsin(id,is,IGP) * w_fac(id)
+                     end do
+                  end do
+               end if
+            end do
+         end if
+      end block
+      return
+   end if
+
    factor_on_Sin = (1.-aiceloc*(1.-icewind))
    do is = 1, WINDOW%ISSTOP
       do iddum = WINDOW%IDCMIN(is), WINDOW%IDCMAX(is)
@@ -1723,7 +1735,7 @@ end subroutine filsin
 
  !****************************************************************
 SUBROUTINE SSWELL_ROGERS (SPCSIG, KWAVE, WINDOW, DISSC1, ETOT, IMATDA, URMSTOP, GRAV, RHOAW, MDC, &
-      TESTFL, IPTST, PLSWEL, CGO, CDSV, FESWELL)
+      TESTFL, IPTST, PLSWEL, CGO, CDSV, FESWELL, IGP)
 
    ! note that CGo is for diagnostic purposes only
    ! excluded : SPCDIR AC2 DEP2 IMATRA
@@ -1753,7 +1765,7 @@ SUBROUTINE SSWELL_ROGERS (SPCSIG, KWAVE, WINDOW, DISSC1, ETOT, IMATDA, URMSTOP, 
 !     along with this program. If not, see <http://www.gnu.org/licenses/>.
 
    LOGICAL, INTENT(IN) :: TESTFL
-   INTEGER, INTENT(IN) :: MDC, IPTST
+   INTEGER, INTENT(IN) :: MDC, IPTST, IGP
 
    REAL   , INTENT(IN)    :: ETOT
    REAL   , INTENT(IN)    :: KWAVE(:,:) ! KWAVE(MSC,MICMAX)
@@ -1846,63 +1858,113 @@ SUBROUTINE SSWELL_ROGERS (SPCSIG, KWAVE, WINDOW, DISSC1, ETOT, IMATDA, URMSTOP, 
    USIGTOP=URMSTOP*SQRT(2.0)
    RE=4.0*USIGTOP*AORB/NU_AIR
 
-   IF(RE > RE_CRIT)THEN
-      DO IS=1, WINDOW%ISSTOP
-         ! note that "-1" omitted since LHS
-         SWDIS(IS) = RHOAW * 16.0 * FESWELL * SPCSIG(IS)**2 &
-                     * USIGTOP / GRAV
-      END DO
+   IF (RE > RE_CRIT) THEN
+      BLOCK
+         REAL :: FAC_TURB
+         FAC_TURB = RHOAW * 16.0 * FESWELL * USIGTOP / GRAV
+         !$OMP SIMD
+         DO IS = 1, WINDOW%ISSTOP
+            SWDIS(IS) = FAC_TURB * (SPCSIG(IS) * SPCSIG(IS))
+         END DO
+      END BLOCK
    ELSE
-      DO IS=1, WINDOW%ISSTOP
-         SWDIS(IS) = RHOAW * CDSV * 2.0 * KWAVE(IS,1) &
-                     * SQRT(2.0 * NU_AIR * SPCSIG(IS))
-      END DO
-   ENDIF
+      BLOCK
+         REAL :: FAC_LAM, TWO_NU
+         FAC_LAM = RHOAW * CDSV * 2.0
+         TWO_NU = 2.0 * NU_AIR
+         !$OMP SIMD
+         DO IS = 1, WINDOW%ISSTOP
+            SWDIS(IS) = FAC_LAM * KWAVE(IS,1) * SQRT(TWO_NU * SPCSIG(IS))
+         END DO
+      END BLOCK
+   END IF
 
-! Add dissipation by viscosity in the water.
-! Method: Phillips pg 37 "the energy density of the wave field decreases
-!   as exp(-4*nu*k^2*t)"
-!   Thus, Kds_Phillips=4*nuw*(k^2), where Kds is (@E/@t)/E
-! For other ideas about S_visc, see Pierson et al. (2013+),
-!    "Rain-induced attenuation of water waves"
-!
-! Alternate reference: Dulov and Kosnnik (Izvestiya, Atmospheric and
-! Oceanic Physics, 2009, vol 45, No 3, pp 380-391) :
-!  gamma=-4*nu*k^2, where nu=1.3e-6 m2/s
-! They also say, "This theory suggests that local three-wave
-! interactions are a dominant mechanism for forming the spectrum in the
-! entire capillary range except for its shortest wavelength portion,
-! where viscous dissipation becomes important"
-! The implication is that viscosity is only important for the shortest
-! waves in the capillary range, for "forming the spectrum", and perhaps
-! for dissipation also.
-!
-! Problem identified: if we use this for calculation of tau_wave_to_atm,
-!   then we should not include Sds,visc...that part would go to
-!   tau_wave_to_ocean
-!
-!   DO IS=1, ISSTOP
-!      KDS_PHILLIPS=4.0*NU_WATER*(KWAVE(IS,1)**2)  ! UNITS OF RADIAN^2/S
-!      SWDIS(IS) = SWDIS(IS) + KDS_PHILLIPS
-!   END DO
-
-   DO IS=1, WINDOW%ISSTOP
-      !         Only fill the values for the current sweep
-      DO IDDUM = WINDOW%IDCMIN(IS), WINDOW%IDCMAX(IS)
-         ID = IDDUM
-         IF (ID.LT.1) ID = ID + MDC
-         IF (ID.GT.MDC) ID = ID - MDC
-         IMATDA(ID,IS)   = IMATDA(ID,IS)   + SWDIS(IS)
-         DISSC1(ID,IS,4) = DISSC1(ID,IS,4) + SWDIS(IS)
-         IF (TESTFL) PLSWEL(ID,IS,IPTST) = -1.*(SWDIS(IS))
+   IF (.NOT.TESTFL) THEN
+      BLOCK
+         INTEGER :: NSEG, ISEG, IDFIRST(2), IDLAST(2), DLO, DHI
+         LOGICAL :: DO_BUDGET
+         REAL :: SWDIS_IS
+         DO_BUDGET = BUDGET_AT(IGP)
+         IF (WINDOW%same_range) THEN
+            NSEG = WINDOW%nseg
+            IDFIRST = WINDOW%seg_first
+            IDLAST = WINDOW%seg_last
+            IF (DO_BUDGET) THEN
+               DO IS = 1, WINDOW%ISSTOP
+                  SWDIS_IS = SWDIS(IS)
+                  DO ISEG = 1, NSEG
+                     !$OMP SIMD
+                     DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                        IMATDA(ID,IS)   = IMATDA(ID,IS)   + SWDIS_IS
+                        DISSC1(ID,IS,4) = DISSC1(ID,IS,4) + SWDIS_IS
+                     END DO
+                  END DO
+               END DO
+            ELSE
+               DO IS = 1, WINDOW%ISSTOP
+                  SWDIS_IS = SWDIS(IS)
+                  DO ISEG = 1, NSEG
+                     !$OMP SIMD
+                     DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                        IMATDA(ID,IS) = IMATDA(ID,IS) + SWDIS_IS
+                     END DO
+                  END DO
+               END DO
+            END IF
+         ELSE
+            DO IS = 1, WINDOW%ISSTOP
+               DLO = WINDOW%IDCMIN(IS)
+               DHI = WINDOW%IDCMAX(IS)
+               IF (DHI.LT.DLO) CYCLE
+               IF (DHI - DLO + 1 .GE. MDC) THEN
+                  NSEG = 1
+                  IDFIRST(1) = 1
+                  IDLAST(1) = MDC
+               ELSE IF (DLO.GE.1 .AND. DHI.LE.MDC) THEN
+                  NSEG = 1
+                  IDFIRST(1) = DLO
+                  IDLAST(1) = DHI
+               ELSE
+                  CALL direction_segments(DLO, DHI, NSEG, IDFIRST, IDLAST)
+               END IF
+               SWDIS_IS = SWDIS(IS)
+               IF (DO_BUDGET) THEN
+                  DO ISEG = 1, NSEG
+                     !$OMP SIMD
+                     DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                        IMATDA(ID,IS)   = IMATDA(ID,IS)   + SWDIS_IS
+                        DISSC1(ID,IS,4) = DISSC1(ID,IS,4) + SWDIS_IS
+                     END DO
+                  END DO
+               ELSE
+                  DO ISEG = 1, NSEG
+                     !$OMP SIMD
+                     DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                        IMATDA(ID,IS) = IMATDA(ID,IS) + SWDIS_IS
+                     END DO
+                  END DO
+               END IF
+            END DO
+         END IF
+      END BLOCK
+   ELSE
+      DO IS = 1, WINDOW%ISSTOP
+         DO IDDUM = WINDOW%IDCMIN(IS), WINDOW%IDCMAX(IS)
+            ID = IDDUM
+            IF (ID.LT.1) ID = ID + MDC
+            IF (ID.GT.MDC) ID = ID - MDC
+            IMATDA(ID,IS)   = IMATDA(ID,IS)   + SWDIS(IS)
+            DISSC1(ID,IS,4) = DISSC1(ID,IS,4) + SWDIS(IS)
+            IF (TESTFL) PLSWEL(ID,IS,IPTST) = -1.*(SWDIS(IS))
+         END DO
       END DO
-   END DO
+   END IF
 
    RETURN
 END SUBROUTINE SSWELL_ROGERS
 
 SUBROUTINE SSWELL_ARDHUIN (SPCSIG, THETAW, KWAVE, WINDOW, DISSC1, ETOT, IMATDA, SPCDIR, UFRIC, &
-      URMSTOP, GRAV, RHOAW, TESTFL, IPTST, PLSWEL, MDC, CGO, CDSV)
+      URMSTOP, GRAV, RHOAW, TESTFL, IPTST, PLSWEL, MDC, CGO, CDSV, IGP)
 !---------------------------------------------------------------------------------------------
 !  SUBROUTINE SSWELL_ARDHUIN calculates swell dissipation using equations (8) and (9) in
 !  Ardhuin et al (2010). These equations are the same as Rogers et al 2012 in Subroutine
@@ -1980,7 +2042,7 @@ SUBROUTINE SSWELL_ARDHUIN (SPCSIG, THETAW, KWAVE, WINDOW, DISSC1, ETOT, IMATDA, 
    TYPE(spectral_window_t) :: WINDOW
 
    LOGICAL, INTENT(IN) :: TESTFL
-   INTEGER, INTENT(IN) :: MDC, IPTST
+   INTEGER, INTENT(IN) :: MDC, IPTST, IGP
 
    REAL   , INTENT(IN)    :: ETOT
    REAL   , INTENT(IN)    :: KWAVE(:,:) ! KWAVE(MSC,MICMAX)
@@ -2024,6 +2086,159 @@ SUBROUTINE SSWELL_ARDHUIN (SPCSIG, THETAW, KWAVE, WINDOW, DISSC1, ETOT, IMATDA, 
    AORB=2.0*SQRT(ETOT)
    USIGTOP=URMSTOP*SQRT(2.0)
    RE=4.0*USIGTOP*AORB/NU_AIR
+
+!  Fast path for non-test points:
+!  - When RE > RE_CRIT, the directional factor FE_DIR(ID) depends on direction
+!    only, so we precompute it once and add FE_DIR(ID) * SPCSIG(IS)**2 in one
+!    SIMD pass instead of filling and re-reading a 2D SWDIS(MDC,ISSTOP) array.
+!  - When RE <= RE_CRIT, the laminar rate depends on frequency only.
+!  - Hoist WINDOW%same_range segments and skip DISSC1 writes when BUDGET_AT(IGP)
+!    is false.
+   IF (.NOT.TESTFL .AND. MDC.LE.256) THEN
+      BLOCK
+         INTEGER :: NSEG, ISEG, IDFIRST(2), IDLAST(2), DLO, DHI
+         LOGICAL :: DO_BUDGET
+         REAL :: FE_DIR(256), FAC_TURB, U_RAT, SIG2, SWDIS_IS, VAL_L, FAC_LAM, TWO_NU
+
+         DO_BUDGET = BUDGET_AT(IGP)
+         IF (RE > RE_CRIT) THEN
+            FAC_TURB = RHOAW * 16.0 * USIGTOP / GRAV
+            U_RAT = UFRIC / USIGTOP
+            IF (WINDOW%same_range) THEN
+               NSEG = WINDOW%nseg
+               IDFIRST = WINDOW%seg_first
+               IDLAST = WINDOW%seg_last
+               DO ISEG = 1, NSEG
+                  !$OMP SIMD PRIVATE(COSDIF)
+                  DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                     COSDIF = SPCDIR(ID,2) * CTW + SPCDIR(ID,3) * STW
+                     FE_DIR(ID) = FAC_TURB * s1 * (feGM + (ABS(s3) + s2 * COSDIF) * U_RAT)
+                  END DO
+               END DO
+               IF (DO_BUDGET) THEN
+                  DO IS = 1, WINDOW%ISSTOP
+                     SIG2 = SPCSIG(IS) * SPCSIG(IS)
+                     DO ISEG = 1, NSEG
+                        !$OMP SIMD PRIVATE(VAL_L)
+                        DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                           VAL_L = FE_DIR(ID) * SIG2
+                           IMATDA(ID,IS)   = IMATDA(ID,IS)   + VAL_L
+                           DISSC1(ID,IS,4) = DISSC1(ID,IS,4) + VAL_L
+                        END DO
+                     END DO
+                  END DO
+               ELSE
+                  DO IS = 1, WINDOW%ISSTOP
+                     SIG2 = SPCSIG(IS) * SPCSIG(IS)
+                     DO ISEG = 1, NSEG
+                        !$OMP SIMD
+                        DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                           IMATDA(ID,IS) = IMATDA(ID,IS) + FE_DIR(ID) * SIG2
+                        END DO
+                     END DO
+                  END DO
+               END IF
+            ELSE
+               !$OMP SIMD PRIVATE(COSDIF)
+               DO ID = 1, MDC
+                  COSDIF = SPCDIR(ID,2) * CTW + SPCDIR(ID,3) * STW
+                  FE_DIR(ID) = FAC_TURB * s1 * (feGM + (ABS(s3) + s2 * COSDIF) * U_RAT)
+               END DO
+               DO IS = 1, WINDOW%ISSTOP
+                  DLO = WINDOW%IDCMIN(IS)
+                  DHI = WINDOW%IDCMAX(IS)
+                  IF (DHI.LT.DLO) CYCLE
+                  IF (DHI - DLO + 1 .GE. MDC) THEN
+                     NSEG = 1; IDFIRST(1) = 1; IDLAST(1) = MDC
+                  ELSE IF (DLO.GE.1 .AND. DHI.LE.MDC) THEN
+                     NSEG = 1; IDFIRST(1) = DLO; IDLAST(1) = DHI
+                  ELSE
+                     CALL direction_segments(DLO, DHI, NSEG, IDFIRST, IDLAST)
+                  END IF
+                  SIG2 = SPCSIG(IS) * SPCSIG(IS)
+                  IF (DO_BUDGET) THEN
+                     DO ISEG = 1, NSEG
+                        !$OMP SIMD PRIVATE(VAL_L)
+                        DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                           VAL_L = FE_DIR(ID) * SIG2
+                           IMATDA(ID,IS)   = IMATDA(ID,IS)   + VAL_L
+                           DISSC1(ID,IS,4) = DISSC1(ID,IS,4) + VAL_L
+                        END DO
+                     END DO
+                  ELSE
+                     DO ISEG = 1, NSEG
+                        !$OMP SIMD
+                        DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                           IMATDA(ID,IS) = IMATDA(ID,IS) + FE_DIR(ID) * SIG2
+                        END DO
+                     END DO
+                  END IF
+               END DO
+            END IF
+         ELSE
+            FAC_LAM = RHOAW * CDSV * 2.0
+            TWO_NU = 2.0 * NU_AIR
+            IF (WINDOW%same_range) THEN
+               NSEG = WINDOW%nseg
+               IDFIRST = WINDOW%seg_first
+               IDLAST = WINDOW%seg_last
+               IF (DO_BUDGET) THEN
+                  DO IS = 1, WINDOW%ISSTOP
+                     SWDIS_IS = FAC_LAM * KWAVE(IS,1) * SQRT(TWO_NU * SPCSIG(IS))
+                     DO ISEG = 1, NSEG
+                        !$OMP SIMD
+                        DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                           IMATDA(ID,IS)   = IMATDA(ID,IS)   + SWDIS_IS
+                           DISSC1(ID,IS,4) = DISSC1(ID,IS,4) + SWDIS_IS
+                        END DO
+                     END DO
+                  END DO
+               ELSE
+                  DO IS = 1, WINDOW%ISSTOP
+                     SWDIS_IS = FAC_LAM * KWAVE(IS,1) * SQRT(TWO_NU * SPCSIG(IS))
+                     DO ISEG = 1, NSEG
+                        !$OMP SIMD
+                        DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                           IMATDA(ID,IS) = IMATDA(ID,IS) + SWDIS_IS
+                        END DO
+                     END DO
+                  END DO
+               END IF
+            ELSE
+               DO IS = 1, WINDOW%ISSTOP
+                  DLO = WINDOW%IDCMIN(IS)
+                  DHI = WINDOW%IDCMAX(IS)
+                  IF (DHI.LT.DLO) CYCLE
+                  IF (DHI - DLO + 1 .GE. MDC) THEN
+                     NSEG = 1; IDFIRST(1) = 1; IDLAST(1) = MDC
+                  ELSE IF (DLO.GE.1 .AND. DHI.LE.MDC) THEN
+                     NSEG = 1; IDFIRST(1) = DLO; IDLAST(1) = DHI
+                  ELSE
+                     CALL direction_segments(DLO, DHI, NSEG, IDFIRST, IDLAST)
+                  END IF
+                  SWDIS_IS = FAC_LAM * KWAVE(IS,1) * SQRT(TWO_NU * SPCSIG(IS))
+                  IF (DO_BUDGET) THEN
+                     DO ISEG = 1, NSEG
+                        !$OMP SIMD
+                        DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                           IMATDA(ID,IS)   = IMATDA(ID,IS)   + SWDIS_IS
+                           DISSC1(ID,IS,4) = DISSC1(ID,IS,4) + SWDIS_IS
+                        END DO
+                     END DO
+                  ELSE
+                     DO ISEG = 1, NSEG
+                        !$OMP SIMD
+                        DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                           IMATDA(ID,IS) = IMATDA(ID,IS) + SWDIS_IS
+                        END DO
+                     END DO
+                  END IF
+               END DO
+            END IF
+         END IF
+      END BLOCK
+      RETURN
+   END IF
 
    IF(RE > RE_CRIT)THEN
       DO IS=1, WINDOW%ISSTOP
@@ -2148,12 +2363,98 @@ SUBROUTINE SSWELL_ZIEGER (SPCSIG, KWAVE, AC2, CG, WINDOW, MDC, DISSC1, IMATDA, T
    INTEGER              :: IDDUM ,ID    ,IS
    REAL                 :: DMAX,AINV,BN,SIGSUM,SWDIS
 
-!   Upstream fills arrays for all frequencies first: the 1d spectrum
-!   E(sigma), K(sigma,theta) (like D(theta), except max value at each freq is
-!   unity) and SQRT(Bn). Here the same quantities are worked out for one
-!   frequency at a time, and only for the frequencies of the current sweep.
-!   The sum of K over the directions is the sum of the action densities
-!   divided by their maximum, so K itself is not stored.
+!   Algebraic simplification: AINV = (SIGSUM/DMAX)*DDIR and
+!   E(sigma) = SIGSUM*SPCSIG*DDIR, so (1/AINV)*E(sigma) = DMAX*SPCSIG (and 0
+!   when DMAX == 0). Thus only the directional maximum DMAX per frequency is
+!   needed, without summing AC2. Fast path hoists WINDOW%same_range segments,
+!   vectorises with SIMD, and skips DISSC1 writes when BUDGET_AT(IGP) is false.
+
+   IF (.NOT.TESTFL .AND. WINDOW%ISSTOP.LE.256) THEN
+      BLOCK
+         INTEGER :: NSEG, ISEG, IDFIRST(2), IDLAST(2), DLO, DHI
+         LOGICAL :: DO_BUDGET
+         REAL :: SWDIS_V(256), FAC_Z, K_IS, SWDIS_IS
+
+         DO_BUDGET = BUDGET_AT(IGP)
+         FAC_Z = (2.0 / 3.0) * B1Z
+         IF (WINDOW%same_range) THEN
+            NSEG = WINDOW%nseg
+            IDFIRST = WINDOW%seg_first
+            IDLAST = WINDOW%seg_last
+            IF (NSEG.EQ.0) RETURN
+            DO IS = 1, WINDOW%ISSTOP
+               DMAX = 0.0
+               !$OMP SIMD REDUCTION(MAX:DMAX)
+               DO ID = 1, MDC
+                  DMAX = MAX(DMAX, AC2(ID,IS,IGP))
+               END DO
+               K_IS = KWAVE(IS,1)
+               BN = (DMAX * SPCSIG(IS)) * (K_IS * K_IS * K_IS) * CG(IS,1)
+               SWDIS_V(IS) = FAC_Z * SPCSIG(IS) * SQRT(BN)
+            END DO
+            IF (DO_BUDGET) THEN
+               DO IS = 1, WINDOW%ISSTOP
+                  SWDIS_IS = SWDIS_V(IS)
+                  DO ISEG = 1, NSEG
+                     !$OMP SIMD
+                     DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                        IMATDA(ID,IS)   = IMATDA(ID,IS)   + SWDIS_IS
+                        DISSC1(ID,IS,4) = DISSC1(ID,IS,4) + SWDIS_IS
+                     END DO
+                  END DO
+               END DO
+            ELSE
+               DO IS = 1, WINDOW%ISSTOP
+                  SWDIS_IS = SWDIS_V(IS)
+                  DO ISEG = 1, NSEG
+                     !$OMP SIMD
+                     DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                        IMATDA(ID,IS) = IMATDA(ID,IS) + SWDIS_IS
+                     END DO
+                  END DO
+               END DO
+            END IF
+         ELSE
+            DO IS = 1, WINDOW%ISSTOP
+               DLO = WINDOW%IDCMIN(IS)
+               DHI = WINDOW%IDCMAX(IS)
+               IF (DHI.LT.DLO) CYCLE
+               DMAX = 0.0
+               !$OMP SIMD REDUCTION(MAX:DMAX)
+               DO ID = 1, MDC
+                  DMAX = MAX(DMAX, AC2(ID,IS,IGP))
+               END DO
+               K_IS = KWAVE(IS,1)
+               BN = (DMAX * SPCSIG(IS)) * (K_IS * K_IS * K_IS) * CG(IS,1)
+               SWDIS_IS = FAC_Z * SPCSIG(IS) * SQRT(BN)
+               IF (DHI - DLO + 1 .GE. MDC) THEN
+                  NSEG = 1; IDFIRST(1) = 1; IDLAST(1) = MDC
+               ELSE IF (DLO.GE.1 .AND. DHI.LE.MDC) THEN
+                  NSEG = 1; IDFIRST(1) = DLO; IDLAST(1) = DHI
+               ELSE
+                  CALL direction_segments(DLO, DHI, NSEG, IDFIRST, IDLAST)
+               END IF
+               IF (DO_BUDGET) THEN
+                  DO ISEG = 1, NSEG
+                     !$OMP SIMD
+                     DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                        IMATDA(ID,IS)   = IMATDA(ID,IS)   + SWDIS_IS
+                        DISSC1(ID,IS,4) = DISSC1(ID,IS,4) + SWDIS_IS
+                     END DO
+                  END DO
+               ELSE
+                  DO ISEG = 1, NSEG
+                     !$OMP SIMD
+                     DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                        IMATDA(ID,IS) = IMATDA(ID,IS) + SWDIS_IS
+                     END DO
+                  END DO
+               END IF
+            END DO
+         END IF
+      END BLOCK
+      RETURN
+   END IF
 
    DO IS=1, WINDOW%ISSTOP
       IF (WINDOW%IDCMAX(IS).LT.WINDOW%IDCMIN(IS)) CYCLE
@@ -2427,12 +2728,10 @@ SUBROUTINE SURF_ROUGH_ECMWF(U, UST, S_IN, SPCSIG, KWAVE, CD, icmax, RDFSIN)
 !/ ------------------------------------------------------------------- /
 !/ Local parameters
 !/
-   INTEGER  :: IS, IDIR, NDIR, NF_OLD, NF_NEW, K, II
+   INTEGER  :: IS, IDIR, NDIR, NF_OLD, NF_NEW, K
    REAL     :: G, CAPA, PII, afa, TAU_wav, RHOW, RHOA, TAU_total
    REAL     :: FREQ_TMP, FRAT, Z0FTN, CDFTN, z0, ze, a, b, X, CDRAG
-
-   REAL, ALLOCATABLE  ::  S_IN_L(:,:,:)
-   REAL, ALLOCATABLE  ::  CINV_L(:), SIGMA_L(:), DF_L(:)
+   REAL     :: S_SUM, S_TOP, TAIL_RDF, SIG_TOP
 
 !      REAL                    :: SQRTH, SIX, R1, WNP, CP, UNZ, ALPHA, &
 !                                 RDCH, AFP, Z0, afa,                  &
@@ -2475,7 +2774,7 @@ SUBROUTINE SURF_ROUGH_ECMWF(U, UST, S_IN, SPCSIG, KWAVE, CD, icmax, RDFSIN)
 !...find nf_new
       FRAT=FRINTF+1.0 ! =freq(nf_old)/freq(nf_old-1)
       FREQ_TMP=SPCSIG(NF_OLD)/(2.0*PII)
-      NF_NEW=-99
+      NF_NEW=NF_OLD+100
       DO IS=(NF_OLD+1),(NF_OLD+100)
          FREQ_TMP=FREQ_TMP*FRAT
          IF(FREQ_TMP > 10.0)THEN ! 10.0 here is f=10 Hz
@@ -2484,64 +2783,31 @@ SUBROUTINE SURF_ROUGH_ECMWF(U, UST, S_IN, SPCSIG, KWAVE, CD, icmax, RDFSIN)
          ENDIF
       ENDDO
 
-      ALLOCATE(CINV_L(NF_NEW))
-      ALLOCATE(SIGMA_L(NF_NEW))
-      ALLOCATE(DF_L(NF_NEW))
-      ALLOCATE(S_IN_L(NDIR,NF_NEW,MGENR))
-
-      CINV_L = 0.0
-      SIGMA_L = 0.0
-      DF_L = 0.0
-      S_IN_L = 0.0
-
-      SIGMA_L(1:NF_OLD)=SPCSIG(1:NF_OLD)
-
-      DO IS=1,NF_OLD
-         CINV_L(IS)=KWAVE(IS,1)/SPCSIG(IS)
-      ENDDO
-
+!     Compute TAU_wav directly without heap allocations or a 3D S_IN_L copy:
+!     - Only layer 1 of S_IN(:,:,1) enters TAU_wav.
+!     - For IS = 1..NF_OLD: CINV_L*SIGMA_L*DF_L = (KWAVE/SPCSIG)*SPCSIG*(SPCSIG*FRINTF)
+!       = KWAVE*SPCSIG*FRINTF, summed over IDIR at unit stride in SIMD.
+!     - For the f^-3 tail (IS = NF_OLD+1..NF_NEW): (SIG_TOP/SIG_L)^3 cancels
+!       SIG_L^3 in CINV_L*SIG_L*DF_L = (0.102*SIG_L)*SIG_L*(SIG_L*FRINTF), so
+!       the tail reduces to a single sum of RDFSIN(NF_OLD+1:NF_NEW).
+      TAU_wav = 0.0
+      S_SUM = 0.0
       DO IS = 1, NF_OLD
+         S_SUM = 0.0
+         !$OMP SIMD REDUCTION(+:S_SUM)
          DO IDIR = 1, NDIR
-            DO II = 1, MGENR
-               S_IN_L(IDIR,IS,II)=S_IN(IDIR,IS,II)
-            ENDDO
-         ENDDO
-      ENDDO
-
-      DO IS=(NF_OLD+1),NF_NEW
-         SIGMA_L(IS)=SIGMA_L(IS-1)*FRAT
-         CINV_L(IS)=SIGMA_L(IS)*0.102 ! deep water assumption for hf tail is OK
-!........For Sin, we use an f^-2 approximation
-!.... ...Sin=Beta*E~sigma*(U/C)^2*E = f * f^2 * f^-5 = f^-2
-!.... ...since GENC0 (S_IN here) = Sin / f, we use therefore f^-3 as tail
-!...   Also, because LFACTOR is applied to the tail part of S_IN before calculate
-!...   tau_sin_x and tau_sin_y, and the reduction is significant (on the order of 10^-4)
-!...   we should apply the same reduction to GENC0 as well. This requires to bring array
-!...   LFACTOR to this subroutine.
-!      *** Note that LFACTOR_SRC is renamed here as RDFSIN ***
-!
-!Yalin: S_IN(NF_OLD) / GENC0(NF_OLD) was already drawn down by LFACTOR(NF_OLD)
-! before pass into routine ADDDIS. But, in CALC_LFACTOR, the tail is added using
-! the original S_IN(NF_OLD) before add tail then calculate LFACTOR.
-! Thus, we need to restore S_IN(NF_OLD) to its original value before add
-! tail here
-
-         DO IDIR=1,NDIR
-            DO II = 1, MGENR
-               S_IN_L(IDIR,IS,II) = (S_IN_L(IDIR,NF_OLD,II)/RDFSIN(NF_OLD)) &
-                                  * (SIGMA_L(NF_OLD)/SIGMA_L(IS))**3 * RDFSIN(IS)
-            ENDDO
-         ENDDO
-      ENDDO
-
-      TAU_wav=0.0
-      DO IDIR=1,NDIR
-         DO IS=1,NF_NEW
-            DF_L(IS)=SIGMA_L(IS)*FRINTF
-            TAU_wav=TAU_wav+RHOW*G*S_IN_L(IDIR,IS,1)*CINV_L(IS)*SIGMA_L(IS) &
-                         *DF_L(IS)*DDIR
+            S_SUM = S_SUM + S_IN(IDIR,IS,1)
          END DO
-      ENDDO
+         TAU_wav = TAU_wav + S_SUM * KWAVE(IS,1) * SPCSIG(IS)
+      END DO
+      S_TOP = S_SUM / RDFSIN(NF_OLD)
+      TAIL_RDF = 0.0
+      DO IS = NF_OLD + 1, NF_NEW
+         TAIL_RDF = TAIL_RDF + RDFSIN(IS)
+      END DO
+      SIG_TOP = SPCSIG(NF_OLD)
+      TAU_wav = (TAU_wav + S_TOP * (0.102 * (SIG_TOP * SIG_TOP * SIG_TOP)) * TAIL_RDF) * &
+         (RHOW * G * FRINTF * DDIR)
 
 ! now we got tau_w, need to cal z0 use tau_w, then iteration
       Z0 = AFA * UST**2 / G
@@ -2578,11 +2844,6 @@ SUBROUTINE SURF_ROUGH_ECMWF(U, UST, S_IN, SPCSIG, KWAVE, CD, icmax, RDFSIN)
       END IF
 
       UST = SQRT(Z0*G/AFA)
-
-      DEALLOCATE(CINV_L)
-      DEALLOCATE(SIGMA_L)
-      DEALLOCATE(DF_L)
-      DEALLOCATE(S_IN_L)
    END IF
 
    RETURN
