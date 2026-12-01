@@ -1490,11 +1490,12 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
    END IF
    IF (timing_enabled) CALL SWTSTO(135)
 !
-!     Precompute iteration-invariant stationary sweep geometry, stencils,
-!     sectors and refraction gradients once before the iteration loop.
+!     Precompute iteration-invariant sweep geometry, stencils, sectors and
+!     refraction gradients once before the iteration loop (reused across
+!     consecutive fixed-depth nonstationary time steps within one COMPUTE).
    IF (timing_enabled) CALL SWTSTA(101)
    CALL SWP_CACHE_PREPARE ( KGRPNT, XCGRID, YCGRID, COMPDA(1,JDP1), COMPDA(1,JDP2), &
-      CROSS, SPCSIG, SPCDIR, SPHER_COS, SPHER_TANR )
+      CROSS, SPCSIG, SPCDIR, SPHER_COS, SPHER_TANR, DYNDEP, IT )
    IF (timing_enabled) CALL SWTSTO(101)
 !
 !----------------------------------------------------------------------   40.22
@@ -1808,7 +1809,7 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
    !$ END IF
 !
    !$ USE_TILED_SWEEP = NTHR_SWEEP.GT.1 .AND. (.NOT.PARLL .OR. sweep_exchange_is_jacobi) .AND. &
-      !$ .NOT.ONED .AND. KREPTX.EQ.0 .AND. NPTST.EQ.0 .AND. PROPSC.LE.2 .AND. &
+      !$ .NOT.ONED .AND. KREPTX.EQ.0 .AND. NPTST.EQ.0 .AND. PROPSC.LE.3 .AND. &
       !$ .NOT.(IWIND.EQ.8 .AND. IDRAG.EQ.6) .AND. MXC.GE.10 .AND. MYC.GE.10
    IF ( IWIND.GE.3 .AND. NSTATC.EQ.0 .AND. ICOND.NE.4 ) THEN
 !     --- first guess will be used
@@ -2224,11 +2225,16 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
                !$OMP END CRITICAL(TILE_Q)
                !$ IF (TX .EQ. 0) THEN
                   !$ IF (TILES_LEFT .LE. 0) EXIT
+                  !$ SPIN_CNT = 0
                   !$ DO
                      !$OMP ATOMIC READ
                      !$ CUR_EPOCH = TILE_EPOCH
                      !$ IF (CUR_EPOCH .NE. SEEN_EPOCH) EXIT
-                     !$OMP TASKYIELD
+                     !$ SPIN_CNT = SPIN_CNT + 1
+                     !$ IF (SPIN_CNT .GE. 64) THEN
+                        !$OMP TASKYIELD
+                        !$ SPIN_CNT = 0
+                     !$ END IF
                   !$ END DO
                   !$ CYCLE
                !$ END IF
@@ -2956,7 +2962,7 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
    !$ DEALLOCATE(READY_TX)
    !$ DEALLOCATE(READY_TY)
    DEALLOCATE(SWTSDA)
-   CALL swp_cache_reset()
+   IF (NSTATC.EQ.0 .OR. DYNDEP .OR. IT.GE.MTC) CALL swp_cache_reset()
    IF (timing_enabled) CALL SWTSTO(101)
 !----------------------------------------------------------------------   40.22
 !     End deallocate shared arrays.                                       40.22
@@ -2982,8 +2988,8 @@ SUBROUTINE SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, DT, XIS, SWTSDA, INOCNV, 
    USE swan_balance_residual, ONLY: balance_residual_t, accumulate_balance_defect
    USE swan_propagation, ONLY: ADDDIS, DSPHER, SPREDT, SPROSD, SPROXY, SWAPAR, SWGEOM, SWPSEL
    USE m_propcache, ONLY: prop_cache_valid, prop_cache_old_valid, prop_kwave, prop_cgo, prop_dmw, &
-      swp_cache_valid, swp_refr_valid, swp_r, swp_kc, swp_win, swp_cos_lat, swp_is_refr_max, &
-      SWP_FLAG_FAST_OK, SWP_FLAG_SKIP
+      prop_sinh2kd, swp_cache_valid, swp_refr_valid, swp_r, swp_kc, swp_win, swp_cos_lat, &
+      swp_is_refr_max, SWP_FLAG_FAST_OK, SWP_FLAG_SKIP, SWP_FLAG_ALL5_WET
    USE swan_wind_source, ONLY: WINDP1, WINDP3
    USE swan_diagnostics_level
    USE swan_io_units
@@ -3472,9 +3478,10 @@ SUBROUTINE SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, DT, XIS, SWTSDA, INOCNV, 
 !     FULL_SPROXY    : whether the propagation velocities are worked out
 !                      for all bins at all points of the stencil
    LOGICAL  FULL_SPROXY, OLD_DEP_SAME, DIRECT_ADV, NEED_OLD_CGO, NEED_CAX_IS2, CACHE_DIRECT
-   LOGICAL  USE_SWEEP_FAST
-   INTEGER  IS_REFR_MAX_PT, IDLO_C, IDHI_C
+   LOGICAL  USE_SWEEP_FAST, ZERO_REFR_TAIL_PT
+   INTEGER  IS_REFR_MAX_PT, IDLO_C, IDHI_C, ID_CAS
    INTEGER(INT16) :: SWP_FLAGS
+   REAL :: CAST2_C, DLOC_C, KD_C
 
    INTEGER :: XYTST(2*NPTST)
    INTEGER :: KGRPNT(MXC,MYC)
@@ -3608,7 +3615,7 @@ SUBROUTINE SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, DT, XIS, SWTSDA, INOCNV, 
       IPTST = 0
       TESTFL = .FALSE.
       PROPSL = INT(swp_win(3, st_kc(1), SWPDIR))
-      st_nm = MERGE(7, 5, PROPSL.EQ.2)
+      st_nm = MERGE(13, MERGE(7, 5, PROPSL.EQ.2), PROPSL.EQ.3)
       st_kc(2:st_nm) = swp_kc(1:st_nm-1, st_kc(1), SWPDIR)
       RDX(1) = swp_r(1, st_kc(1), SWPDIR)
       RDX(2) = swp_r(2, st_kc(1), SWPDIR)
@@ -3620,11 +3627,11 @@ SUBROUTINE SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, DT, XIS, SWTSDA, INOCNV, 
          END DO
       END IF
       FULL_SPROXY = .FALSE.
-      OLD_DEP_SAME = .TRUE.
-      SL_SAME_LEVELS = .FALSE.
+      OLD_DEP_SAME = .NOT.DYNDEP .AND. IMUD.NE.1 .AND. prop_cache_valid
+      SL_SAME_LEVELS = PROPSL.EQ.3 .AND. NSTATC.GT.0 .AND. OLD_DEP_SAME
       DIRECT_ADV = .TRUE.
-      NEED_OLD_CGO = .FALSE.
-      CACHE_DIRECT = .TRUE.
+      NEED_OLD_CGO = PROPSL.EQ.3 .AND. NSTATC.GT.0 .AND. .NOT.SL_SAME_LEVELS .AND. .NOT.OLD_DEP_SAME
+      CACHE_DIRECT = .NOT.NEED_OLD_CGO .OR. prop_cache_old_valid
 
 !     Inline copy of center-point dispersion parameters (equivalent to
 !     SWAPAR(..., ONLY_CENTER=.TRUE.) without subroutine call overhead).
@@ -3642,9 +3649,8 @@ SUBROUTINE SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, DT, XIS, SWTSDA, INOCNV, 
       END IF
       IF (timing_enabled) CALL SWTSTO(110)
 
-!     Populate the directional window directly from swp_win without writing
-!     ANYBIN or ISCMIN/ISCMAX: on a stationary, zero-current, full-circle,
-!     non-obstacle, non-budget point no downstream kernel reads them.
+!     Populate the directional window and its bin mask for every point.
+!     HJLIM and SOLPRE_OUTSIDE can read ANYBIN on this path.
       IDLO_C = INT(swp_win(1, st_kc(1), SWPDIR))
       IDHI_C = INT(swp_win(2, st_kc(1), SWPDIR))
       IDTOT = IDHI_C - IDLO_C + 1
@@ -3677,7 +3683,35 @@ SUBROUTINE SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, DT, XIS, SWTSDA, INOCNV, 
          WINDOW%seg_first(2) = 1
          WINDOW%seg_last(2) = IDHI_C - MDC
       END IF
+      LSWMAT(:,:,JABIN) = .FALSE.
+      DO IC = 1, WINDOW%nseg
+         LSWMAT(WINDOW%seg_first(IC):WINDOW%seg_last(IC),1:MSC,JABIN) = .TRUE.
+      END DO
       IS_REFR_MAX_PT = INT(swp_is_refr_max(st_kc(1)))
+
+!     Under DYNDEP with zero current and implicit frequency shifting, CAS
+!     does not depend on direction and STRSSI only reads CAS(seg_first(1), :, 1).
+!     Fill that single 1D column here instead of calling 2D SPROSD.
+      IF (NSTATC.GT.0 .AND. DYNDEP .AND. ITFRE.NE.0) THEN
+         ID_CAS = WINDOW%seg_first(1)
+         IF (IAND(SWP_FLAGS, SWP_FLAG_ALL5_WET).NE.0) THEN
+            CAST2_C = (COMPDA(st_kc(1),JDP2) - COMPDA(st_kc(1),JDP1)) * REAL(1.D0 / DT)
+            IF (ALLOCATED(prop_sinh2kd)) THEN
+               !$OMP SIMD
+               DO IS = 1, MSC
+                  CAS(ID_CAS,IS,1) = (KWAVE(IS,1) * (SPCSIG(IS) / prop_sinh2kd(IS, st_kc(1)))) * CAST2_C
+               END DO
+            ELSE
+               DLOC_C = COMPDA(st_kc(1),JDP2)
+               DO IS = 1, MSC
+                  KD_C = MIN(30., KWAVE(IS,1) * DLOC_C)
+                  CAS(ID_CAS,IS,1) = (KWAVE(IS,1) * (SPCSIG(IS) / SINH(2. * KD_C))) * CAST2_C
+               END DO
+            END IF
+         ELSE
+            CAS(ID_CAS,1:MSC,1) = 0.
+         END IF
+      END IF
    ELSE
 !     *** Get grid point numbers for points in computational stencil ***
       st_ix(1) = IX
@@ -4341,6 +4375,8 @@ SUBROUTINE SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, DT, XIS, SWTSDA, INOCNV, 
 !       *** compute transport of action and fill the matrix ***
 !
       IF (timing_enabled) CALL SWTSTA(118)
+      ZERO_REFR_TAIL_PT = BALANCE_RESIDUAL%enabled .OR. &
+         ((DYNDEP .OR. ICUR.EQ.1) .AND. PNUMS(PNUMS_SCHEMEFR).NE.0.)
       IF (SL_SAME_LEVELS) THEN
 !          the velocities of the old time level are those of the new one
          CALL ACTION (WINDOW, SPCSIG, AC2, CAX, CAY, CAS, CAD, SYSTEM_MATRIX, LSWMAT(1,1,JABLK), &
@@ -4348,14 +4384,18 @@ SUBROUTINE SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, DT, XIS, SWTSDA, INOCNV, 
                XCGRID, YCGRID, ITER, KGRPNT, OBREDF, CAX, CAY, SPCDIR, CGO, CGO, &
                COMPDA(1,JVX1), COMPDA(1,JVY1), COMPDA(1,JVX2), COMPDA(1,JVY2), SWMATR(1,1,JTRA0), &
                SWMATR(1,1,JTRA1), st_kc(1), st_kc, st_co, st_nm, TESTFL, PROPSL, HAS_OBS=OBST_DIRTY, &
-               USE_CACHE=CACHE_DIRECT, USE_OLD_CACHE=.FALSE.)
+               USE_CACHE=CACHE_DIRECT, USE_OLD_CACHE=.FALSE., &
+               USE_REFR_CACHE=(USE_SWEEP_FAST .AND. swp_refr_valid), IS_REFR_MAX=IS_REFR_MAX_PT, &
+               ZERO_REFR_TAIL=ZERO_REFR_TAIL_PT)
       ELSE IF (NEED_OLD_CGO) THEN
          CALL ACTION (WINDOW, SPCSIG, AC2, CAX, CAY, CAS, CAD, SYSTEM_MATRIX, LSWMAT(1,1,JABLK), &
                LSWMAT(1,1,JABIN), SWMATR(1,1,JLEK1), AC1, DYNDEP, RDX, RDY, SWPDIR, IX, IY, KSX, KSY, &
                XCGRID, YCGRID, ITER, KGRPNT, OBREDF, CAX1, CAY1, SPCDIR, CGO, CGO1, &
                COMPDA(1,JVX1), COMPDA(1,JVY1), COMPDA(1,JVX2), COMPDA(1,JVY2), SWMATR(1,1,JTRA0), &
                SWMATR(1,1,JTRA1), st_kc(1), st_kc, st_co, st_nm, TESTFL, PROPSL, HAS_OBS=OBST_DIRTY, &
-               USE_CACHE=CACHE_DIRECT, USE_OLD_CACHE=CACHE_DIRECT)
+               USE_CACHE=CACHE_DIRECT, USE_OLD_CACHE=CACHE_DIRECT, &
+               USE_REFR_CACHE=(USE_SWEEP_FAST .AND. swp_refr_valid), IS_REFR_MAX=IS_REFR_MAX_PT, &
+               ZERO_REFR_TAIL=ZERO_REFR_TAIL_PT)
       ELSE
          CALL ACTION (WINDOW, SPCSIG, AC2, CAX, CAY, CAS, CAD, SYSTEM_MATRIX, LSWMAT(1,1,JABLK), &
                LSWMAT(1,1,JABIN), SWMATR(1,1,JLEK1), AC1, DYNDEP, RDX, RDY, SWPDIR, IX, IY, KSX, KSY, &
@@ -4364,7 +4404,7 @@ SUBROUTINE SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, DT, XIS, SWTSDA, INOCNV, 
                SWMATR(1,1,JTRA1), st_kc(1), st_kc, st_co, st_nm, TESTFL, PROPSL, HAS_OBS=OBST_DIRTY, &
                USE_CACHE=CACHE_DIRECT, USE_OLD_CACHE=.FALSE., &
                USE_REFR_CACHE=(USE_SWEEP_FAST .AND. swp_refr_valid), IS_REFR_MAX=IS_REFR_MAX_PT, &
-               ZERO_REFR_TAIL=BALANCE_RESIDUAL%enabled)
+               ZERO_REFR_TAIL=ZERO_REFR_TAIL_PT)
       ENDIF
       IF (timing_enabled) CALL SWTSTO(118)
 !
@@ -5249,7 +5289,7 @@ SUBROUTINE SACCUR (DEP2       ,KGRPNT     , &
 
    INTEGER, SAVE :: IENT = 0
    INTEGER II
-   REAL  ACS2, ACS3
+   REAL  ACS2, ACSUM, SIG2, FAC_SD
 
 !  7. Common blocks used
 !
@@ -5337,58 +5377,40 @@ SUBROUTINE SACCUR (DEP2       ,KGRPNT     , &
 !     ***   +++++++++++++++++++     +++++++++++++++++++++         ***
 !     ***                                                         ***
 
+!     Fuse the old/new save, spectral moment integration and wet-grid
+!     averages into a single column-major (IY outer, IX inner) pass so
+!     KGRPNT and DEP2 are read once in cache order and the direction sum
+!     vectorizes with SPCSIG(IS)**2 factored out.
    WETGRDt = 0
-   do IX = IX1, IX2
-      do IY = IY1, IY2
+   IACCURt = 0
+   HSMN2t  = 0.
+   SMN2t   = 0.
+   NINDXt  = 0
+   FAC_SD  = FRINTF * DDIR
+
+   do IY = IY1, IY2
+      do IX = IX1, IX2
          INDX = KGRPNT(IX,IY)
          IF (DEP2(INDX) .GT. DEPMIN) THEN
             HSACC1(INDX) = MAX( 1.E-20 , HSACC2(INDX) )
             SACC1(INDX)  = MAX( 1.E-20 , SACC2(INDX)  )
             WETGRDt = WETGRDt + 1
-!       Added to initialize HSACC1 and SACC1 values.                      40.22
-         ELSE
-            HSACC1(INDX) = 0.
-            SACC1(INDX)  = 0.
-         END IF
-      end do
-   end do
 
-!     *** first criterion to terminate the iteration process ***
-!     ***                                                    ***
-!     *** RELATIVE error :                                   ***
-!     ***               Hs2  - Hs1      Tm2 - Tm1            ***
-!     ***      DREL  =  ----------  and ----------           ***
-!     ***                   Hs1            Tm1               ***
-!     ***                                                    ***
-!     *** ABSOLUTE error :                                   ***
-!     ***                                                    ***
-!     ***      DHABS  =  Hs2  - Hs1 < PNUMS(2)               ***
-!     ***      DTABS  =  Tm2  - Tm1 < PNUMS(3)               ***
-!     ***                                                    ***
-
-   do IX = IX1, IX2
-      do IY = IY1, IY2
-         INDX = KGRPNT(IX,IY)
-
-!       *** Compute the mean ENERGY DENSITY frequency and    ***
-!       *** significant waveheight over the full spectrum    ***
-!       *** per gridpoint                                    ***
-
-         IF (DEP2(INDX) .GT. DEPMIN) THEN
-            SME_T  = 0.
-            SME_B  = 0.
+            SME_T = 0.
+            SME_B = 0.
             do IS = 1, MSC
+               ACSUM = 0.
+               !$OMP SIMD REDUCTION(+:ACSUM)
                do ID = 1, MDC
-                  ACS2  = SPCSIG(IS)**2 * AC2(ID,IS,INDX)
-                  ACS3  = SPCSIG(IS) * ACS2
-                  SME_B = SME_B + ACS2
-                  SME_T = SME_T + ACS3
+                  ACSUM = ACSUM + AC2(ID,IS,INDX)
                end do
+               SIG2  = SPCSIG(IS) * SPCSIG(IS)
+               ACS2  = SIG2 * ACSUM
+               SME_B = SME_B + ACS2
+               SME_T = SME_T + SPCSIG(IS) * ACS2
             end do
-            SME_B = SME_B * FRINTF * DDIR
-            SME_T = SME_T * FRINTF * DDIR
-
-!         *** mean frequency and significant wave height per gridpoint ***
+            SME_B = SME_B * FAC_SD
+            SME_T = SME_T * FAC_SD
 
             IF ( SME_B .LE. 0. ) THEN
                SME_B = 1.E-20
@@ -5398,36 +5420,13 @@ SUBROUTINE SACCUR (DEP2       ,KGRPNT     , &
                SACC2(INDX) = MAX ( 1.E-20 , (SME_T / SME_B) )
                HSACC2(INDX) = MAX ( 1.E-20 , (4. * SQRT(SME_B)) )
             END IF
-         END IF
-      end do
-   end do
 
-!     *** the mean significant waveheight and the mean  ***
-!     *** relative frequency over the gridpoints which  ***
-!     *** depth is larger than 0 m.                     ***
-!     *** The amount of gridpoints is denoted with the  ***
-!     *** variable : NINDX                              ***
-!     *** These values are used to compute the SRELF    ***
-!     *** and the HSRELF instead of SACC2 and HSACC2    ***
-!
-!     Note that initialization of ACCUR is not needed since it is         40.31
-!     not being summed upon                                               40.31
-   IACCURt = 0
-
-!     Calculate the mean Hs and Tm over all wet gridpoints. These means
-!     are then used as an overall accuracy measure.
-
-   HSMN2t= 0.
-   SMN2t= 0.
-   NINDXt= 0
-
-   do IX = IX1, IX2
-      do IY = IY1, IY2
-         INDX = KGRPNT(IX,IY)
-         IF (DEP2(INDX).GT.DEPMIN) THEN
             HSMN2t = HSMN2t + HSACC2(INDX)
             SMN2t  =  SMN2t +  SACC2(INDX)
             NINDXt = NINDXt + 1
+         ELSE IF (INDX .GT. 1) THEN
+            HSACC1(INDX) = 0.
+            SACC1(INDX)  = 0.
          END IF
       end do
    end do
@@ -5458,74 +5457,106 @@ SUBROUTINE SACCUR (DEP2       ,KGRPNT     , &
 !     and overall accuracy measures for Hs and Tm
 
    LHEAD=.TRUE.
-   do IX = IX1, IX2
+   IF (NPTST.EQ.0 .AND. ITEST.LT.30) THEN
       do IY = IY1, IY2
-         INDX = KGRPNT(IX,IY)
+         do IX = IX1, IX2
+            INDX = KGRPNT(IX,IY)
+            IF ( DEP2(INDX) .GT. DEPMIN ) THEN
+               TMREL  = ABS ( SACC2(INDX) - SACC1(INDX) ) / SACC1(INDX)
+               TMABS  = ABS ( ( PI2/SACC2(INDX)) - (PI2/SACC1(INDX)) )
+               TMOVAL = ABS ( SACC2(INDX) - SACC1(INDX) ) / SMN2
+
+               HSREL  = ABS ( HSACC2(INDX) - HSACC1(INDX) ) / HSACC1(INDX)
+               HSABS  = ABS ( HSACC2(INDX) - HSACC1(INDX) )
+               HSOVAL = ABS ( HSACC2(INDX) - HSACC1(INDX) ) / HSMN2
+
+               IF (EQREAL(SACC1(INDX),1.E-20) .OR. EQREAL(SACC2(INDX),1.E-20)) THEN
+                  DELTM(INDX) = 0.
+               ELSE
+                  DELTM(INDX) = TMABS
+               END IF
+               DELHS(INDX) = HSABS
+
+               IF ( (TMREL .LE. PNUMS(PNUMS_DREL) .OR. TMOVAL .LE. PNUMS(PNUMS_TOLTM)) .AND. &
+                  (HSREL .LE. PNUMS(PNUMS_DREL) .OR. HSOVAL .LE. PNUMS(PNUMS_TOLHS)) ) THEN
+                  IACCURt = IACCURt + 1
+               END IF
+            ELSE IF (INDX .GT. 1) THEN
+               DELTM(INDX) = 0.0
+               DELHS(INDX) = 0.0
+            END IF
+         end do
+      end do
+   ELSE
+      do IX = IX1, IX2
+         do IY = IY1, IY2
+            INDX = KGRPNT(IX,IY)
 
 !       --- determine whether the point is a test point                   40.41
 
-         TSTFL = .FALSE.
-         IF (NPTST.GT.0) THEN
-            do II = 1, NPTST
-               IF (IX.EQ.XYTST(2*II-1) .AND. &
-                  IY.EQ.XYTST(2*II)) TSTFL = .TRUE.
-            end do
-         END IF
-
-         IF ( DEP2(INDX) .GT. DEPMIN ) THEN
-            TMREL  = ABS ( SACC2(INDX) - SACC1(INDX) ) / &
-               SACC1(INDX)
-            TMABS  = ABS ( ( PI2/SACC2(INDX)) - (PI2/SACC1(INDX)) )
-            TMOVAL = ABS ( SACC2(INDX) - SACC1(INDX) ) / SMN2
-
-            HSREL  = ABS ( HSACC2(INDX) - HSACC1(INDX) ) / &
-               HSACC1(INDX)
-            HSABS  = ABS ( HSACC2(INDX) - HSACC1(INDX) )
-            HSOVAL = ABS ( HSACC2(INDX) - HSACC1(INDX) ) / HSMN2
-
-            IF (EQREAL(SACC1(INDX),1.E-20) .OR. &
-               EQREAL(SACC2(INDX),1.E-20) ) THEN
-               DELTM(INDX) = 0.
-            ELSE
-               DELTM(INDX) = TMABS
+            TSTFL = .FALSE.
+            IF (NPTST.GT.0) THEN
+               do II = 1, NPTST
+                  IF (IX.EQ.XYTST(2*II-1) .AND. &
+                     IY.EQ.XYTST(2*II)) TSTFL = .TRUE.
+               end do
             END IF
-            DELHS(INDX) = HSABS
+
+            IF ( DEP2(INDX) .GT. DEPMIN ) THEN
+               TMREL  = ABS ( SACC2(INDX) - SACC1(INDX) ) / &
+                  SACC1(INDX)
+               TMABS  = ABS ( ( PI2/SACC2(INDX)) - (PI2/SACC1(INDX)) )
+               TMOVAL = ABS ( SACC2(INDX) - SACC1(INDX) ) / SMN2
+
+               HSREL  = ABS ( HSACC2(INDX) - HSACC1(INDX) ) / &
+                  HSACC1(INDX)
+               HSABS  = ABS ( HSACC2(INDX) - HSACC1(INDX) )
+               HSOVAL = ABS ( HSACC2(INDX) - HSACC1(INDX) ) / HSMN2
+
+               IF (EQREAL(SACC1(INDX),1.E-20) .OR. &
+                  EQREAL(SACC2(INDX),1.E-20) ) THEN
+                  DELTM(INDX) = 0.
+               ELSE
+                  DELTM(INDX) = TMABS
+               END IF
+               DELHS(INDX) = HSABS
 
 !         *** gridpoint in which mean period and wave height ***
 !         *** have reached required accuracy                 ***
 
-            IF ( ITEST .GE. 30 .AND. TESTFL) THEN
-               WRITE(PRINTF,"(' SACCUR: SA2 SA1 HSA2 HSA1       :',4E12.4)") SACC2(INDX), SACC1(INDX),HSACC2(INDX), HSACC1(INDX)
-               WRITE(PRINTF,"(' SACCUR: TMREL HSREL TMABS HSABS :',4E12.4)") TMREL, HSREL, TMABS, HSABS
-            ENDIF
+               IF ( ITEST .GE. 30 .AND. TESTFL) THEN
+                  WRITE(PRINTF,"(' SACCUR: SA2 SA1 HSA2 HSA1       :',4E12.4)") SACC2(INDX), SACC1(INDX),HSACC2(INDX), HSACC1(INDX)
+                  WRITE(PRINTF,"(' SACCUR: TMREL HSREL TMABS HSABS :',4E12.4)") TMREL, HSREL, TMABS, HSABS
+               ENDIF
 
-            IF ( (TMREL .LE. PNUMS(PNUMS_DREL) .OR. TMOVAL .LE. PNUMS(PNUMS_TOLTM)) .AND. &
-               (HSREL .LE. PNUMS(PNUMS_DREL) .OR. HSOVAL .LE. PNUMS(PNUMS_TOLHS)) ) THEN
-               IACCURt = IACCURt + 1
-            END IF
+               IF ( (TMREL .LE. PNUMS(PNUMS_DREL) .OR. TMOVAL .LE. PNUMS(PNUMS_TOLTM)) .AND. &
+                  (HSREL .LE. PNUMS(PNUMS_DREL) .OR. HSOVAL .LE. PNUMS(PNUMS_TOLHS)) ) THEN
+                  IACCURt = IACCURt + 1
+               END IF
 
-            IF (TSTFL) THEN
-               IF (LHEAD) WRITE(PRINTF,"(25X,'dHrel          ','dHoval         ', 'dTm01rel       ','dTm01oval ')")
-               WRITE(PRINTF, &
-                     "(1X,SS,'(IX,IY)=(',I5,',',I5,')','  ', 1PE13.6E2,'  ',1PE13.6E2,'  ',1PE13.6E2,'  ', 1PE13.6E2)") &
-                     IX+MXF-2, IY+MYF-2, HSREL, HSOVAL,TMREL, TMOVAL
-               LHEAD=.FALSE.
-            END IF
-         ELSE
+               IF (TSTFL) THEN
+                  IF (LHEAD) WRITE(PRINTF,"(25X,'dHrel          ','dHoval         ', 'dTm01rel       ','dTm01oval ')")
+                  WRITE(PRINTF, &
+                        "(1X,SS,'(IX,IY)=(',I5,',',I5,')','  ', 1PE13.6E2,'  ',1PE13.6E2,'  ',1PE13.6E2,'  ', 1PE13.6E2)") &
+                        IX+MXF-2, IY+MYF-2, HSREL, HSOVAL,TMREL, TMOVAL
+                  LHEAD=.FALSE.
+               END IF
+            ELSE IF (INDX .GT. 1) THEN
 !         *** otherwise set arrays equal 0 ***
-            DELTM(INDX) = 0.0
-            DELHS(INDX) = 0.0
-         END IF
+               DELTM(INDX) = 0.0
+               DELHS(INDX) = 0.0
+            END IF
 
 !       Test output at test points
 
-         IF ( ITEST .GE. 30 .AND. TESTFL) THEN
-            WRITE(PRINTF,"(' SACCUR: TMREL, TMABS, TMOVAL  :',3E12.4)") TMREL, TMABS, TMOVAL
-            WRITE(PRINTF,"(' SACCUR: HSREL, HSABS, HSOVAL  :',3E12.4)") HSREL, HSABS, HSOVAL
-         END IF
+            IF ( ITEST .GE. 30 .AND. TESTFL) THEN
+               WRITE(PRINTF,"(' SACCUR: TMREL, TMABS, TMOVAL  :',3E12.4)") TMREL, TMABS, TMOVAL
+               WRITE(PRINTF,"(' SACCUR: HSREL, HSABS, HSOVAL  :',3E12.4)") HSREL, HSABS, HSOVAL
+            END IF
 
+         end do
       end do
-   end do
+   END IF
 
 !     Global sum of IACCUR and WETGRD                                     40.31
    !$OMP ATOMIC
@@ -6068,10 +6099,11 @@ SUBROUTINE ACTION (WINDOW, SPCSIG, AC2, CAX, CAY, CAS, CAD, SYSTEM_MATRIX, ANYBL
    OVERWRITE_D = IREFR.NE.0 .AND. PROPFL.EQ.0 .AND. FULCIR .AND. WINDOW%exact_sector .AND. &
       .NOT.WANT_TRAN .AND. .NOT.BUDGET_AT(IGP) .AND. ICUR.EQ.0 .AND. MDC.LE.256
    OVERWRITE_S = (DYNDEP .OR. ICUR.EQ.1) .AND. ITFRE.NE.0 .AND. &
-      INT(PNUMS(PNUMS_SCHEMEFR)).EQ.1 .AND. ICUR.EQ.0 .AND. &
-      INT(PNUMS(PNUMS_LCSON)).NE.1 .AND. WINDOW%exact_sector .AND. &
-      .NOT.WANT_TRAN .AND. .NOT.BUDGET_AT(IGP) .AND. WINDOW%ISSTOP.EQ.MSC .AND. &
-      MSC.GE.2 .AND. WINDOW%IDCMIN(1).LE.WINDOW%IDCMAX(1)
+      INT(PNUMS(PNUMS_SCHEMEFR)).EQ.1 .AND. &
+      ((ICUR.EQ.0 .AND. INT(PNUMS(PNUMS_LCSON)).NE.1) .OR. &
+       (ICUR.EQ.1 .AND. WINDOW%same_range)) .AND. &
+      WINDOW%exact_sector .AND. .NOT.WANT_TRAN .AND. .NOT.BUDGET_AT(IGP) .AND. &
+      WINDOW%ISSTOP.EQ.MSC .AND. MSC.GE.2 .AND. WINDOW%IDCMIN(1).LE.WINDOW%IDCMAX(1)
 
    IF (IREFR.NE.0 .AND. .NOT.OVERWRITE_D) THEN
       CALL CLEAR_BUDGET(SYSTEM_MATRIX%imatla, SIZE(SYSTEM_MATRIX%imatla))
@@ -9935,7 +9967,30 @@ SUBROUTINE SWSIP_SAME_RANGE (ND, NS, ID_MIN, ID_MAX, KLO, KHI, AC2, IMATLA, IMAT
    ELSE IF (UNIFORM_RANGE) THEN
       IF (NSEG.EQ.1) THEN
          ID = IDFIRST(1) - 1
-         DO K = 1, ND
+         DO K = 1, ND - 3, 4
+            !$OMP SIMD REDUCTION(MAX:SIG_MAX)
+            DO S = 1, NS
+               X(S,K)    = AC2(ID+K,S,IGP);   X(S,K+1)  = AC2(ID+K+1,S,IGP)
+               X(S,K+2)  = AC2(ID+K+2,S,IGP); X(S,K+3)  = AC2(ID+K+3,S,IGP)
+               DA(S,K)   = IMATDA(ID+K,S);    DA(S,K+1) = IMATDA(ID+K+1,S)
+               DA(S,K+2) = IMATDA(ID+K+2,S);  DA(S,K+3) = IMATDA(ID+K+3,S)
+               LA(S,K)   = IMATLA(ID+K,S);    LA(S,K+1) = IMATLA(ID+K+1,S)
+               LA(S,K+2) = IMATLA(ID+K+2,S);  LA(S,K+3) = IMATLA(ID+K+3,S)
+               UA(S,K)   = IMATUA(ID+K,S);    UA(S,K+1) = IMATUA(ID+K+1,S)
+               UA(S,K+2) = IMATUA(ID+K+2,S);  UA(S,K+3) = IMATUA(ID+K+3,S)
+               L5(S,K)   = IMAT5L(ID+K,S);    L5(S,K+1) = IMAT5L(ID+K+1,S)
+               L5(S,K+2) = IMAT5L(ID+K+2,S);  L5(S,K+3) = IMAT5L(ID+K+3,S)
+               U6(S,K)   = IMAT6U(ID+K,S);    U6(S,K+1) = IMAT6U(ID+K+1,S)
+               U6(S,K+2) = IMAT6U(ID+K+2,S);  U6(S,K+3) = IMAT6U(ID+K+3,S)
+               RA(S,K)   = IMATRA(ID+K,S);    RA(S,K+1) = IMATRA(ID+K+1,S)
+               RA(S,K+2) = IMATRA(ID+K+2,S);  RA(S,K+3) = IMATRA(ID+K+3,S)
+               SIG_MAX = MAX(SIG_MAX, ABS(L5(S,K)), ABS(U6(S,K)), &
+                  ABS(L5(S,K+1)), ABS(U6(S,K+1)), &
+                  ABS(L5(S,K+2)), ABS(U6(S,K+2)), &
+                  ABS(L5(S,K+3)), ABS(U6(S,K+3)))
+            END DO
+         END DO
+         DO K = 4 * (ND / 4) + 1, ND
             !$OMP SIMD REDUCTION(MAX:SIG_MAX)
             DO S = 1, NS
                X(S,K)  = AC2(ID+K,S,IGP)
@@ -9975,10 +10030,24 @@ SUBROUTINE SWSIP_SAME_RANGE (ND, NS, ID_MIN, ID_MAX, KLO, KHI, AC2, IMATLA, IMAT
       ID = IDFIRST(1) - 1
       DO S = 1, NS
          DO K = 1, KLO(S) - 1
-            CALL OUTSIDE_RANGE(S, K, AC2(ID+K,S,IGP))
+            RV = AC2(ID+K,S,IGP)
+            X(S,K)  = RV
+            DA(S,K) = 1.
+            LA(S,K) = 0.
+            UA(S,K) = 0.
+            L5(S,K) = 0.
+            U6(S,K) = 0.
+            RA(S,K) = RV
          END DO
          DO K = KHI(S) + 1, ND
-            CALL OUTSIDE_RANGE(S, K, AC2(ID+K,S,IGP))
+            RV = AC2(ID+K,S,IGP)
+            X(S,K)  = RV
+            DA(S,K) = 1.
+            LA(S,K) = 0.
+            UA(S,K) = 0.
+            L5(S,K) = 0.
+            U6(S,K) = 0.
+            RA(S,K) = RV
          END DO
          DO K = KLO(S), KHI(S)
             X(S,K)  = AC2(ID+K,S,IGP)
@@ -10004,10 +10073,26 @@ SUBROUTINE SWSIP_SAME_RANGE (ND, NS, ID_MIN, ID_MAX, KLO, KHI, AC2, IMATLA, IMAT
          DO ISEG = 1, NSEG
             ID = IDFIRST(ISEG) - 1
             DO K = 1, MIN(SEG_LEN(ISEG), KLO(S) - 1 - OFF(ISEG))
-               CALL OUTSIDE_RANGE(S, OFF(ISEG)+K, AC2(ID+K,S,IGP))
+               KK = OFF(ISEG) + K
+               RV = AC2(ID+K,S,IGP)
+               X(S,KK)  = RV
+               DA(S,KK) = 1.
+               LA(S,KK) = 0.
+               UA(S,KK) = 0.
+               L5(S,KK) = 0.
+               U6(S,KK) = 0.
+               RA(S,KK) = RV
             END DO
             DO K = MAX(1, KHI(S) + 1 - OFF(ISEG)), SEG_LEN(ISEG)
-               CALL OUTSIDE_RANGE(S, OFF(ISEG)+K, AC2(ID+K,S,IGP))
+               KK = OFF(ISEG) + K
+               RV = AC2(ID+K,S,IGP)
+               X(S,KK)  = RV
+               DA(S,KK) = 1.
+               LA(S,KK) = 0.
+               UA(S,KK) = 0.
+               L5(S,KK) = 0.
+               U6(S,KK) = 0.
+               RA(S,KK) = RV
             END DO
             DO K = MAX(1, KLO(S) - OFF(ISEG)), MIN(SEG_LEN(ISEG), KHI(S) - OFF(ISEG))
                KK = OFF(ISEG) + K
@@ -10070,15 +10155,21 @@ SUBROUTINE SWSIP_SAME_RANGE (ND, NS, ID_MIN, ID_MAX, KLO, KHI, AC2, IMATLA, IMAT
    ICONV = 0
    IF (SIG_MAX.EQ.0.) THEN
 !     Purely tridiagonal in theta: check the initial residual first (as SIP
-!     does on iteration 1), solve for the correction in one SIMD pass, then
-!     verify that the updated iterate is finite, below the 1E8 blow-up
-!     ceiling and within EPSLIN.
+!     does on iteration 1), solve for the correction in one SIMD pass, and
+!     skip the second residual pass whenever pivot and step bounds already
+!     guarantee the direct Thomas update is finite, below 1E8 and within EPSLIN.
       RNORM = 0.
-      DO K = 1, ND
+      !$OMP SIMD PRIVATE(RV) REDUCTION(+:RNORM)
+      DO S = 1, NS
+         RV = RA(S,1) - DA(S,1)*X(S,1) - UA(S,1)*X(S,2)
+         R(S,1) = RV * CD(S,1)
+         RNORM = RNORM + RV*RV
+      END DO
+      DO K = 2, ND
          !$OMP SIMD PRIVATE(RV) REDUCTION(+:RNORM)
          DO S = 1, NS
             RV = RA(S,K) - DA(S,K)*X(S,K) - LA(S,K)*X(S,K-1) - UA(S,K)*X(S,K+1)
-            R(S,K) = RV
+            R(S,K) = (RV - LA(S,K)*R(S,K-1)) * CD(S,K)
             RNORM = RNORM + RV*RV
          END DO
       END DO
@@ -10086,46 +10177,48 @@ SUBROUTINE SWSIP_SAME_RANGE (ND, NS, ID_MIN, ID_MAX, KLO, KHI, AC2, IMATLA, IMAT
          ICONV = 0
          LINE_OK = .TRUE.
       ELSE
-         !$OMP SIMD
-         DO S = 1, NS
-            R(S,1) = R(S,1) * CD(S,1)
-         END DO
-         DO K = 2, ND
-            !$OMP SIMD
-            DO S = 1, NS
-               R(S,K) = (R(S,K) - LA(S,K)*R(S,K-1)) * CD(S,K)
-            END DO
-         END DO
-         !$OMP SIMD
+         DX_MAX = 0.
+         DX_SUM = 0.
+         !$OMP SIMD REDUCTION(MAX:DX_MAX) REDUCTION(+:DX_SUM)
          DO S = 1, NS
             X(S,ND) = X(S,ND) + R(S,ND)
+            DX_MAX  = MAX(DX_MAX, ABS(R(S,ND)))
+            DX_SUM  = DX_SUM + ABS(R(S,ND))
          END DO
          DO K = ND - 1, 1, -1
-            !$OMP SIMD
+            !$OMP SIMD REDUCTION(MAX:DX_MAX) REDUCTION(+:DX_SUM)
             DO S = 1, NS
                R(S,K) = R(S,K) - CU(S,K)*R(S,K+1)
                X(S,K) = X(S,K) + R(S,K)
+               DX_MAX = MAX(DX_MAX, ABS(R(S,K)))
+               DX_SUM = DX_SUM + ABS(R(S,K))
             END DO
          END DO
 
-         RNORM = 0.
-         DO K = 1, ND
-            !$OMP SIMD PRIVATE(RV) REDUCTION(+:RNORM)
-            DO S = 1, NS
-               RV = RA(S,K) - DA(S,K)*X(S,K) - LA(S,K)*X(S,K-1) - UA(S,K)*X(S,K+1)
-               RNORM = RNORM + RV*RV
-            END DO
-         END DO
-         IF (.NOT.(RNORM.LE.1.E8)) THEN
-            ICONV = 0
+         IF (CD_MAX.LE.1.E4 .AND. DX_MAX.LE.1.E2 .AND. DX_SUM.LE.1.E30 .AND. &
+            RNORM.LE.1.E2 .AND. REPS.GE.1.E-5) THEN
+            ICONV = 1
             LINE_OK = .TRUE.
          ELSE
-            RNORM = SQRT(RNORM)
-            IF (RNORM.LE.UNDFLW**2 .OR. RNORM.LE.EPSLIN) THEN
-               ICONV = 1
+            RNORM = 0.
+            DO K = 1, ND
+               !$OMP SIMD PRIVATE(RV) REDUCTION(+:RNORM)
+               DO S = 1, NS
+                  RV = RA(S,K) - DA(S,K)*X(S,K) - LA(S,K)*X(S,K-1) - UA(S,K)*X(S,K+1)
+                  RNORM = RNORM + RV*RV
+               END DO
+            END DO
+            IF (.NOT.(RNORM.LE.1.E8)) THEN
+               ICONV = 0
                LINE_OK = .TRUE.
             ELSE
-               LINE_OK = .FALSE.
+               RNORM = SQRT(RNORM)
+               IF (RNORM.LE.UNDFLW**2 .OR. RNORM.LE.EPSLIN) THEN
+                  ICONV = 1
+                  LINE_OK = .TRUE.
+               ELSE
+                  LINE_OK = .FALSE.
+               END IF
             END IF
          END IF
       END IF
@@ -10149,7 +10242,6 @@ SUBROUTINE SWSIP_SAME_RANGE (ND, NS, ID_MIN, ID_MAX, KLO, KHI, AC2, IMATLA, IMAT
                   - DA(S,1)*X(S,1) &
                   - L5_1D(S)*X(S-1,1) &
                   - U6_1D(S)*X(S+1,1) &
-                  - LA(S,1)*X(S,0) &
                   - UA(S,1)*X(S,2)
                R(S,1) = RV * CD(S,1)
                RNORM = RNORM + RV*RV
@@ -10174,7 +10266,6 @@ SUBROUTINE SWSIP_SAME_RANGE (ND, NS, ID_MIN, ID_MAX, KLO, KHI, AC2, IMATLA, IMAT
                   - DA(S,1)*X(S,1) &
                   - L5(S,1)*X(S-1,1) &
                   - U6(S,1)*X(S+1,1) &
-                  - LA(S,1)*X(S,0) &
                   - UA(S,1)*X(S,2)
                R(S,1) = RV * CD(S,1)
                RNORM = RNORM + RV*RV
@@ -10423,20 +10514,6 @@ SUBROUTINE SWSIP_SAME_RANGE (ND, NS, ID_MIN, ID_MAX, KLO, KHI, AC2, IMATLA, IMAT
    END IF
 
 contains
-
-!  A column outside the range of frequency S: the row x = AC2, which the
-!  solvers leave as it is (its residual and its corrections are zero).
-subroutine OUTSIDE_RANGE(S_, K_, VALUE)
-   INTEGER, INTENT(IN) :: S_, K_
-   REAL, INTENT(IN) :: VALUE
-   X(S_,K_)  = VALUE
-   DA(S_,K_) = 1.
-   LA(S_,K_) = 0.
-   UA(S_,K_) = 0.
-   L5(S_,K_) = 0.
-   U6(S_,K_) = 0.
-   RA(S_,K_) = VALUE
-end subroutine OUTSIDE_RANGE
 
 !  Sum of squares of the residual of the five-point system for X.
 subroutine SAME_RANGE_RESIDUAL(SUMSQ)

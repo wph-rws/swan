@@ -24,15 +24,19 @@ module m_propcache
 !  off until prop_cache_reset is called (at the end of the run, SWCLME).
    logical, public, save :: prop_cache_no_room = .false.
 
-!  Stationary per-sweep geometry, stencil, sector and refraction cache.
-!  Populated once per SWCOMP call before the iteration loop (when depth,
-!  grid and physics stay fixed across iterations) and released on return
-!  from SWCOMP, so there is no stale state across COMPUTE commands.
+!  Per-sweep geometry, stencil, sector and refraction cache for structured
+!  grids. Built once in SWP_CACHE_PREPARE before the iteration loop of
+!  SWCOMP and reused across iterations (and across consecutive fixed-depth
+!  nonstationary time steps within one COMPUTE NONSTAT). Released on
+!  return from the last time step, on stationary return, on error exit, or
+!  via prop_cache_reset(), so there is no stale state across COMPUTE commands.
 !  - swp_r(4, MCGRD, 4): [RDX(1), RDX(2), RDY(1), RDY(2)] per (IP, SWPDIR)
-!  - swp_kc(6, MCGRD, 4): stencil addresses st_kc(2:7) per (IP, SWPDIR)
+!  - swp_kc(6 or 12, MCGRD, 4): stencil addresses st_kc(2:7) for BSBT/SORDUP
+!    or st_kc(2:13) for S&L (PROPSC == 3) per (IP, SWPDIR)
 !  - swp_win(4, MCGRD, 4): [IDDLOW, IDDTOP, PROPSL, flags] per (IP, SWPDIR)
-!  - swp_refr(2, MSC, MCGRD): sweep-independent scaled phase-velocity (or
-!    depth) gradients along grid xi and eta per frequency and grid point
+!  - swp_refr(3, MSC, MCGRD): sweep-independent centered differences along
+!    grid xi and eta (entries 1..2) and refraction factor (entry 3) per
+!    frequency and grid point, matching SPROSD's rounding order bit-for-bit
 !  - swp_is_refr_max(MCGRD): highest frequency index with nonzero refraction
 !    at point IP (0 when all frequencies have zero refraction)
 !  - swp_cos_lat(MCGRD), swp_tan_lat_r(MCGRD): spherical latitude factors
@@ -43,11 +47,24 @@ module m_propcache
 !    stencil setup, SWGEOM, SPROXY, SWPSEL, SPROSD and DSPHER.
 !  - SWP_FLAG_SKIP: upwind neighbour st_kc(2) or st_kc(3) is inactive (<= 1),
 !    so SWOMPU returns immediately without updating this point.
-   integer(int16), parameter, public :: SWP_FLAG_FAST_OK = 1_int16
-   integer(int16), parameter, public :: SWP_FLAG_SKIP    = 2_int16
+!  - SWP_FLAG_ALL5_WET: all five centered-difference stencil points lie
+!    inside the grid with DEP1 > DEPMIN and DEP2 > DEPMIN (matches SPROSD's
+!    wet-neighbour guard for frequency shifting CAS under DYNDEP).
+   integer(int16), parameter, public :: SWP_FLAG_FAST_OK  = 1_int16
+   integer(int16), parameter, public :: SWP_FLAG_SKIP     = 2_int16
+   integer(int16), parameter, public :: SWP_FLAG_ALL5_WET = 4_int16
 
    logical, public, save :: swp_cache_valid = .false.
    logical, public, save :: swp_refr_valid = .false.
+   integer, public, save :: swp_cache_last_it = -1
+   integer, public, save :: swp_cache_mxc = -1, swp_cache_myc = -1, swp_cache_mcgrd = -1
+   integer, public, save :: swp_cache_msc = -1, swp_cache_mdc = -1
+   integer, public, save :: swp_cache_propsc = -1, swp_cache_kspher = -1
+   integer, public, save :: swp_cache_irefr = -1, swp_cache_igradk = -1
+   integer, public, save :: swp_cache_numobs = -1
+   logical, public, save :: swp_cache_ladds = .false.
+   logical, public, save :: swp_cache_dyndep = .false.
+   logical, public, save :: swp_cache_use_lcton = .false.
    real, public, allocatable, save :: swp_r(:,:,:)
    integer(int32), public, allocatable, save :: swp_kc(:,:,:)
    integer(int16), public, allocatable, save :: swp_win(:,:,:)
@@ -63,6 +80,20 @@ contains
 subroutine swp_cache_reset()
    swp_cache_valid = .false.
    swp_refr_valid = .false.
+   swp_cache_last_it = -1
+   swp_cache_mxc = -1
+   swp_cache_myc = -1
+   swp_cache_mcgrd = -1
+   swp_cache_msc = -1
+   swp_cache_mdc = -1
+   swp_cache_propsc = -1
+   swp_cache_kspher = -1
+   swp_cache_irefr = -1
+   swp_cache_igradk = -1
+   swp_cache_numobs = -1
+   swp_cache_ladds = .false.
+   swp_cache_dyndep = .false.
+   swp_cache_use_lcton = .false.
    if (allocated(swp_r))           deallocate(swp_r)
    if (allocated(swp_kc))          deallocate(swp_kc)
    if (allocated(swp_win))         deallocate(swp_win)
