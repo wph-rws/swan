@@ -2881,56 +2881,201 @@ SUBROUTINE SWCAP  (SPCDIR, SPCSIG, KWAVE, AC2, WINDOW, ETOT, IMATDA, IMATRA, PLW
          BRKD = PWCAP(12)
 
 !  Loop to calculate B(k) and fill the matrix                             40.53
+!
+!  Fast path for Van der Westhuysen whitecapping (IWCAP=7).
+!  In the scalar fallback below, every visit to a grid point re-sums
+!  AC2(1:MDC,IS,IGP) across all directions, evaluates scalar TANH/SQRT/power
+!  terms inside the matrix loop, and writes DISSC1 even on points without
+!  budget output. Here we:
+!  - reuse the raw directional sum WCAP_WORKSPACE%integral_terms(IS,2)
+!    already computed in SINTGRL;
+!  - drop the dead PWCAP10 = 0 term so C_K_IS = PWCAP1 * STP_RATIO_N2 is
+!    constant across frequencies;
+!  - compute B(k)/Br, FBR, P/2, FAC1, FAC2 and the dissipation rate across
+!    IS = 1..ISSTOP in one SIMD loop;
+!  - hoist cached WINDOW%same_range segments outside the frequency loop,
+!    skip DISSC1 writes when BUDGET_AT(IGP) is false, and vectorise the
+!    optional current-induced whitecapping term (ICUR=1, IWCCUR=1).
+!  The ELSE branch stays for test points, ISSTOP > 256, or unallocated
+!  workspace.
 
-         DO IS = 1, WINDOW%ISSTOP
+         IF (.NOT.TESTFL .AND. WINDOW%ISSTOP.LE.256 .AND. &
+            ALLOCATED(WCAP_WORKSPACE%integral_terms)) THEN
+            BLOCK
+               REAL :: WCAP_V(256), FAC1_V(256)
+               REAL :: C_K_SIGM10, INV_KM_WAM, INV_BRKD, DDIR_FAC, PW1, PW14
+               REAL :: K_IS, SIG_IS, B_RAT, FBR_L, P_HALF, FAC1_L, FAC2_L
+               LOGICAL :: DO_BUDGET, DO_WCCUR
+               C_K_SIGM10 = (PWCAP1 * STP_RATIO_N2) * SIGM_10
+               INV_KM_WAM = 1. / KM_WAM
+               INV_BRKD   = 1. / BRKD
+               DDIR_FAC   = PI2 * DDIR
+               PW1        = PWCAP(1)
+               PW14       = PWCAP(14)
+               DO_BUDGET  = BUDGET_AT(IGP)
+               DO_WCCUR   = (ICUR.EQ.1 .AND. IWCCUR.EQ.1)
 
-            C_K_IS = PWCAP1 * (1. - PWCAP10 + &
-               PWCAP10 * (KWAVE(IS,1) / KM_WAM)**N1) * STP_RATIO_N2
+!              Per-frequency whitecapping rate WCAP_V(IS). P_HALF is P/2 from
+!              Alves & Banner (2003), so B_RAT**P_HALF matches (B/Br)**(P/2)
+!              and (FAC2_L/SIG_IS)**(P_HALF - 1.) matches the fallback formula.
+               !$OMP SIMD PRIVATE(K_IS, SIG_IS, EF_IS, B_RAT, FBR_L, P_HALF, FAC1_L, FAC2_L)
+               DO IS = 1, WINDOW%ISSTOP
+                  K_IS   = KWAVE(IS,1)
+                  SIG_IS = SPCSIG(IS)
+                  EF_IS  = WCAP_WORKSPACE%integral_terms(IS,2) * SIG_IS * DDIR_FAC
+                  B_RAT  = ((1. / PI2) * CGO(IS,1) * (K_IS * K_IS * K_IS) * EF_IS) * INV_BRKD
+                  FBR_L  = 0.5 * (1. + TANH(10. * (SQRT(B_RAT) - 1.)))
+                  P_HALF = 0.5 * (3. + TANH(25.76 * (UFRIC * K_IS / SIG_IS - 0.1)))
+                  FAC1_L = B_RAT**P_HALF
+                  FAC2_L = SQRT(GRAV * K_IS)
+                  FAC1_V(IS) = FAC1_L
+                  WCAP_V(IS) = FBR_L * PW1 * FAC1_L * &
+                     ((FAC2_L / SIG_IS)**(P_HALF - 1.)) * FAC2_L + &
+                     (1. - FBR_L) * C_K_SIGM10 * (K_IS * INV_KM_WAM)
+               END DO
+
+!              Common case without current-induced whitecapping: every
+!              frequency uses the same precomputed directional segments.
+               IF (WINDOW%same_range .AND. .NOT.DO_WCCUR) THEN
+                  NSEG = WINDOW%nseg
+                  IDFIRST = WINDOW%seg_first
+                  IDLAST = WINDOW%seg_last
+                  IF (DO_BUDGET) THEN
+                     DO IS = 1, WINDOW%ISSTOP
+                        WCAP_IS = WCAP_V(IS)
+                        DO ISEG = 1, NSEG
+                           !$OMP SIMD
+                           DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                              IMATDA(ID,IS)   = IMATDA(ID,IS)   + WCAP_IS
+                              DISSC1(ID,IS,1) = DISSC1(ID,IS,1) + WCAP_IS
+                           END DO
+                        END DO
+                     END DO
+                  ELSE
+                     DO IS = 1, WINDOW%ISSTOP
+                        WCAP_IS = WCAP_V(IS)
+                        DO ISEG = 1, NSEG
+                           !$OMP SIMD
+                           DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                              IMATDA(ID,IS) = IMATDA(ID,IS) + WCAP_IS
+                           END DO
+                        END DO
+                     END DO
+                  END IF
+               ELSE
+                  DO IS = 1, WINDOW%ISSTOP
+                     WCAP_IS = WCAP_V(IS)
+                     IF (WINDOW%same_range) THEN
+                        NSEG = WINDOW%nseg
+                        IDFIRST = WINDOW%seg_first
+                        IDLAST = WINDOW%seg_last
+                     ELSE
+                        DLO = WINDOW%IDCMIN(IS)
+                        DHI = WINDOW%IDCMAX(IS)
+                        IF (DHI.LT.DLO) CYCLE
+                        IF (DHI - DLO + 1 .GE. MDC) THEN
+                           NSEG = 1
+                           IDFIRST(1) = 1
+                           IDLAST(1) = MDC
+                        ELSE IF (DLO.GE.1 .AND. DHI.LE.MDC) THEN
+                           NSEG = 1
+                           IDFIRST(1) = DLO
+                           IDLAST(1) = DHI
+                        ELSE
+                           CALL direction_segments(DLO, DHI, NSEG, IDFIRST, IDLAST)
+                        END IF
+                     END IF
+                     IF (DO_WCCUR) THEN
+                        FAC1 = PW14 * FAC1_V(IS)
+                        SIG_IS = SPCSIG(IS)
+                        IF (DO_BUDGET) THEN
+                           DO ISEG = 1, NSEG
+                              !$OMP SIMD PRIVATE(WCCUR_VAL)
+                              DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                                 WCCUR_VAL = FAC1 * MAX(CAS(ID,IS,1) / SIG_IS, 0.)
+                                 IMATDA(ID,IS)   = IMATDA(ID,IS)   + WCAP_IS + WCCUR_VAL
+                                 DISSC1(ID,IS,1) = DISSC1(ID,IS,1) + WCAP_IS + WCCUR_VAL
+                              END DO
+                           END DO
+                        ELSE
+                           DO ISEG = 1, NSEG
+                              !$OMP SIMD PRIVATE(WCCUR_VAL)
+                              DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                                 WCCUR_VAL = FAC1 * MAX(CAS(ID,IS,1) / SIG_IS, 0.)
+                                 IMATDA(ID,IS) = IMATDA(ID,IS) + WCAP_IS + WCCUR_VAL
+                              END DO
+                           END DO
+                        END IF
+                     ELSE IF (DO_BUDGET) THEN
+                        DO ISEG = 1, NSEG
+                           !$OMP SIMD
+                           DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                              IMATDA(ID,IS)   = IMATDA(ID,IS)   + WCAP_IS
+                              DISSC1(ID,IS,1) = DISSC1(ID,IS,1) + WCAP_IS
+                           END DO
+                        END DO
+                     ELSE
+                        DO ISEG = 1, NSEG
+                           !$OMP SIMD
+                           DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                              IMATDA(ID,IS) = IMATDA(ID,IS) + WCAP_IS
+                           END DO
+                        END DO
+                     END IF
+                  END DO
+               END IF
+            END BLOCK
+         ELSE
+            DO IS = 1, WINDOW%ISSTOP
+
+               C_K_IS = PWCAP1 * (1. - PWCAP10 + &
+                  PWCAP10 * (KWAVE(IS,1) / KM_WAM)**N1) * STP_RATIO_N2
 
 !  Calculate E(f)                                                         40.53
 
-            EF_IS = 0.
-            DO ID = 1,MDC
-               EF_IS = EF_IS + AC2(ID,IS,IGP)*SPCSIG(IS)*PI2*DDIR
-            ENDDO
+               EF_IS = 0.
+               DO ID = 1,MDC
+                  EF_IS = EF_IS + AC2(ID,IS,IGP)*SPCSIG(IS)*PI2*DDIR
+               ENDDO
 
 !  Calculate saturation spectrum B(k) from E(f)                           40.53
 
-            B = (1./PI2) * CGO(IS,1) * KWAVE(IS,1)**3 * EF_IS
+               B = (1./PI2) * CGO(IS,1) * KWAVE(IS,1)**3 * EF_IS
 
 !  Calculate weighting factor between breaking and non-breaking           40.63
 
-            FBR = 0.5 * (1. + TANH( 10.*( SQRT(B/BRKD) - 1.) ))
+               FBR = 0.5 * (1. + TANH( 10.*( SQRT(B/BRKD) - 1.) ))
 
 !  Calculate exponent P of the relative saturation B/Br                   40.53
 
-            P = 3. + TANH( 25.76 * (UFRIC*KWAVE(IS,1)/SPCSIG(IS)-0.1) )
+               P = 3. + TANH( 25.76 * (UFRIC*KWAVE(IS,1)/SPCSIG(IS)-0.1) )
 
 !  Calculate WCAP(IS) from B(k) and P                                     40.53
 
-            FAC1 = (B/BRKD)**(P/2.)
-            FAC2 = SQRT(GRAV*KWAVE(IS,1))
+               FAC1 = (B/BRKD)**(P/2.)
+               FAC2 = SQRT(GRAV*KWAVE(IS,1))
 
-            WCAP_IS = FBR * PWCAP(1) * FAC1 * &
-               (FAC2/SPCSIG(IS))**(P/2.-1.) * FAC2 + &
-               (1.-FBR) * C_K_IS * SIGM_10 * (KWAVE(IS,1) / KM_WAM)
+               WCAP_IS = FBR * PWCAP(1) * FAC1 * &
+                  (FAC2/SPCSIG(IS))**(P/2.-1.) * FAC2 + &
+                  (1.-FBR) * C_K_IS * SIGM_10 * (KWAVE(IS,1) / KM_WAM)
 
-            DO IDDUM = WINDOW%IDCMIN(IS), WINDOW%IDCMAX(IS)
-               ID = IDDUM
-               IF (ID.LT.1) ID = ID + MDC
-               IF (ID.GT.MDC) ID = ID - MDC
-               IMATDA(ID,IS)   = IMATDA(ID,IS)   + WCAP_IS
-               DISSC1(ID,IS,1) = DISSC1(ID,IS,1) + WCAP_IS
-               IF (TESTFL) PLWCAP(ID,IS,IPTST) = -1.*WCAP_IS
-               IF ( ICUR.EQ.1 .AND. IWCCUR.EQ.1 ) THEN
-                  WCCUR_VAL = PWCAP(14) * FAC1 * MAX( CAS(ID,IS,1)/SPCSIG(IS), 0. )
-                  IMATDA(ID,IS)   = IMATDA(ID,IS)   + WCCUR_VAL
-                  DISSC1(ID,IS,1) = DISSC1(ID,IS,1) + WCCUR_VAL
-                  IF (TESTFL) PLWCAP(ID,IS,IPTST) = PLWCAP(ID,IS,IPTST) - WCCUR_VAL
-               ENDIF
+               DO IDDUM = WINDOW%IDCMIN(IS), WINDOW%IDCMAX(IS)
+                  ID = IDDUM
+                  IF (ID.LT.1) ID = ID + MDC
+                  IF (ID.GT.MDC) ID = ID - MDC
+                  IMATDA(ID,IS)   = IMATDA(ID,IS)   + WCAP_IS
+                  DISSC1(ID,IS,1) = DISSC1(ID,IS,1) + WCAP_IS
+                  IF (TESTFL) PLWCAP(ID,IS,IPTST) = -1.*WCAP_IS
+                  IF ( ICUR.EQ.1 .AND. IWCCUR.EQ.1 ) THEN
+                     WCCUR_VAL = PWCAP(14) * FAC1 * MAX( CAS(ID,IS,1)/SPCSIG(IS), 0. )
+                     IMATDA(ID,IS)   = IMATDA(ID,IS)   + WCCUR_VAL
+                     DISSC1(ID,IS,1) = DISSC1(ID,IS,1) + WCCUR_VAL
+                     IF (TESTFL) PLWCAP(ID,IS,IPTST) = PLWCAP(ID,IS,IPTST) - WCCUR_VAL
+                  ENDIF
+               END DO
+
             END DO
-
-         END DO
+         END IF
       END IF
 
       IF ( IWCAP.LT.7 ) THEN

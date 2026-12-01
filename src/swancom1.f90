@@ -6466,7 +6466,7 @@ SUBROUTINE SINTGRL(SPCDIR, KWAVE, AC2, DEP2, POINT_INTEGRALS, RDX, RDY, AC2TOT, 
 !     UB2                : Sum of ETOT_SIG2_DSHKD2_DSIG
 !     WH                 : fraction of breaking waves
 
-   REAL              :: AB2, EMAX, UB2
+   REAL              :: AB2, EMAX, UB2, ACT_MSC
    REAL              :: WH
    REAL              :: BIPH
    REAL              :: FRINTF_X_DDIR
@@ -6708,12 +6708,16 @@ SUBROUTINE SINTGRL(SPCDIR, KWAVE, AC2, DEP2, POINT_INTEGRALS, RDX, RDY, AC2TOT, 
             EKTOT   = S_EK
             AB2     = S_AB2
             UB2     = S_UB2
-            ACTOT_DSIG(MSC) = ACTOT_DSIG(MSC) * SIGPOW(MSC,1) * FRINTF_X_DDIR
+!           Keep ACTOT_DSIG(1:MSC) as the raw directional action sums (after
+!           any EMAX breaker rescaling above) by putting the scaled top-bin
+!           value in ACT_MSC. SWCAP (IWCAP=7) reuses this array through
+!           WCAP_WORKSPACE%integral_terms(:,2) instead of re-summing AC2.
+            ACT_MSC = ACTOT_DSIG(MSC) * SIGPOW(MSC,1) * FRINTF_X_DDIR
          END BLOCK
 
 !       --- add high frequency tails
 
-         ACTOT       = ACTOT + PWTAIL(5) * ACTOT_DSIG(MSC) / FRINTF
+         ACTOT       = ACTOT + PWTAIL(5) * ACT_MSC / FRINTF
          ETOT1       = ETOT1 + PWTAIL(7) * ETOT_DSIG(MSC) * &
             SIGPOW(MSC,1) / FRINTF
          EDRKTOT     = EDRKTOT + PWTAIL(5) * ETOT_DSIG(MSC) / &

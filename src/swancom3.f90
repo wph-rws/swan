@@ -917,17 +917,40 @@ SUBROUTINE WINDP1 (WIND10, THETAW, WINDOW, FPM, UFRIC, WX2, WY2, ANYWND, SPCDIR,
       EEX   = 0.
       EEY   = 0.
       ETOTS = 0.
-      DO ID = 1, MDC
-         EAD = 0.
-         DO IS = 1, MSC
-            SIGMA1 = SPCSIG(IS)
-            DETOT  = SIGMA1**2 * AC2(ID,IS,IGP)
-            EAD    = EAD + DETOT
+!     The fallback loop below walks AC2(ID,IS,IGP) with ID on the outside,
+!     which steps through memory at stride MDC. Swapping the loops lets us
+!     accumulate EAD_V(1:MDC) at unit stride in SIMD before reducing to
+!     ETOTS, EEX and EEY.
+      IF (MDC.LE.256) THEN
+         BLOCK
+            REAL :: EAD_V(256), SIG2
+            EAD_V(1:MDC) = 0.
+            DO IS = 1, MSC
+               SIG2 = SPCSIG(IS) * SPCSIG(IS)
+               !$OMP SIMD
+               DO ID = 1, MDC
+                  EAD_V(ID) = EAD_V(ID) + SIG2 * AC2(ID,IS,IGP)
+               END DO
+            END DO
+            DO ID = 1, MDC
+               ETOTS = ETOTS + EAD_V(ID)
+               EEX   = EEX + EAD_V(ID) * SPCDIR(ID,2)
+               EEY   = EEY + EAD_V(ID) * SPCDIR(ID,3)
+            END DO
+         END BLOCK
+      ELSE
+         DO ID = 1, MDC
+            EAD = 0.
+            DO IS = 1, MSC
+               SIGMA1 = SPCSIG(IS)
+               DETOT  = SIGMA1**2 * AC2(ID,IS,IGP)
+               EAD    = EAD + DETOT
+            ENDDO
+            ETOTS = ETOTS + EAD
+            EEX   = EEX + EAD * SPCDIR(ID,2)
+            EEY   = EEY + EAD * SPCDIR(ID,3)
          ENDDO
-         ETOTS = ETOTS + EAD
-         EEX   = EEX + EAD * SPCDIR(ID,2)
-         EEY   = EEY + EAD * SPCDIR(ID,3)
-      ENDDO
+      END IF
       IF ( ETOTS.GT.0. ) THEN
          COSDIR = EEX / ETOTS
          SINDIR = EEY / ETOTS
@@ -2279,6 +2302,7 @@ SUBROUTINE SWIND4 (WINDOW, SPCSIG, WIND10, THETAW, XIS, DD, KWAVE, IMATRA, GENC0
 
    USE swan_integer_powers, ONLY: power6
    USE swan_service_interfaces, ONLY: STRACE
+   USE swan_budget_points, ONLY: BUDGET_AT
    USE swan_run_mode
    USE swan_stencil, ONLY: MICMAX
    USE swan_physics_selection
@@ -2564,130 +2588,265 @@ SUBROUTINE SWIND4 (WINDOW, SPCSIG, WIND10, THETAW, XIS, DD, KWAVE, IMATRA, GENC0
 
       UFRIC2 = UFRIC * UFRIC
 
-      DO IS = 1, MSC-1
-         SIGMA1 = SPCSIG(IS)
-         SIGMA2 = SPCSIG(IS+1)
-         WAVEN1 = KWAVE(IS,1)
-         WAVEN2 = KWAVE(IS+1,1)
-         DS     = SIGMA2 - SIGMA1
-         CW1    = SIGMA1 / WAVEN1
-         CW2    = SIGMA2 / WAVEN2
-         ZCN1   = ALOG ( GRAV * ZE / CW1**2 )
-         ZCN2   = ALOG ( GRAV * ZE / CW2**2 )
-         X1     = (UFRIC/CW1 + ZALP)**2
-         X2     = (UFRIC/CW2 + ZALP)**2
-         DO IDDUM = WINDOW%IDWMIN, WINDOW%IDWMAX
-            ID = MOD ( IDDUM - 1 + MDC, MDC ) + 1
-            THETA  = SPCDIR(ID,1)
-            COSDIF = SPCDIR(ID,2)*CTW + SPCDIR(ID,3)*STW
-            SINWAV = SPCDIR(ID,3)
-            COSWAV = SPCDIR(ID,2)
-            COS1   = MAX ( 0. , COSDIF )
-            COS2   = COS1 * COS1
-            BETA1  = 0.
-            BETA2  = 0.
+      IF (MSC.GE.2 .AND. MSC.LE.256 .AND. MDC.LE.256 .AND. &
+         .NOT.(ITEST.GE.40 .AND. TESTFL) .AND. ITEST.LT.45) THEN
+!        Fast path for Janssen's wave-stress integral and high-frequency tail.
+!        In the scalar ELSE branch below, the trapezoidal loop over IS=1..MSC-1
+!        evaluates every interior frequency bin twice (once as IS+1 and once as
+!        IS) and the 50-step tail loop repeats direction-independent LOG/EXP
+!        calls for every wind direction. Here we:
+!        1. Fold the adjacent trapezoidal half-steps into one weight W_TRAP(IS)
+!           (0.5*(sig(2)-sig(1)) at IS=1, 0.5*(sig(IS+1)-sig(IS-1)) inside,
+!           0.5*(sig(MSC)-sig(MSC-1)) at MSC), so each frequency bin is
+!           evaluated once and walked over contiguous wind segments in SIMD.
+!        2. Skip frequencies where ZCN + XKAPPA/(U*/c + ZALP) >= 0: since
+!           0 < COS1 <= 1, XKAPPA/(UZ*COS1) >= XKAPPA/UZ, so no direction can
+!           have ZLOG < 0 and BETA is identically zero across the whole bin.
+!        3. Keep the single division XKAPPA/(UZ_IS * W_COS1(ID)) rather than
+!           multiplying two reciprocals: ZCN and ZARG nearly cancel in ZLOG,
+!           and a single division avoids extra rounding in ZLOG**4 and the
+!           Newton-Raphson solve that follows.
+!        4. Factor direction-independent BETA1/BETA2 out of the 50-step tail so
+!           the direction sum runs once and the tail is a 1D loop over J=1..50.
+         BLOCK
+            INTEGER :: NSEG_W, ISEG, WFIRST(2), WLAST(2), ID_FIRST
+            REAL :: W_COS1(256), W_CX(256), W_CY(256)
+            REAL :: W_TRAP(256), ZCN_V(256), UZ_V(256), F1X_W(256)
+            REAL :: CW_L, UZ_L, ZCN_IS, UZ_IS, SX, SY, ZLOG_L, ZN, BVAL, AVAL
+            REAL :: TX_BASE, TY_BASE, TAIL_COEF, TAIL_SCALE, FIRST_COS1
+            REAL :: INV_SIGMAX, INV_GRAV, GZE, UFRIC_SIGMAX_G
 
-!           *** Miles constant Beta ***
+            CALL direction_segments(WINDOW%IDWMIN, WINDOW%IDWMAX, NSEG_W, WFIRST, WLAST)
+            IF (NSEG_W.GT.0) THEN
+!              Precompute wind-sector cosines once for both the resolved
+!              integral and the high-frequency tail. For COS1 <= 0.01, setting
+!              W_COS1 = 1.0E-20 drives ZLOG_L large and positive (~1e20, well
+!              below single-precision overflow) so MERGE zeros the bin without
+!              branching inside the SIMD loop.
+               DO ISEG = 1, NSEG_W
+                  !$OMP SIMD PRIVATE(COSDIF, COS1, COS2)
+                  DO ID = WFIRST(ISEG), WLAST(ISEG)
+                     COSDIF = SPCDIR(ID,2) * CTW + SPCDIR(ID,3) * STW
+                     COS1   = MAX(0., COSDIF)
+                     COS2   = COS1 * COS1
+                     W_COS1(ID) = MERGE(COS1, 1.0E-20, COS1.GT.0.01)
+                     W_CX(ID) = MERGE(SPCDIR(ID,2) * COS2, 0., COS1.GT.0.01)
+                     W_CY(ID) = MERGE(SPCDIR(ID,3) * COS2, 0., COS1.GT.0.01)
+                  END DO
+               END DO
 
-            IF ( COS1 .GT. 0.01 ) THEN
-               ZARG1 = XKAPPA / ( (UFRIC / CW1 + ZALP ) * COS1 )
-               ZARG2 = XKAPPA / ( (UFRIC / CW2 + ZALP ) * COS1 )
-               ZLOG1 = ZCN1 + ZARG1
-               ZLOG2 = ZCN2 + ZARG2
-               IF (ZLOG1.LT.0.) BETA1 = F1 * X1 * EXP (ZLOG1) * (ZLOG1*ZLOG1)**2
-               IF (ZLOG2.LT.0.) BETA2 = F1 * X2 * EXP (ZLOG2) * (ZLOG2*ZLOG2)**2
-            ENDIF
+!              Combined trapezoidal frequency weights for IS = 1..MSC.
+               W_TRAP(1) = 0.5 * (SPCSIG(2) - SPCSIG(1))
+               DO IS = 2, MSC - 1
+                  W_TRAP(IS) = 0.5 * (SPCSIG(IS+1) - SPCSIG(IS-1))
+               END DO
+               W_TRAP(MSC) = 0.5 * (SPCSIG(MSC) - SPCSIG(MSC-1))
 
-!           *** calculate wave stress by integrating input source ***
-!           *** term in x- and y direction respectively           ***
+               GZE = GRAV * ZE
+               !$OMP SIMD PRIVATE(CW_L, UZ_L)
+               DO IS = 1, MSC
+                  CW_L = SPCSIG(IS) / KWAVE(IS,1)
+                  UZ_L = UFRIC / CW_L + ZALP
+                  ZCN_V(IS) = LOG(GZE / (CW_L * CW_L))
+                  UZ_V(IS) = UZ_L
+                  F1X_W(IS) = F1 * (UZ_L * UZ_L) * (SPCSIG(IS) * SPCSIG(IS) * SPCSIG(IS)) * W_TRAP(IS)
+               END DO
 
-            SE1 = BETA1 * SIGMA1**3 * AC2(ID,IS  ,IGP)
-            SE2 = BETA2 * SIGMA2**3 * AC2(ID,IS+1,IGP)
+               DO IS = 1, MSC
+                  ZCN_IS = ZCN_V(IS)
+                  UZ_IS = UZ_V(IS)
+                  IF (ZCN_IS + XKAPPA / UZ_IS .GE. 0.) CYCLE
+                  SX = 0.
+                  SY = 0.
+                  DO ISEG = 1, NSEG_W
+                     !$OMP SIMD PRIVATE(ZLOG_L, ZN, BVAL, AVAL) REDUCTION(+:SX, SY)
+                     DO ID = WFIRST(ISEG), WLAST(ISEG)
+                        ZLOG_L = ZCN_IS + XKAPPA / (UZ_IS * W_COS1(ID))
+                        ZN = MIN(0., ZLOG_L)
+                        BVAL = MERGE(EXP(ZN) * ((ZN * ZN)**2), 0., ZLOG_L.LT.0.)
+                        AVAL = BVAL * AC2(ID, IS, IGP)
+                        SX = SX + AVAL * W_CX(ID)
+                        SY = SY + AVAL * W_CY(ID)
+                     END DO
+                  END DO
+                  TAUWX = TAUWX + F1X_W(IS) * SX
+                  TAUWY = TAUWY + F1X_W(IS) * SY
+               END DO
 
-            TAUWX = TAUWX + 0.5 * ( SE1 + SE2 ) * DS * COSWAV * COS2
-            TAUWY = TAUWY + 0.5 * ( SE1 + SE2 ) * DS * SINWAV * COS2
+!              High-frequency tail contribution (J = 1..50).
+!              Upstream checks AUX == 0 after the very first direction IDWMIN
+!              and exits the whole tail loop if it has COS1 <= 0.01; it also
+!              resets SIGHF1 = SIGMAX before computing CW1, ZAHF1 and SE1 while
+!              keeping the growing SIGHF1 in DS and ZCNHF1. We preserve both
+!              behaviours here so the factored 1D loop matches upstream.
+               ID_FIRST = MODULO(WINDOW%IDWMIN - 1, MDC) + 1
+               FIRST_COS1 = MAX(0., SPCDIR(ID_FIRST,2) * CTW + SPCDIR(ID_FIRST,3) * STW)
+               IF (FIRST_COS1.GT.0.01) THEN
+                  TX_BASE = 0.
+                  TY_BASE = 0.
+                  DO ISEG = 1, NSEG_W
+                     !$OMP SIMD REDUCTION(+:TX_BASE, TY_BASE)
+                     DO ID = WFIRST(ISEG), WLAST(ISEG)
+                        TX_BASE = TX_BASE + AC2(ID, MSC, IGP) * W_CX(ID)
+                        TY_BASE = TY_BASE + AC2(ID, MSC, IGP) * W_CY(ID)
+                     END DO
+                  END DO
 
-!           *** test output ***
+                  SIGMAX = SPCSIG(MSC)
+                  INV_SIGMAX = 1. / SIGMAX
+                  INV_GRAV = 1. / GRAV
+                  UFRIC_SIGMAX_G = UFRIC * SIGMAX * INV_GRAV
+                  ZAHF1 = XKAPPA / (UFRIC_SIGMAX_G + ZALP)
+                  SIGHF1 = SIGMAX
+                  TAIL_COEF = 0.
+                  DO J = 1, 50
+                     SIGHF2 = XIS * SIGHF1
+                     DS     = SIGHF2 - SIGHF1
+                     ZCNHF1 = LOG(ZE * (SIGHF1 * SIGHF1) * INV_GRAV)
+                     ZCNHF2 = LOG(ZE * (SIGHF2 * SIGHF2) * INV_GRAV)
+                     ZAHF2  = XKAPPA / (UFRIC * SIGHF2 * INV_GRAV + ZALP)
+                     ZLOG1  = ZCNHF1 + ZAHF1
+                     ZLOG2  = ZCNHF2 + ZAHF2
+                     BETA1  = 0.
+                     BETA2  = 0.
+                     IF (ZLOG1.LT.0.) BETA1 = F1 * EXP(ZLOG1) * (ZLOG1 * ZLOG1)**2
+                     IF (ZLOG2.LT.0.) BETA2 = F1 * EXP(ZLOG2) * (ZLOG2 * ZLOG2)**2
+                     IF (BETA1 + BETA2 .EQ. 0.) EXIT
+                     TAIL_COEF = TAIL_COEF + 0.5 * (BETA1 * INV_SIGMAX + BETA2 / SIGHF2) * DS
+                     SIGHF1 = SIGHF2
+                  END DO
+                  TAIL_SCALE = (power6(SIGMAX) * (INV_GRAV * INV_GRAV)) * TAIL_COEF
+                  TXHFR = TAIL_SCALE * TX_BASE
+                  TYHFR = TAIL_SCALE * TY_BASE
+               END IF
+            END IF
+         END BLOCK
+      ELSE
+         DO IS = 1, MSC-1
+            SIGMA1 = SPCSIG(IS)
+            SIGMA2 = SPCSIG(IS+1)
+            WAVEN1 = KWAVE(IS,1)
+            WAVEN2 = KWAVE(IS+1,1)
+            DS     = SIGMA2 - SIGMA1
+            CW1    = SIGMA1 / WAVEN1
+            CW2    = SIGMA2 / WAVEN2
+            ZCN1   = ALOG ( GRAV * ZE / CW1**2 )
+            ZCN2   = ALOG ( GRAV * ZE / CW2**2 )
+            X1     = (UFRIC/CW1 + ZALP)**2
+            X2     = (UFRIC/CW2 + ZALP)**2
+            DO IDDUM = WINDOW%IDWMIN, WINDOW%IDWMAX
+               ID = MOD ( IDDUM - 1 + MDC, MDC ) + 1
+               THETA  = SPCDIR(ID,1)
+               COSDIF = SPCDIR(ID,2)*CTW + SPCDIR(ID,3)*STW
+               SINWAV = SPCDIR(ID,3)
+               COSWAV = SPCDIR(ID,2)
+               COS1   = MAX ( 0. , COSDIF )
+               COS2   = COS1 * COS1
+               BETA1  = 0.
+               BETA2  = 0.
 
-            IF (ITEST.GE. 40 .AND. TESTFL) THEN
-               WRITE(PRINTF,"(' SW4: IS ID UFRIC ZE     :',2I4,2E12.4)") IS, ID, UFRIC, ZE
-               WRITE(PRINTF,"(' SW4: ZOLG1-2 BETA1 BETA2:',4E12.4)") ZLOG1, ZLOG2, BETA1, BETA2
-               IF (ABS(TAUWX).GT.0. .OR. ABS(TAUWY).GT.0.) THEN
-                  TAUDIR = ATAN2 ( TAUWX, TAUWY )
-               ELSE
-                  TAUDIR = 0.
+!              *** Miles constant Beta ***
+
+               IF ( COS1 .GT. 0.01 ) THEN
+                  ZARG1 = XKAPPA / ( (UFRIC / CW1 + ZALP ) * COS1 )
+                  ZARG2 = XKAPPA / ( (UFRIC / CW2 + ZALP ) * COS1 )
+                  ZLOG1 = ZCN1 + ZARG1
+                  ZLOG2 = ZCN2 + ZARG2
+                  IF (ZLOG1.LT.0.) BETA1 = F1 * X1 * EXP (ZLOG1) * (ZLOG1*ZLOG1)**2
+                  IF (ZLOG2.LT.0.) BETA2 = F1 * X2 * EXP (ZLOG2) * (ZLOG2*ZLOG2)**2
                ENDIF
-               TAUDIR = MOD ( (TAUDIR + 2. * PI) , (2. * PI) )
-               WRITE(PRINTF,"(' SW4: TAUWX TAUWY TAUDIR :',3E12.4)") TAUWX, TAUWY, TAUDIR*180./PI
-            ENDIF
 
+!              *** calculate wave stress by integrating input source ***
+!              *** term in x- and y direction respectively           ***
+
+               SE1 = BETA1 * SIGMA1**3 * AC2(ID,IS  ,IGP)
+               SE2 = BETA2 * SIGMA2**3 * AC2(ID,IS+1,IGP)
+
+               TAUWX = TAUWX + 0.5 * ( SE1 + SE2 ) * DS * COSWAV * COS2
+               TAUWY = TAUWY + 0.5 * ( SE1 + SE2 ) * DS * SINWAV * COS2
+
+!              *** test output ***
+
+               IF (ITEST.GE. 40 .AND. TESTFL) THEN
+                  WRITE(PRINTF,"(' SW4: IS ID UFRIC ZE     :',2I4,2E12.4)") IS, ID, UFRIC, ZE
+                  WRITE(PRINTF,"(' SW4: ZOLG1-2 BETA1 BETA2:',4E12.4)") ZLOG1, ZLOG2, BETA1, BETA2
+                  IF (ABS(TAUWX).GT.0. .OR. ABS(TAUWY).GT.0.) THEN
+                     TAUDIR = ATAN2 ( TAUWX, TAUWY )
+                  ELSE
+                     TAUDIR = 0.
+                  ENDIF
+                  TAUDIR = MOD ( (TAUDIR + 2. * PI) , (2. * PI) )
+                  WRITE(PRINTF,"(' SW4: TAUWX TAUWY TAUDIR :',3E12.4)") TAUWX, TAUWY, TAUDIR*180./PI
+               ENDIF
+
+            ENDDO
          ENDDO
-      ENDDO
 
-!       *** determine effect of high frequency tail to wave stress ***
-!       *** assuming deep water conditions                         ***
+!          *** determine effect of high frequency tail to wave stress ***
+!          *** assuming deep water conditions                         ***
 
-      GAMHF =  XKAPPA * GRAV / UFRIC
-      SIGMAX = SPCSIG(MSC)
-      SIGHF1 = SIGMAX
-      frequency_tail_loop: DO J=1, 50
-         SIGHF2 = XIS * SIGHF1
-         DS     = SIGHF2 - SIGHF1
-         ZCNHF1 = ALOG ( ZE * SIGHF1**2 / GRAV )
-         ZCNHF2 = ALOG ( ZE * SIGHF2**2 / GRAV )
-         AUX    = 0.0
+         GAMHF =  XKAPPA * GRAV / UFRIC
+         SIGMAX = SPCSIG(MSC)
          SIGHF1 = SIGMAX
-         CW1    = GRAV/SIGHF1
-         CW2    = GRAV/SIGHF2
-         DO IDDUM = WINDOW%IDWMIN, WINDOW%IDWMAX
-            ID = MOD ( IDDUM - 1 + MDC, MDC ) + 1
-            THETA  = SPCDIR(ID,1)
-            COSDIF = SPCDIR(ID,2)*CTW + SPCDIR(ID,3)*STW
-            SINWAV = SPCDIR(ID,3)
-            COSWAV = SPCDIR(ID,2)
-            COS1   = MAX ( 0. , COSDIF )
-            COS2   = COS1 * COS1
-            COS3   = COS2 * COS1
-            BETA1  = 0.0
-            BETA2  = 0.0
+         frequency_tail_loop: DO J=1, 50
+            SIGHF2 = XIS * SIGHF1
+            DS     = SIGHF2 - SIGHF1
+            ZCNHF1 = ALOG ( ZE * SIGHF1**2 / GRAV )
+            ZCNHF2 = ALOG ( ZE * SIGHF2**2 / GRAV )
+            AUX    = 0.0
+            SIGHF1 = SIGMAX
+            CW1    = GRAV/SIGHF1
+            CW2    = GRAV/SIGHF2
+            DO IDDUM = WINDOW%IDWMIN, WINDOW%IDWMAX
+               ID = MOD ( IDDUM - 1 + MDC, MDC ) + 1
+               THETA  = SPCDIR(ID,1)
+               COSDIF = SPCDIR(ID,2)*CTW + SPCDIR(ID,3)*STW
+               SINWAV = SPCDIR(ID,3)
+               COSWAV = SPCDIR(ID,2)
+               COS1   = MAX ( 0. , COSDIF )
+               COS2   = COS1 * COS1
+               COS3   = COS2 * COS1
+               BETA1  = 0.0
+               BETA2  = 0.0
 
-            IF ( COS1 .GT. 0.01 ) THEN
-!             *** beta is independent of direction ! ***
-               ZAHF1 = XKAPPA / ( UFRIC / CW1 + ZALP )
-               ZAHF2 = XKAPPA / ( UFRIC / CW2 + ZALP )
-               ZLOG1 = ZCNHF1 + ZAHF1
-               ZLOG2 = ZCNHF2 + ZAHF2
-               IF ( ZLOG1 .LT. 0. ) BETA1 = F1 * EXP (ZLOG1) * (ZLOG1*ZLOG1)**2
-               IF ( ZLOG2 .LT. 0. ) BETA2 = F1 * EXP (ZLOG2) * (ZLOG2*ZLOG2)**2
-               AUX = AUX + BETA1 + BETA2
+               IF ( COS1 .GT. 0.01 ) THEN
+!                *** beta is independent of direction ! ***
+                  ZAHF1 = XKAPPA / ( UFRIC / CW1 + ZALP )
+                  ZAHF2 = XKAPPA / ( UFRIC / CW2 + ZALP )
+                  ZLOG1 = ZCNHF1 + ZAHF1
+                  ZLOG2 = ZCNHF2 + ZAHF2
+                  IF ( ZLOG1 .LT. 0. ) BETA1 = F1 * EXP (ZLOG1) * (ZLOG1*ZLOG1)**2
+                  IF ( ZLOG2 .LT. 0. ) BETA2 = F1 * EXP (ZLOG2) * (ZLOG2*ZLOG2)**2
+                  AUX = AUX + BETA1 + BETA2
+               ENDIF
+
+!              *** calculate contribution of high frequency tail to ***
+!              *** wave stress by integrating input source term in  ***
+!              *** x- and y direction respectively                  ***
+
+               FACHFR = power6(SIGMAX) * AC2(ID,MSC,IGP) * COS2 / GRAV**2
+
+               SE1 = FACHFR * BETA1 / SIGHF1
+               SE2 = FACHFR * BETA2 / SIGHF2
+
+               TXHFR = TXHFR + 0.5 * ( SE1 + SE2 ) * DS * COSWAV
+               TYHFR = TYHFR + 0.5 * ( SE1 + SE2 ) * DS * SINWAV
+
+!              *** if coeffcient BETA = 0. for a frequency over ***
+!              *** all directions is zero skip loop             ***
+
+               IF ( AUX .EQ. 0. ) EXIT frequency_tail_loop
+
+            ENDDO
+
+            IF (ITEST.GE. 45 ) THEN
+               WRITE(PRINTF,"(' SW4: XIS SIGHF1 SIGHF2 J :',3E12.4,I4)") XIS, SIGHF1, SIGHF2, J
+               WRITE(PRINTF,"(' SW4: TXHFR TYHFR BETA1,2 :',4E12.4)") TXHFR, TYHFR, BETA1, BETA2
             ENDIF
 
-!           *** calculate contribution of high frequency tail to ***
-!           *** wave stress by integrating input source term in  ***
-!           *** x- and y direction respectively                  ***
-
-            FACHFR = power6(SIGMAX) * AC2(ID,MSC,IGP) * COS2 / GRAV**2
-
-            SE1 = FACHFR * BETA1 / SIGHF1
-            SE2 = FACHFR * BETA2 / SIGHF2
-
-            TXHFR = TXHFR + 0.5 * ( SE1 + SE2 ) * DS * COSWAV
-            TYHFR = TYHFR + 0.5 * ( SE1 + SE2 ) * DS * SINWAV
-
-!           *** if coeffcient BETA = 0. for a frequency over ***
-!           *** all directions is zero skip loop             ***
-
-            IF ( AUX .EQ. 0. ) EXIT frequency_tail_loop
-
-         ENDDO
-
-         IF (ITEST.GE. 45 ) THEN
-            WRITE(PRINTF,"(' SW4: XIS SIGHF1 SIGHF2 J :',3E12.4,I4)") XIS, SIGHF1, SIGHF2, J
-            WRITE(PRINTF,"(' SW4: TXHFR TYHFR BETA1,2 :',4E12.4)") TXHFR, TYHFR, BETA1, BETA2
-         ENDIF
-
-         SIGHF1 = SIGHF2
-      ENDDO frequency_tail_loop
+            SIGHF1 = SIGHF2
+         ENDDO frequency_tail_loop
+      END IF
 
       IF ( ITEST .GE. 45 ) THEN
          WRITE(PRINTF,"(' SW4: Twx Twy Thfx Thfy:',4E12.4)") TAUWX, TAUWY, TXHFR, TYHFR
@@ -2769,55 +2928,209 @@ SUBROUTINE SWIND4 (WINDOW, SPCSIG, WIND10, THETAW, XIS, DD, KWAVE, IMATRA, GENC0
 
    UFRIC2 = UFRIC * UFRIC
 
-   DO IS = 1, WINDOW%ISSTOP
-      SIGMA  = SPCSIG(IS)
-      WAVEN  = KWAVE(IS,1)
-      CW1    = SIGMA / WAVEN
-      ZCN    = ALOG ( GRAV * ZE / CW1**2 )
-      DO IDDUM = WINDOW%IDCMIN(IS), WINDOW%IDCMAX(IS)
-         ID = IDDUM
-         IF (ID.LT.1) ID = ID + MDC
-         IF (ID.GT.MDC) ID = ID - MDC
-         IF ( ANYWND(ID) )  THEN
-            THETA  = SPCDIR(ID,1)
-            COSDIF = SPCDIR(ID,2)*CTW + SPCDIR(ID,3)*STW
-            COS1   = MAX ( 0. , COSDIF )
-            COS2   = COS1 * COS1
-            XFAC2  = ( UFRIC / CW1 + ZALP )**2
-            BETA   = 0.
-            IF ( COS1 .GT. 0.01 ) THEN
-               ZARG = XKAPPA / ( (UFRIC / CW1 + ZALP ) * COS1 )
-               ZLOG = ZCN + ZARG
-               IF ( ZLOG .LT. 0. ) BETA = F1 * EXP (ZLOG) * (ZLOG*ZLOG)**2
-            ENDIF
+   IF (.NOT.TESTFL .AND. .NOT.esmf_coupling_enabled .AND. MDC.LE.256 .AND. &
+      WINDOW%ISSTOP.GE.1 .AND. WINDOW%ISSTOP.LE.256) THEN
+!     Vectorised Janssen source-term pass (runs after USTAR/ZELEN/TAUWV have
+!     already been updated above):
+!     - When all frequencies share one sweep sector (same_range) and no active
+!       direction has ANYWND, return before computing LOG/EXP.
+!     - Precompute direction cosines once, using W_COS1 = 1.0E-20 for inactive
+!       or COS1 <= 0.01 bins so ZLOG_L is large and positive and MERGE masks
+!       them out in SIMD without branching.
+!     - Skip frequencies where ZCN + XKAPPA/UZ >= 0 (no direction can reach
+!       ZLOG < 0), keep the single division XKAPPA/(UZ_IS * W_COS1(ID)) to
+!       limit rounding near ZLOG = 0, and skip GENC0 writes unless
+!       BUDGET_AT(IGP) is true or IDRAG == 6 (SURF_ROUGH_ECMWF reads GENC0).
+      BLOCK
+         INTEGER :: NSEG, ISEG, IDFIRST(2), IDLAST(2), DLO, DHI
+         LOGICAL :: STORE_GEN, HAS_WND
+         REAL :: W_COS2(256), W_COS1(256)
+         REAL :: ZCN_V(256), UZ_V(256), FAC_IS(256)
+         REAL :: GZE, ICE_FAC, CW_L, UZ_L, ZCN_IS, UZ_IS, FAC_L, ZLOG_L, ZN, SRC_VAL
 
-!           *** compute the factor B and store result in array ***
+         STORE_GEN = BUDGET_AT(IGP) .OR. IDRAG.EQ.6
+         ICE_FAC = 1.
+         IF (AICELOC.GT.0.) ICE_FAC = FACTOR_ON_SIN
 
-            SWINEB = RHOAW * BETA * XFAC2 * COS2 * SIGMA
-            IF ( AICELOC.GT.0. ) THEN
-               SWINEB = SWINEB * FACTOR_ON_SIN
-            ENDIF
-            IMATRA(ID,IS) = IMATRA(ID,IS) + SWINEB * AC2(ID,IS,IGP)
-            IF (TESTFL) PLWNDS(ID,IS,IPTST) = PLWNDS(ID,IS,IPTST) + &
-               SWINEB*AC2(ID,IS,IGP)
-            GENC0(ID,IS,1) = GENC0(ID,IS,1) + SWINEB*AC2(ID,IS,IGP)
-            IF (esmf_coupling_enabled) CALL accumulate_exponential_wind_input(ID, IS, IGP, &
-               SWINEB*AC2(ID,IS,IGP))
+         IF (WINDOW%same_range) THEN
+            NSEG = WINDOW%nseg
+            IDFIRST = WINDOW%seg_first
+            IDLAST = WINDOW%seg_last
+            HAS_WND = .FALSE.
+            DO ISEG = 1, NSEG
+               DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                  IF (ANYWND(ID)) THEN
+                     HAS_WND = .TRUE.
+                     EXIT
+                  END IF
+               END DO
+               IF (HAS_WND) EXIT
+            END DO
+            IF (.NOT.HAS_WND) RETURN
+            DO ISEG = 1, NSEG
+               !$OMP SIMD PRIVATE(COSDIF, COS1)
+               DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                  COSDIF = SPCDIR(ID,2) * CTW + SPCDIR(ID,3) * STW
+                  COS1   = MAX(0., COSDIF)
+                  W_COS2(ID) = MERGE(COS1 * COS1, 0., ANYWND(ID) .AND. COS1.GT.0.01)
+                  W_COS1(ID) = MERGE(COS1, 1.0E-20, ANYWND(ID) .AND. COS1.GT.0.01)
+               END DO
+            END DO
+         ELSE
+            !$OMP SIMD PRIVATE(COSDIF, COS1)
+            DO ID = 1, MDC
+               COSDIF = SPCDIR(ID,2) * CTW + SPCDIR(ID,3) * STW
+               COS1   = MAX(0., COSDIF)
+               W_COS2(ID) = MERGE(COS1 * COS1, 0., ANYWND(ID) .AND. COS1.GT.0.01)
+               W_COS1(ID) = MERGE(COS1, 1.0E-20, ANYWND(ID) .AND. COS1.GT.0.01)
+            END DO
+         END IF
+
+         GZE = GRAV * ZE
+         !$OMP SIMD PRIVATE(CW_L, UZ_L)
+         DO IS = 1, WINDOW%ISSTOP
+            CW_L = SPCSIG(IS) / KWAVE(IS,1)
+            UZ_L = UFRIC / CW_L + ZALP
+            ZCN_V(IS) = LOG(GZE / (CW_L * CW_L))
+            UZ_V(IS) = UZ_L
+            FAC_IS(IS) = (RHOAW * F1 * ICE_FAC) * (UZ_L * UZ_L) * SPCSIG(IS)
+         END DO
+
+         IF (WINDOW%same_range) THEN
+            IF (STORE_GEN) THEN
+               DO IS = 1, WINDOW%ISSTOP
+                  ZCN_IS = ZCN_V(IS)
+                  UZ_IS = UZ_V(IS)
+                  IF (ZCN_IS + XKAPPA / UZ_IS .GE. 0.) CYCLE
+                  FAC_L = FAC_IS(IS)
+                  DO ISEG = 1, NSEG
+                     !$OMP SIMD PRIVATE(ZLOG_L, ZN, SRC_VAL)
+                     DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                        ZLOG_L = ZCN_IS + XKAPPA / (UZ_IS * W_COS1(ID))
+                        ZN = MIN(0., ZLOG_L)
+                        SRC_VAL = MERGE(FAC_L * EXP(ZN) * ((ZN * ZN)**2) * W_COS2(ID), 0., ZLOG_L.LT.0.) * &
+                           AC2(ID, IS, IGP)
+                        IMATRA(ID,IS)  = IMATRA(ID,IS)  + SRC_VAL
+                        GENC0(ID,IS,1) = GENC0(ID,IS,1) + SRC_VAL
+                     END DO
+                  END DO
+               END DO
+            ELSE
+               DO IS = 1, WINDOW%ISSTOP
+                  ZCN_IS = ZCN_V(IS)
+                  UZ_IS = UZ_V(IS)
+                  IF (ZCN_IS + XKAPPA / UZ_IS .GE. 0.) CYCLE
+                  FAC_L = FAC_IS(IS)
+                  DO ISEG = 1, NSEG
+                     !$OMP SIMD PRIVATE(ZLOG_L, ZN, SRC_VAL)
+                     DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                        ZLOG_L = ZCN_IS + XKAPPA / (UZ_IS * W_COS1(ID))
+                        ZN = MIN(0., ZLOG_L)
+                        SRC_VAL = MERGE(FAC_L * EXP(ZN) * ((ZN * ZN)**2) * W_COS2(ID), 0., ZLOG_L.LT.0.) * &
+                           AC2(ID, IS, IGP)
+                        IMATRA(ID,IS) = IMATRA(ID,IS) + SRC_VAL
+                     END DO
+                  END DO
+               END DO
+            END IF
+         ELSE
+            DO IS = 1, WINDOW%ISSTOP
+               ZCN_IS = ZCN_V(IS)
+               UZ_IS = UZ_V(IS)
+               IF (ZCN_IS + XKAPPA / UZ_IS .GE. 0.) CYCLE
+               DLO = WINDOW%IDCMIN(IS)
+               DHI = WINDOW%IDCMAX(IS)
+               IF (DHI.LT.DLO) CYCLE
+               IF (DHI - DLO + 1 .GE. MDC) THEN
+                  NSEG = 1
+                  IDFIRST(1) = 1
+                  IDLAST(1) = MDC
+               ELSE IF (DLO.GE.1 .AND. DHI.LE.MDC) THEN
+                  NSEG = 1
+                  IDFIRST(1) = DLO
+                  IDLAST(1) = DHI
+               ELSE
+                  CALL direction_segments(DLO, DHI, NSEG, IDFIRST, IDLAST)
+               END IF
+               FAC_L = FAC_IS(IS)
+               IF (STORE_GEN) THEN
+                  DO ISEG = 1, NSEG
+                     !$OMP SIMD PRIVATE(ZLOG_L, ZN, SRC_VAL)
+                     DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                        ZLOG_L = ZCN_IS + XKAPPA / (UZ_IS * W_COS1(ID))
+                        ZN = MIN(0., ZLOG_L)
+                        SRC_VAL = MERGE(FAC_L * EXP(ZN) * ((ZN * ZN)**2) * W_COS2(ID), 0., ZLOG_L.LT.0.) * &
+                           AC2(ID, IS, IGP)
+                        IMATRA(ID,IS)  = IMATRA(ID,IS)  + SRC_VAL
+                        GENC0(ID,IS,1) = GENC0(ID,IS,1) + SRC_VAL
+                     END DO
+                  END DO
+               ELSE
+                  DO ISEG = 1, NSEG
+                     !$OMP SIMD PRIVATE(ZLOG_L, ZN, SRC_VAL)
+                     DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                        ZLOG_L = ZCN_IS + XKAPPA / (UZ_IS * W_COS1(ID))
+                        ZN = MIN(0., ZLOG_L)
+                        SRC_VAL = MERGE(FAC_L * EXP(ZN) * ((ZN * ZN)**2) * W_COS2(ID), 0., ZLOG_L.LT.0.) * &
+                           AC2(ID, IS, IGP)
+                        IMATRA(ID,IS) = IMATRA(ID,IS) + SRC_VAL
+                     END DO
+                  END DO
+               END IF
+            END DO
+         END IF
+      END BLOCK
+   ELSE
+      DO IS = 1, WINDOW%ISSTOP
+         SIGMA  = SPCSIG(IS)
+         WAVEN  = KWAVE(IS,1)
+         CW1    = SIGMA / WAVEN
+         ZCN    = ALOG ( GRAV * ZE / CW1**2 )
+         DO IDDUM = WINDOW%IDCMIN(IS), WINDOW%IDCMAX(IS)
+            ID = IDDUM
+            IF (ID.LT.1) ID = ID + MDC
+            IF (ID.GT.MDC) ID = ID - MDC
+            IF ( ANYWND(ID) )  THEN
+               THETA  = SPCDIR(ID,1)
+               COSDIF = SPCDIR(ID,2)*CTW + SPCDIR(ID,3)*STW
+               COS1   = MAX ( 0. , COSDIF )
+               COS2   = COS1 * COS1
+               XFAC2  = ( UFRIC / CW1 + ZALP )**2
+               BETA   = 0.
+               IF ( COS1 .GT. 0.01 ) THEN
+                  ZARG = XKAPPA / ( (UFRIC / CW1 + ZALP ) * COS1 )
+                  ZLOG = ZCN + ZARG
+                  IF ( ZLOG .LT. 0. ) BETA = F1 * EXP (ZLOG) * (ZLOG*ZLOG)**2
+               ENDIF
+
+!              *** compute the factor B and store result in array ***
+
+               SWINEB = RHOAW * BETA * XFAC2 * COS2 * SIGMA
+               IF ( AICELOC.GT.0. ) THEN
+                  SWINEB = SWINEB * FACTOR_ON_SIN
+               ENDIF
+               IMATRA(ID,IS) = IMATRA(ID,IS) + SWINEB * AC2(ID,IS,IGP)
+               IF (TESTFL) PLWNDS(ID,IS,IPTST) = PLWNDS(ID,IS,IPTST) + &
+                  SWINEB*AC2(ID,IS,IGP)
+               GENC0(ID,IS,1) = GENC0(ID,IS,1) + SWINEB*AC2(ID,IS,IGP)
+               IF (esmf_coupling_enabled) CALL accumulate_exponential_wind_input(ID, IS, IGP, &
+                  SWINEB*AC2(ID,IS,IGP))
 !
-!           *** test output ***
+!              *** test output ***
 
-            IF (ITEST.GE. 30 .AND. TESTFL) THEN
-               WRITE(PRINTF,"(' SW4: ZARG ZLOG ID IS  :',2E12.4,' in',2I3)") ZARG,ZLOG,ID,IS
-               WRITE(PRINTF,"(' SW4: COS1/2 XFAC BETA :',4E12.4)") COS1, COS2, XFAC2, BETA
+               IF (ITEST.GE. 30 .AND. TESTFL) THEN
+                  WRITE(PRINTF,"(' SW4: ZARG ZLOG ID IS  :',2E12.4,' in',2I3)") ZARG,ZLOG,ID,IS
+                  WRITE(PRINTF,"(' SW4: COS1/2 XFAC BETA :',4E12.4)") COS1, COS2, XFAC2, BETA
+               ENDIF
+
             ENDIF
+         ENDDO
 
+         IF (ITEST.GE. 20 .AND. TESTFL) THEN
+            WRITE(PRINTF,"(' SW4: SIG WAV CW1 ZCN :',4E12.4)")  SIGMA, WAVEN, CW1, ZCN
          ENDIF
       ENDDO
-
-      IF (ITEST.GE. 20 .AND. TESTFL) THEN
-         WRITE(PRINTF,"(' SW4: SIG WAV CW1 ZCN :',4E12.4)")  SIGMA, WAVEN, CW1, ZCN
-      ENDIF
-   ENDDO
+   END IF
 
 !     *** test output ***
 
@@ -2840,6 +3153,7 @@ SUBROUTINE SWIND5 (SPCSIG, THETAW, WINDOW, UFRIC, KWAVE, IMATRA, AC2, ANYWND, PL
 !****************************************************************
 
    USE swan_service_interfaces, ONLY: STRACE
+   USE swan_budget_points, ONLY: BUDGET_AT
    USE swan_stencil, ONLY: MICMAX
    USE swan_physics_selection
    USE swan_physical_settings
@@ -3039,35 +3353,169 @@ SUBROUTINE SWIND5 (SPCSIG, THETAW, WINDOW, UFRIC, KWAVE, IMATRA, AC2, ANYWND, PL
       COF4 = 0.000302
    END IF
 
+!     Fast path when all frequencies share one direction range (same_range):
+!     return immediately when no active sweep direction has ANYWND (common on
+!     upwind sweeps), compute WND_COS only over active directions, hoist the
+!     cached segments outside DO IS, vectorise with SIMD, and skip GENC0
+!     writes when BUDGET_AT(IGP) is false and IDRAG /= 6 (SURF_ROUGH_ECMWF
+!     reads GENC0). Directions with ANYWND = .FALSE. get WND_COS = -1.0E10;
+!     since TEMP3 >= 0 and COF4 > 0, MAX(0., ...) masks them to zero without
+!     branching inside the SIMD loop.
+   IF (.NOT.TESTFL .AND. .NOT.esmf_coupling_enabled .AND. MDC.LE.256 .AND. WINDOW%same_range) THEN
+      BLOCK
+         REAL :: WND_COS(256), SRC_VAL, ICE_FAC
+         INTEGER :: NSEG, ISEG, IDFIRST(2), IDLAST(2)
+         LOGICAL :: STORE_GEN, HAS_WND
+
+         NSEG = WINDOW%nseg
+         IDFIRST = WINDOW%seg_first
+         IDLAST = WINDOW%seg_last
+         HAS_WND = .FALSE.
+         DO ISEG = 1, NSEG
+            DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+               IF (ANYWND(ID)) THEN
+                  HAS_WND = .TRUE.
+                  EXIT
+               END IF
+            END DO
+            IF (HAS_WND) EXIT
+         END DO
+         IF (.NOT.HAS_WND) RETURN
+
+         CTW = COS(THETAW)
+         STW = SIN(THETAW)
+         ICE_FAC = 1.
+         IF (AICELOC.GT.0.) ICE_FAC = 1. - AICELOC * (1. - ICEWIND)
+         STORE_GEN = BUDGET_AT(IGP) .OR. IDRAG.EQ.6
+         DO ISEG = 1, NSEG
+            !$OMP SIMD
+            DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+               WND_COS(ID) = MERGE(SPCDIR(ID,2)*CTW + SPCDIR(ID,3)*STW, -1.0E10, ANYWND(ID))
+            END DO
+         END DO
+         IF (STORE_GEN) THEN
+            DO IS = 1, WINDOW%ISSTOP
+               SIGMA  = SPCSIG(IS)
+               USTAC1 = (UFRIC * KWAVE(IS,1)) / SIGMA
+               USTAC2 = USTAC1 * USTAC1
+               TEMP3  = COF1 * USTAC2 + COF2 * USTAC1 + COF3
+               DO ISEG = 1, NSEG
+                  !$OMP SIMD PRIVATE(SWINEB, SRC_VAL)
+                  DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                     SWINEB  = MAX(0., (TEMP3 * WND_COS(ID) - COF4) * SIGMA) * ICE_FAC
+                     SRC_VAL = SWINEB * AC2(ID,IS,IGP)
+                     IMATRA(ID,IS)  = IMATRA(ID,IS)  + SRC_VAL
+                     GENC0(ID,IS,1) = GENC0(ID,IS,1) + SRC_VAL
+                  END DO
+               END DO
+            END DO
+         ELSE
+            DO IS = 1, WINDOW%ISSTOP
+               SIGMA  = SPCSIG(IS)
+               USTAC1 = (UFRIC * KWAVE(IS,1)) / SIGMA
+               USTAC2 = USTAC1 * USTAC1
+               TEMP3  = COF1 * USTAC2 + COF2 * USTAC1 + COF3
+               DO ISEG = 1, NSEG
+                  !$OMP SIMD PRIVATE(SWINEB)
+                  DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                     SWINEB = MAX(0., (TEMP3 * WND_COS(ID) - COF4) * SIGMA) * ICE_FAC
+                     IMATRA(ID,IS) = IMATRA(ID,IS) + SWINEB * AC2(ID,IS,IGP)
+                  END DO
+               END DO
+            END DO
+         END IF
+      END BLOCK
+      RETURN
+   END IF
+
    CTW  = COS(THETAW)
    STW  = SIN(THETAW)
    FACTOR_ON_SIN = (1.-AICELOC*(1.-ICEWIND))
-   DO IS = 1, WINDOW%ISSTOP
-      SIGMA  = SPCSIG(IS)
-      USTAC1 = ( UFRIC * KWAVE(IS,1) ) / SIGMA
-      USTAC2 = USTAC1 * USTAC1
-      TEMP3  = ( COF1 * USTAC2 + COF2 * USTAC1 + COF3)
-      DO IDDUM = WINDOW%IDCMIN(IS), WINDOW%IDCMAX(IS)
-         ID = IDDUM
-         IF (ID.LT.1) ID = ID + MDC
-         IF (ID.GT.MDC) ID = ID - MDC
-         IF ( ANYWND(ID) ) THEN
-            THETA  = SPCDIR(ID,1)
-            COSDIF = SPCDIR(ID,2)*CTW + SPCDIR(ID,3)*STW
-            SWINEB = TEMP3 * COSDIF - COF4
-            SWINEB = MAX ( 0. , SWINEB * SIGMA )
-            IF ( AICELOC.GT.0. ) THEN
-               SWINEB = SWINEB * FACTOR_ON_SIN
-            ENDIF
-            IMATRA(ID,IS) = IMATRA(ID,IS) + SWINEB * AC2(ID,IS,IGP)
-            IF (TESTFL) PLWNDS(ID,IS,IPTST) = PLWNDS(ID,IS,IPTST) + &
-               SWINEB*AC2(ID,IS,IGP)
-            GENC0(ID,IS,1) = GENC0(ID,IS,1) + SWINEB*AC2(ID,IS,IGP)
-            IF (esmf_coupling_enabled) CALL accumulate_exponential_wind_input(ID, IS, IGP, &
-               SWINEB*AC2(ID,IS,IGP))
-         END IF
+!     Vectorised path when direction bounds vary by frequency (for example in
+!     the presence of a current where WINDOW%same_range is false): precompute
+!     WND_COS(1:MDC) once, then walk each frequency's contiguous segments in
+!     SIMD. The ELSE branch below stays for test points, ESMF coupling or
+!     MDC > 256.
+   IF (.NOT.TESTFL .AND. .NOT.esmf_coupling_enabled .AND. MDC.LE.256) THEN
+      BLOCK
+         REAL :: WND_COS(256), SRC_VAL, ICE_FAC
+         INTEGER :: NSEG, ISEG, IDFIRST(2), IDLAST(2), DLO, DHI
+         LOGICAL :: STORE_GEN
+         ICE_FAC = 1.
+         IF (AICELOC.GT.0.) ICE_FAC = FACTOR_ON_SIN
+         STORE_GEN = BUDGET_AT(IGP) .OR. IDRAG.EQ.6
+         !$OMP SIMD
+         DO ID = 1, MDC
+            WND_COS(ID) = MERGE(SPCDIR(ID,2)*CTW + SPCDIR(ID,3)*STW, -1.0E10, ANYWND(ID))
+         END DO
+         DO IS = 1, WINDOW%ISSTOP
+            SIGMA  = SPCSIG(IS)
+            USTAC1 = (UFRIC * KWAVE(IS,1)) / SIGMA
+            USTAC2 = USTAC1 * USTAC1
+            TEMP3  = COF1 * USTAC2 + COF2 * USTAC1 + COF3
+            DLO = WINDOW%IDCMIN(IS)
+            DHI = WINDOW%IDCMAX(IS)
+            IF (DHI.LT.DLO) CYCLE
+            IF (DHI - DLO + 1 .GE. MDC) THEN
+               NSEG = 1
+               IDFIRST(1) = 1
+               IDLAST(1) = MDC
+            ELSE IF (DLO.GE.1 .AND. DHI.LE.MDC) THEN
+               NSEG = 1
+               IDFIRST(1) = DLO
+               IDLAST(1) = DHI
+            ELSE
+               CALL direction_segments(DLO, DHI, NSEG, IDFIRST, IDLAST)
+            END IF
+            IF (STORE_GEN) THEN
+               DO ISEG = 1, NSEG
+                  !$OMP SIMD PRIVATE(SWINEB, SRC_VAL)
+                  DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                     SWINEB  = MAX(0., (TEMP3 * WND_COS(ID) - COF4) * SIGMA) * ICE_FAC
+                     SRC_VAL = SWINEB * AC2(ID,IS,IGP)
+                     IMATRA(ID,IS)  = IMATRA(ID,IS)  + SRC_VAL
+                     GENC0(ID,IS,1) = GENC0(ID,IS,1) + SRC_VAL
+                  END DO
+               END DO
+            ELSE
+               DO ISEG = 1, NSEG
+                  !$OMP SIMD PRIVATE(SWINEB)
+                  DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                     SWINEB = MAX(0., (TEMP3 * WND_COS(ID) - COF4) * SIGMA) * ICE_FAC
+                     IMATRA(ID,IS) = IMATRA(ID,IS) + SWINEB * AC2(ID,IS,IGP)
+                  END DO
+               END DO
+            END IF
+         END DO
+      END BLOCK
+   ELSE
+      DO IS = 1, WINDOW%ISSTOP
+         SIGMA  = SPCSIG(IS)
+         USTAC1 = ( UFRIC * KWAVE(IS,1) ) / SIGMA
+         USTAC2 = USTAC1 * USTAC1
+         TEMP3  = ( COF1 * USTAC2 + COF2 * USTAC1 + COF3)
+         DO IDDUM = WINDOW%IDCMIN(IS), WINDOW%IDCMAX(IS)
+            ID = IDDUM
+            IF (ID.LT.1) ID = ID + MDC
+            IF (ID.GT.MDC) ID = ID - MDC
+            IF ( ANYWND(ID) ) THEN
+               THETA  = SPCDIR(ID,1)
+               COSDIF = SPCDIR(ID,2)*CTW + SPCDIR(ID,3)*STW
+               SWINEB = TEMP3 * COSDIF - COF4
+               SWINEB = MAX ( 0. , SWINEB * SIGMA )
+               IF ( AICELOC.GT.0. ) THEN
+                  SWINEB = SWINEB * FACTOR_ON_SIN
+               ENDIF
+               IMATRA(ID,IS) = IMATRA(ID,IS) + SWINEB * AC2(ID,IS,IGP)
+               IF (TESTFL) PLWNDS(ID,IS,IPTST) = PLWNDS(ID,IS,IPTST) + &
+                  SWINEB*AC2(ID,IS,IGP)
+               GENC0(ID,IS,1) = GENC0(ID,IS,1) + SWINEB*AC2(ID,IS,IGP)
+               IF (esmf_coupling_enabled) CALL accumulate_exponential_wind_input(ID, IS, IGP, &
+                  SWINEB*AC2(ID,IS,IGP))
+            END IF
+         ENDDO
       ENDDO
-   ENDDO
+   END IF
 
 !     *** test output ***
 
