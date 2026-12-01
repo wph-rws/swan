@@ -4,7 +4,8 @@ module swan_sweep_sel
    public :: SwanSweepSel
 contains
 
-subroutine SwanSweepSel (WINDOW, anybin, idtot, isslow, istot, cax, cay, rdx, rdy, spcsig, icmax)
+subroutine SwanSweepSel (WINDOW, anybin, idtot, isslow, istot, cax, cay, rdx, rdy, spcsig, icmax, &
+                         ecos, esin, skip_anybin)
    USE swan_service_interfaces, ONLY: MSGERR, STRACE
 
 !   --|-----------------------------------------------------------|--
@@ -100,7 +101,10 @@ subroutine SwanSweepSel (WINDOW, anybin, idtot, isslow, istot, cax, cay, rdx, rd
    real, dimension(2), intent(in)             :: rdy ! second component of contravariant base vector rdy(b) = a^(b)_2
    real, dimension(MSC), intent(in)           :: spcsig ! relative frequency bins
 
-   logical, dimension(MDC,MSC), intent(out)   :: anybin ! true if bin is active in considered sweep
+   logical, dimension(MDC,MSC), intent(inout) :: anybin ! true if bin is active in considered sweep
+   real, dimension(MDC), intent(in), optional :: ecos ! cosine of spectral directions (zero-current fast path)
+   real, dimension(MDC), intent(in), optional :: esin ! sine of spectral directions (zero-current fast path)
+   logical, intent(in), optional              :: skip_anybin ! omit filling anybin and ISCMIN/ISCMAX when caller does not read them
 
 !   Local variables
 
@@ -118,8 +122,10 @@ subroutine SwanSweepSel (WINDOW, anybin, idtot, isslow, istot, cax, cay, rdx, rd
    real          :: caxloc ! local wave transport velocity in x-direction at present vertex
    real          :: cayloc ! local wave transport velocity in y-direction at present vertex
 
+   logical       :: in_bin(MDC) ! active direction mask for zero-current fast path
    logical       :: lowbin ! indicates presence of lowest bin in directional space for given frequency bin
    logical       :: hghbin ! indicates presence of highest bin in directional space for given frequency bin
+   logical       :: omit_anybin, use_dir_vec
 
 !   Structure
 !
@@ -128,6 +134,127 @@ subroutine SwanSweepSel (WINDOW, anybin, idtot, isslow, istot, cax, cay, rdx, rd
 !   Source text
 
    if (ltrace) call strace (ient,'SwanSweepSel')
+
+   ! Fast zero-current path: direction selection is identical at every
+   ! frequency, so test each direction once (directly from ecos/esin when
+   ! IDIFFR == 0), find the sector bounds in one pass, and skip writing
+   ! anybin/ISCMIN/ISCMAX whenever the caller does not read them.
+
+   if ( ICUR == 0 ) then
+
+      omit_anybin = .false.
+      if ( present(skip_anybin) ) omit_anybin = skip_anybin
+      use_dir_vec = IDIFFR == 0 .and. present(ecos) .and. present(esin)
+
+      idsum = 0
+      if ( use_dir_vec ) then
+         do id = 1, MDC
+            caxloc = ecos(id)*rdx(1) + esin(id)*rdy(1)
+            cayloc = ecos(id)*rdx(2) + esin(id)*rdy(2)
+            in_bin(id) = ( caxloc >= 0. .and. cayloc >= 0. )
+            if ( in_bin(id) ) idsum = idsum + 1
+         enddo
+      else
+         do id = 1, MDC
+            caxloc = cax(id,1,1)*rdx(1) + cay(id,1,1)*rdy(1)
+            cayloc = cax(id,1,1)*rdx(2) + cay(id,1,1)*rdy(2)
+            in_bin(id) = ( caxloc >= 0. .and. cayloc >= 0. )
+            if ( in_bin(id) ) idsum = idsum + 1
+         enddo
+      endif
+
+      if ( idsum == 0 ) then
+         WINDOW%IDDLOW =  9999
+         WINDOW%IDDTOP = -9999
+         WINDOW%ISSTOP = -9999
+         WINDOW%IDCMIN =  9
+         WINDOW%IDCMAX = -9
+         WINDOW%exact_sector = .true.
+         WINDOW%same_range   = .false.
+         WINDOW%nseg         = 0
+         WINDOW%seg_first    = 1
+         WINDOW%seg_last     = 0
+         idtot  = 0
+         isslow = 9999
+         istot  = 0
+         if ( .not.omit_anybin ) then
+            anybin = .false.
+            WINDOW%ISCMIN = 1
+            WINDOW%ISCMAX = 1
+         endif
+         return
+      endif
+
+      WINDOW%exact_sector = .true.
+      if ( idsum == MDC ) then
+         idclow = 1
+         idchgh = MDC
+      else
+         idclow = 0
+         idchgh = 0
+         nlow   = 0
+         do id = 1, MDC
+            if ( in_bin(id) ) then
+               if ( id == 1 ) then
+                  lowbin = (.not.FULCIR) .or. (.not.in_bin(MDC))
+               else
+                  lowbin = .not.in_bin(max(1, id-1))
+               endif
+               if ( id == MDC ) then
+                  hghbin = (.not.FULCIR) .or. (.not.in_bin(1))
+               else
+                  hghbin = .not.in_bin(min(MDC, id+1))
+               endif
+               if ( lowbin ) then
+                  idclow = id
+                  nlow   = nlow + 1
+               endif
+               if ( hghbin ) idchgh = id
+            endif
+         enddo
+         if ( idclow > idchgh ) idclow = idclow - MDC
+         if ( nlow /= 1 .or. idchgh - idclow + 1 /= idsum ) WINDOW%exact_sector = .false.
+      endif
+
+      WINDOW%IDDLOW = idclow
+      WINDOW%IDDTOP = idchgh
+      WINDOW%IDCMIN(1:MSC) = idclow
+      WINDOW%IDCMAX(1:MSC) = idchgh
+      idtot  = idchgh - idclow + 1
+      if ( idtot > MDC ) then
+         WINDOW%IDDLOW = 1
+         WINDOW%IDDTOP = MDC
+         idtot = MDC
+         WINDOW%exact_sector = .false.
+      endif
+      isslow = 1
+      WINDOW%ISSTOP = MSC
+      istot  = MSC
+
+      WINDOW%same_range = .true.
+      call direction_segments(idclow, idchgh, WINDOW%nseg, WINDOW%seg_first, WINDOW%seg_last)
+
+      if ( .not.omit_anybin .or. .not.WINDOW%exact_sector ) then
+         do is = 1, MSC
+            anybin(1:MDC,is) = in_bin(1:MDC)
+         enddo
+         WINDOW%ISCMIN(1:MDC) = 1
+         WINDOW%ISCMAX(1:MDC) = 1
+         do iddum = idclow, idchgh
+            id = mod ( iddum - 1 + MDC , MDC ) + 1
+            if ( in_bin(id) ) then
+               WINDOW%ISCMIN(id) = 1
+               WINDOW%ISCMAX(id) = MSC
+            else
+               WINDOW%ISCMIN(id) = 0
+               WINDOW%ISCMAX(id) = 0
+            endif
+         enddo
+      endif
+
+      return
+
+   endif
 
    ! initialize parameters and arrays
 

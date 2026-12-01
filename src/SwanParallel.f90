@@ -115,6 +115,8 @@ module SwanParallel
 
    real              , dimension(:,:), save, allocatable :: rbuf ! buffer to store reals to receive temporarily
    real              , dimension(:,:), save, allocatable :: sbuf ! buffer to store reals to send temporarily
+   real              , dimension(:)  , save, allocatable :: rbuf_blk ! persistent buffer for batched multi-component receives
+   real              , dimension(:)  , save, allocatable :: sbuf_blk ! persistent buffer for batched multi-component sends
 
 !   Source text
 
@@ -1374,6 +1376,230 @@ subroutine SwanUvExchgR ( fld )
    endif
 
 end subroutine SwanUvExchgR
+
+subroutine SwanUvExchgRBlock ( fld, ncomp )
+
+!   Purpose
+!
+!   Updates a vertex-major multi-component real array fld(ncomp, nverts)
+!   (such as ac2(MDC, MSC, nverts)) across neighbouring subdomains in a
+!   single MPI Isend/Irecv/Waitall round instead of ncomp separate rounds.
+
+   use swan_diagnostics_level
+   use m_parall
+   use SwanGriddata
+
+   implicit none(type, external)
+
+   integer, intent(in)                          :: ncomp
+   real, dimension(ncomp,nverts), intent(inout) :: fld
+
+   integer, parameter :: itag = 3
+
+   integer        :: i, idom, ierr, iv, j, ndata, roff, soff, tot_recv, tot_send
+   integer, save  :: ient = 0
+   character(120) :: msgstr
+
+   if (ltrace) call strace (ient,'SwanUvExchgRBlock')
+
+   if ( .not.PARLL .or. nvcomm <= 0 .or. ncomp <= 0 ) return
+
+   tot_send = 0
+   tot_recv = 0
+   do j = 1, nvcomm
+      tot_send = tot_send + nvsend(j) * ncomp
+      tot_recv = tot_recv + nvrecv(j) * ncomp
+   enddo
+
+   if ( .not.allocated(sbuf_blk) ) then
+      allocate(sbuf_blk(max(1, tot_send)))
+   elseif ( size(sbuf_blk) < tot_send ) then
+      deallocate(sbuf_blk)
+      allocate(sbuf_blk(tot_send))
+   endif
+
+   if ( .not.allocated(rbuf_blk) ) then
+      allocate(rbuf_blk(max(1, tot_recv)))
+   elseif ( size(rbuf_blk) < tot_recv ) then
+      deallocate(rbuf_blk)
+      allocate(rbuf_blk(tot_recv))
+   endif
+
+   ! Pack all ncomp values of each outgoing vertex contiguously.
+
+   soff = 0
+   do j = 1, nvcomm
+      do i = 1, nvsend(j)
+         iv = ivsend(i,j)
+         sbuf_blk(soff+1:soff+ncomp) = fld(1:ncomp,iv)
+         soff = soff + ncomp
+      enddo
+   enddo
+
+   ! Post one non-blocking receive and send per neighbouring subdomain.
+
+   roff = 0
+   soff = 0
+   do j = 1, nvcomm
+      idom  = vsubcm(j)
+      ndata = nvrecv(j) * ncomp
+      call mpi_backend_irecv_real(rbuf_blk(min(roff+1, size(rbuf_blk))), ndata, SWREAL, idom-1, itag, &
+         rrqst(j), ierr)
+      if (ierr /= swan_mpi_success) then
+         write (msgstr, '(a,i3,a,i4)') 'MPI produces some internal error - return code is ',ierr,' and node number is ',INODE
+         call msgerr ( 4, trim(msgstr) )
+         return
+      endif
+      roff = roff + ndata
+
+      ndata = nvsend(j) * ncomp
+      call mpi_backend_isend_real(sbuf_blk(min(soff+1, size(sbuf_blk))), ndata, SWREAL, idom-1, itag, &
+         srqst(j), ierr)
+      if (ierr /= swan_mpi_success) then
+         write (msgstr, '(a,i3,a,i4)') 'MPI produces some internal error - return code is ',ierr,' and node number is ',INODE
+         call msgerr ( 4, trim(msgstr) )
+         return
+      endif
+      soff = soff + ndata
+   enddo
+
+   call mpi_backend_wait_all(nvcomm, rrqst, ierr)
+   if (ierr /= swan_mpi_success) then
+      write (msgstr, '(a,i3,a,i4)') 'MPI produces some internal error - return code is ',ierr,' and node number is ',INODE
+      call msgerr ( 4, trim(msgstr) )
+      return
+   endif
+
+   ! Unpack received ghost vertices.
+
+   roff = 0
+   do j = 1, nvcomm
+      do i = 1, nvrecv(j)
+         iv = ivrecv(i,j)
+         fld(1:ncomp,iv) = rbuf_blk(roff+1:roff+ncomp)
+         roff = roff + ncomp
+      enddo
+   enddo
+
+   call mpi_backend_wait_all(nvcomm, srqst, ierr)
+   if (ierr /= swan_mpi_success) then
+      write (msgstr, '(a,i3,a,i4)') 'MPI produces some internal error - return code is ',ierr,' and node number is ',INODE
+      call msgerr ( 4, trim(msgstr) )
+      return
+   endif
+
+end subroutine SwanUvExchgRBlock
+
+subroutine SwanUvExchgRCols ( fld, ncomp )
+
+!   Purpose
+!
+!   Updates a column-major multi-field real array fld(nverts, ncomp)
+!   (such as compda(nverts, MCMVAR)) across neighbouring subdomains in a
+!   single MPI Isend/Irecv/Waitall round instead of ncomp separate rounds.
+
+   use swan_diagnostics_level
+   use m_parall
+   use SwanGriddata
+
+   implicit none(type, external)
+
+   integer, intent(in)                          :: ncomp
+   real, dimension(nverts,ncomp), intent(inout) :: fld
+
+   integer, parameter :: itag = 4
+
+   integer        :: i, ic, idom, ierr, j, ndata, ns, nr, roff, soff, tot_recv, tot_send
+   integer, save  :: ient = 0
+   character(120) :: msgstr
+
+   if (ltrace) call strace (ient,'SwanUvExchgRCols')
+
+   if ( .not.PARLL .or. nvcomm <= 0 .or. ncomp <= 0 ) return
+
+   tot_send = 0
+   tot_recv = 0
+   do j = 1, nvcomm
+      tot_send = tot_send + nvsend(j) * ncomp
+      tot_recv = tot_recv + nvrecv(j) * ncomp
+   enddo
+
+   if ( .not.allocated(sbuf_blk) ) then
+      allocate(sbuf_blk(max(1, tot_send)))
+   elseif ( size(sbuf_blk) < tot_send ) then
+      deallocate(sbuf_blk)
+      allocate(sbuf_blk(tot_send))
+   endif
+
+   if ( .not.allocated(rbuf_blk) ) then
+      allocate(rbuf_blk(max(1, tot_recv)))
+   elseif ( size(rbuf_blk) < tot_recv ) then
+      deallocate(rbuf_blk)
+      allocate(rbuf_blk(tot_recv))
+   endif
+
+   soff = 0
+   do j = 1, nvcomm
+      ns = nvsend(j)
+      do ic = 1, ncomp
+         do i = 1, ns
+            sbuf_blk(soff+i) = fld(ivsend(i,j),ic)
+         enddo
+         soff = soff + ns
+      enddo
+   enddo
+
+   roff = 0
+   soff = 0
+   do j = 1, nvcomm
+      idom  = vsubcm(j)
+      ndata = nvrecv(j) * ncomp
+      call mpi_backend_irecv_real(rbuf_blk(min(roff+1, size(rbuf_blk))), ndata, SWREAL, idom-1, itag, &
+         rrqst(j), ierr)
+      if (ierr /= swan_mpi_success) then
+         write (msgstr, '(a,i3,a,i4)') 'MPI produces some internal error - return code is ',ierr,' and node number is ',INODE
+         call msgerr ( 4, trim(msgstr) )
+         return
+      endif
+      roff = roff + ndata
+
+      ndata = nvsend(j) * ncomp
+      call mpi_backend_isend_real(sbuf_blk(min(soff+1, size(sbuf_blk))), ndata, SWREAL, idom-1, itag, &
+         srqst(j), ierr)
+      if (ierr /= swan_mpi_success) then
+         write (msgstr, '(a,i3,a,i4)') 'MPI produces some internal error - return code is ',ierr,' and node number is ',INODE
+         call msgerr ( 4, trim(msgstr) )
+         return
+      endif
+      soff = soff + ndata
+   enddo
+
+   call mpi_backend_wait_all(nvcomm, rrqst, ierr)
+   if (ierr /= swan_mpi_success) then
+      write (msgstr, '(a,i3,a,i4)') 'MPI produces some internal error - return code is ',ierr,' and node number is ',INODE
+      call msgerr ( 4, trim(msgstr) )
+      return
+   endif
+
+   roff = 0
+   do j = 1, nvcomm
+      nr = nvrecv(j)
+      do ic = 1, ncomp
+         do i = 1, nr
+            fld(ivrecv(i,j),ic) = rbuf_blk(roff+i)
+         enddo
+         roff = roff + nr
+      enddo
+   enddo
+
+   call mpi_backend_wait_all(nvcomm, srqst, ierr)
+   if (ierr /= swan_mpi_success) then
+      write (msgstr, '(a,i3,a,i4)') 'MPI produces some internal error - return code is ',ierr,' and node number is ',INODE
+      call msgerr ( 4, trim(msgstr) )
+      return
+   endif
+
+end subroutine SwanUvExchgRCols
 
 subroutine SwanCollBpntlist
 

@@ -11,7 +11,9 @@ subroutine SwanTranspAc ( amat  , rhs   , leakcf, ac2   , ac1   , &
                           cgo   , cax   , cay   , cad   , cas   , &
                           anybin, rdx   , rdy   , spcsig, spcdir, &
                           obredf, window, isslow, anyblk, &
-                          trac0 , trac1 , kcgrd , coslat, icmax, TESTFL )
+                          trac0 , trac1 , kcgrd , coslat, icmax, TESTFL, &
+                          use_rank1_xy, no_obst, use_rank1_refr, rx_refr, ry_refr, &
+                          is_refr_max, zero_high_refr )
    USE swan_service_interfaces, ONLY: STRACE, SWTSTA, SWTSTO
 
 !   --|-----------------------------------------------------------|--
@@ -59,7 +61,7 @@ subroutine SwanTranspAc ( amat  , rhs   , leakcf, ac2   , ac1   , &
 !   Modules used
 
    use swan_diagnostics_level
-   use swan_propagation, only: STRSD, STRSSI, STRSSB, BUDGET_USE
+   use swan_propagation, only: STRSD, STRSD_RANK1, STRSSI, STRSSB, BUDGET_USE
    use swan_run_mode
    use swan_physics_selection
    use swan_numerics
@@ -110,13 +112,20 @@ subroutine SwanTranspAc ( amat  , rhs   , leakcf, ac2   , ac1   , &
 
    logical, dimension(MDC,MSC), intent(in)     :: anybin ! true if bin is active in considered sweep
    logical, dimension(MDC,MSC), intent(out)    :: anyblk ! true if bin is blocked by a counter current based on a CFL criterion
+   logical, intent(in), optional               :: use_rank1_xy ! true when cax=cgo*ecos, cay=cgo*esin
+   logical, intent(in), optional               :: no_obst ! true when obredf is identically 1 on this cell
+   logical, intent(in), optional               :: use_rank1_refr ! true when refraction uses rank-1 rx_refr/ry_refr
+   real, dimension(MSC), intent(in), optional  :: rx_refr ! rank-1 refraction x-factor per frequency
+   real, dimension(MSC), intent(in), optional  :: ry_refr ! rank-1 refraction y-factor per frequency
+   integer, intent(in), optional               :: is_refr_max ! highest frequency index with nonzero refraction
+   logical, intent(in), optional               :: zero_high_refr ! clear amat(:,:,4:5) above is_refr_max
 
 !   Local variables
 
    integer, save :: ient = 0 ! number of entries in this subroutine
-   integer       :: ndisp, is, id, dlo, dhi, seg, nseg, slo(2), shi(2)
+   integer       :: ndisp, is, id, dlo, dhi, seg, nseg, slo(2), shi(2), refr_max
    logical       :: want_genr, want_reds, want_tran, want_rads
-   logical       :: need_freq_impl, fast_window
+   logical       :: need_freq_impl, fast_window, rank1_refr, zero_high
 
 !   Structure
 !
@@ -131,17 +140,33 @@ subroutine SwanTranspAc ( amat  , rhs   , leakcf, ac2   , ac1   , &
    need_freq_impl = (DYNDEP .OR. ICUR /= 0) .and. ITFRE /= 0 .and. int(PNUMS(PNUMS_SCHEMEFR)) == 1
    fast_window = window%exact_sector .and. ICUR == 0 .and. FULCIR .and. .not.DYNDEP .and. &
                  IQCM == 0 .and. IGEN /= 4
+   rank1_refr = .false.
+   if ( present(use_rank1_refr) ) then
+      rank1_refr = use_rank1_refr .and. IREFR /= 0 .and. window%exact_sector .and. &
+                   window%same_range .and. FULCIR .and. .not.want_tran .and. .not.TESTFL .and. &
+                   present(rx_refr) .and. present(ry_refr)
+   endif
+   refr_max = window%ISSTOP
+   if ( present(is_refr_max) ) refr_max = is_refr_max
+   zero_high = .false.
+   if ( present(zero_high_refr) ) zero_high = zero_high_refr
 
    ! Clear only the matrix and budget slices read in this cell. On the common
    ! zero-current full-circle path, SwanTranspX overwrites amat(:,:,1) and rhs
-   ! on every active bin, so only the active refraction bands and leak need
-   ! clearing.
+   ! on every active bin; when STRSD_RANK1 is used it also overwrites
+   ! amat(:,:,4:5) up to refr_max (and clears above it when zero_high is set).
 
    if ( fast_window ) then
-      if ( IREFR /= 0 ) then
-         dlo = window%IDDLOW
-         dhi = window%IDDTOP
-         call direction_segments(dlo, dhi, nseg, slo, shi)
+      if ( IREFR /= 0 .and. .not.rank1_refr ) then
+         if ( window%same_range .and. window%nseg > 0 ) then
+            nseg = window%nseg
+            slo  = window%seg_first
+            shi  = window%seg_last
+         else
+            dlo = window%IDDLOW
+            dhi = window%IDDTOP
+            call direction_segments(dlo, dhi, nseg, slo, shi)
+         endif
          do is = 1, window%ISSTOP
             do seg = 1, nseg
                do id = slo(seg), shi(seg)
@@ -158,7 +183,7 @@ subroutine SwanTranspAc ( amat  , rhs   , leakcf, ac2   , ac1   , &
    else
       amat(:,:,1) = 0.
       rhs         = 0.
-      if ( IREFR /= 0 ) then
+      if ( IREFR /= 0 .and. .not.rank1_refr ) then
          amat(:,:,4) = 0.
          amat(:,:,5) = 0.
       endif
@@ -178,7 +203,9 @@ subroutine SwanTranspAc ( amat  , rhs   , leakcf, ac2   , ac1   , &
    IF (timing_enabled) CALL SWTSTA(140)
    call SwanTranspX ( amat   , rhs  , ac2   , ac1   , cax   , cay   , &
                       rdx    , rdy  , obredf, window, isslow, &
-                      trac0, trac1 , kcgrd , coslat, icmax )
+                      trac0, trac1 , kcgrd , coslat, icmax, &
+                      cgo=cgo, ecos=spcdir(:,2), esin=spcdir(:,3), &
+                      use_rank1=use_rank1_xy, no_obst=no_obst )
 
    ! add GSE correction, if appropriate
 
@@ -191,10 +218,21 @@ subroutine SwanTranspAc ( amat  , rhs   , leakcf, ac2   , ac1   , &
    IF (timing_enabled) CALL SWTSTA(142)
    if ( IREFR /= 0 ) then
 
-      call STRSD ( DDIR       , window     , cad    , &
-                   amat(1,1,4), amat(1,1,1), amat(1,1,5), rhs    , &
-                   ac2        , anybin     , leakcf , &
-                   trac0      , trac1      , kcgrd(1)   , icmax, TESTFL, STORE_TRAN=want_tran )
+      if ( rank1_refr ) then
+
+         call STRSD_RANK1 ( DDIR       , window     , &
+                            amat(1,1,4), amat(1,1,1), amat(1,1,5), rhs    , &
+                            ac2        , spcdir(1,2), spcdir(1,3), rx_refr, ry_refr, &
+                            kcgrd(1)   , refr_max   , zero_high )
+
+      else
+
+         call STRSD ( DDIR       , window     , cad    , &
+                      amat(1,1,4), amat(1,1,1), amat(1,1,5), rhs    , &
+                      ac2        , anybin     , leakcf , &
+                      trac0      , trac1      , kcgrd(1)   , icmax, TESTFL, STORE_TRAN=want_tran )
+
+      endif
 
    endif
    IF (timing_enabled) CALL SWTSTO(142)

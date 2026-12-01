@@ -121,6 +121,7 @@ subroutine SwanPropvelX ( cax, cay, ux2, uy2, cgo, ecos, esin, diffr, kcgrd, icm
 
       do is = is1, is2
          do seg = 1, nseg
+            !$omp simd
             do id = slo(seg), shi(seg)
                cax(id,is,ic) = cgo(is,ic) * ecos(id)
                cay(id,is,ic) = cgo(is,ic) * esin(id)
@@ -133,6 +134,7 @@ subroutine SwanPropvelX ( cax, cay, ux2, uy2, cgo, ecos, esin, diffr, kcgrd, icm
       if ( IDIFFR /= 0 .and. PDIFFR(3) /= 0. ) then
          do is = is1, is2
             do seg = 1, nseg
+               !$omp simd
                do id = slo(seg), shi(seg)
                   cax(id,is,ic) = cax(id,is,ic)*diffr%param(ivert)
                   cay(id,is,ic) = cay(id,is,ic)*diffr%param(ivert)
@@ -146,6 +148,7 @@ subroutine SwanPropvelX ( cax, cay, ux2, uy2, cgo, ecos, esin, diffr, kcgrd, icm
       if ( ICUR /= 0 )  then
          do is = is1, is2
             do seg = 1, nseg
+               !$omp simd
                do id = slo(seg), shi(seg)
                   cax(id,is,ic) = cax(id,is,ic) + ux2(ivert)
                   cay(id,is,ic) = cay(id,is,ic) + uy2(ivert)

@@ -545,6 +545,14 @@ if( BUILD_TESTING )
             --manifest ${CMAKE_SOURCE_DIR}/doc/thread-state-manifest.md
   )
 
+  # The COMPDA exchange of an unstructured run must follow a barrier after
+  # the diagnostics of the master thread; no output shows a missing one.
+  add_test(
+    NAME compda_exchange_order
+    COMMAND ${Python3_EXECUTABLE} -m pytest
+            ${CMAKE_SOURCE_DIR}/tests/test_compda_exchange_order.py -q
+  )
+
   add_test(
     NAME run_state_ownership
     COMMAND ${Python3_EXECUTABLE}
@@ -1168,6 +1176,19 @@ if( BUILD_TESTING )
     )
     set_tests_properties( mpi_unstructured_partition PROPERTIES
       RUN_SERIAL TRUE TIMEOUT 180 )
+    if( OPENMP AND METIS )
+      add_test(
+        NAME mpi_unstructured_compda_exchange
+        COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_SOURCE_DIR}/tests/test_mpi_unstructured_compda_exchange.py
+                --swan-executable $<TARGET_FILE:${EXE}>
+                --mpi-exec ${MPIEXEC_EXECUTABLE}
+                --mpi-numproc-flag=${MPIEXEC_NUMPROC_FLAG}
+                --work-directory ${CMAKE_CURRENT_BINARY_DIR}/test-runs/mpi-compda-exchange
+      )
+      set_tests_properties( mpi_unstructured_compda_exchange PROPERTIES
+        RUN_SERIAL TRUE TIMEOUT 300 )
+    endif()
   endif()
   # COH leaves starting and stopping MPI to the host program. A small
   # host program starts MPI, runs the quick test through the library and

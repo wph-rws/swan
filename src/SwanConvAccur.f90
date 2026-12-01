@@ -82,6 +82,7 @@ subroutine SwanConvAccur ( accur, hscurr, tmcurr, delhs, deltm, xytst, spcsig, a
    integer                               :: ivert ! loop counter over vertices
    integer                               :: j ! loop counter
 
+   real                                  :: ddir_fr ! FRINTF * DDIR precomputed outside vertex loop
    real                                  :: fact ! auxiliary factor
    real                                  :: hsabs ! absolute difference in wave height between last 2 iterations
    real                                  :: hsoval ! required accuracy with respect to overall error in wave height
@@ -92,6 +93,8 @@ subroutine SwanConvAccur ( accur, hscurr, tmcurr, delhs, deltm, xytst, spcsig, a
    real                                  :: m1 ! moment of first order
    real                                  :: npacc ! number of vertices in which required accuracy has been reached
    real                                  :: nwetp ! total number of active vertices
+   real                                  :: s_sum ! direction sum at one frequency
+   real                                  :: sig2(MSC) ! spcsig(is)**2 precomputed once
    real                                  :: tmmean ! space-averaged mean period at previous iteration level
    real                                  :: tmabs ! absolute difference in mean period between last 2 iterations
    real                                  :: tmoval ! required accuracy with respect to overall error in mean period
@@ -114,6 +117,11 @@ subroutine SwanConvAccur ( accur, hscurr, tmcurr, delhs, deltm, xytst, spcsig, a
 
    vert => gridobject%vert_grid
 
+   do is = 1, MSC
+      sig2(is) = spcsig(is)**2
+   enddo
+   ddir_fr = FRINTF * DDIR
+
    npacc = 0.
    nwetp = 0.
 
@@ -126,9 +134,6 @@ subroutine SwanConvAccur ( accur, hscurr, tmcurr, delhs, deltm, xytst, spcsig, a
    lhead = .true.
 
    ! calculate space-averaged wave height and mean period
-
-   hsmean = 0.
-   tmmean = 0.
 
    do ivert = 1, nverts
 
@@ -178,14 +183,17 @@ subroutine SwanConvAccur ( accur, hscurr, tmcurr, delhs, deltm, xytst, spcsig, a
          m0 = 0.
          m1 = 0.
          do is = 1, MSC
+            s_sum = 0.
+            !$omp simd reduction(+:s_sum)
             do id = 1, MDC
-               fact = spcsig(is)**2 * ac2(id,is,ivert)
-               m0 = m0 + fact
-               m1 = m1 + fact * spcsig(is)
+               s_sum = s_sum + ac2(id,is,ivert)
             enddo
+            fact = sig2(is) * s_sum
+            m0 = m0 + fact
+            m1 = m1 + fact * spcsig(is)
          enddo
-         m0 = m0 * FRINTF * DDIR
-         m1 = m1 * FRINTF * DDIR
+         m0 = m0 * ddir_fr
+         m1 = m1 * ddir_fr
 
          if ( m0 > 0. ) then
             hscurr(ivert) = max ( 1.e-20, 4.*sqrt(m0) )

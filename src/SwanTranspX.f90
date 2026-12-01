@@ -4,7 +4,8 @@ module swan_transp_x
    public :: SwanTranspX
 contains
 
-subroutine SwanTranspX (amat, rhs, ac2, ac1, cax, cay, rdx, rdy, obredf, WINDOW, isslow, trac0, trac1, kcgrd, coslat, icmax)
+subroutine SwanTranspX (amat, rhs, ac2, ac1, cax, cay, rdx, rdy, obredf, WINDOW, isslow, trac0, trac1, kcgrd, coslat, icmax, &
+                        cgo, ecos, esin, use_rank1, no_obst)
    USE swan_service_interfaces, ONLY: STRACE
 
 !   --|-----------------------------------------------------------|--
@@ -86,6 +87,11 @@ subroutine SwanTranspX (amat, rhs, ac2, ac1, cax, cay, rdx, rdy, obredf, WINDOW,
    real, dimension(MDC,MSC), intent(inout)     :: rhs ! right-hand side of system of equations in (sigma,theta) space
    real, dimension(MDC,MSC,MTRNP), intent(inout) :: trac0 ! explicit part of propagation in present vertex for output purposes
    real, dimension(MDC,MSC,MTRNP), intent(inout) :: trac1 ! implicit part of propagation in present vertex for output purposes
+   real, dimension(MSC,ICMAX), intent(in), optional :: cgo ! group velocity for rank-1 zero-current path
+   real, dimension(MDC), intent(in), optional       :: ecos ! cosine of spectral directions
+   real, dimension(MDC), intent(in), optional       :: esin ! sine of spectral directions
+   logical, intent(in), optional                    :: use_rank1 ! true when cax=cgo*ecos, cay=cgo*esin
+   logical, intent(in), optional                    :: no_obst ! true when obredf is identically 1 on this cell
 
 !   Local variables
 
@@ -101,11 +107,15 @@ subroutine SwanTranspX (amat, rhs, ac2, ac1, cax, cay, rdx, rdy, obredf, WINDOW,
 
    real          :: acold ! action density at previous time level
    real          :: asum ! contributions to the matrix
+   real          :: cg1, cg2, cg3 ! group velocity at the three stencil vertices
    real          :: fac1 ! auxiliary factor
    real          :: fac2 ! another auxiliary factor
+   real          :: rdt ! single-precision reciprocal time step
+   real          :: rx1, rx2, rx12, ry1f, ry2f, ry12 ! precombined contravariant base vectors
    real          :: rsum ! contributions to the right-hand side
 
    logical       :: want_genr, want_reds, want_tran, want_rads
+   logical       :: rank1_ok, obst_free, same_rng
 
 !   Structure
 !
@@ -134,19 +144,145 @@ subroutine SwanTranspX (amat, rhs, ac2, ac1, cax, cay, rdx, rdy, obredf, WINDOW,
 
    endif
 
+   rx1  = rdx(1)
+   rx2  = rdx(2)
+   rx12 = rx1 + rx2
+   ry12 = rdy(1) + rdy(2)
+   ry1f = rdy(1) * fac1
+   ry2f = rdy(2) * fac2
+   rdt  = real(RDTIM)
+
+   rank1_ok = .false.
+   if ( present(use_rank1) ) rank1_ok = use_rank1 .and. present(cgo) .and. present(ecos) .and. present(esin)
+   obst_free = .false.
+   if ( present(no_obst) ) obst_free = no_obst
+
+   same_rng = WINDOW%same_range .and. WINDOW%nseg > 0
+   if ( same_rng ) then
+      nseg = WINDOW%nseg
+      slo  = WINDOW%seg_first
+      shi  = WINDOW%seg_last
+   endif
+
+   ! Fast rank-1 path when ICUR == 0 and IDIFFR == 0: transport velocities
+   ! factor as cax(id,is,ic) = cgo(is,ic)*ecos(id), cay = cgo*esin, so we
+   ! read only the 1D ecos/esin vectors (keeping the exact multiplication
+   ! order cg*ecos, cg*esin for bit-identical rounding) and bypass the 2D
+   ! cax/cay scratch arrays completely.
+
+   if ( rank1_ok .and. same_rng ) then
+
+      if ( obst_free .and. .not.want_tran ) then
+
+         if ( NSTATC == 0 ) then
+            do is = isslow, WINDOW%ISSTOP
+               cg1 = cgo(is,1)
+               cg2 = cgo(is,2)
+               cg3 = cgo(is,3)
+               do seg = 1, nseg
+                  !$omp simd
+                  do id = slo(seg), shi(seg)
+                     amat(id,is,1) = rx12*(cg1*ecos(id)) + ry12*(cg1*esin(id))
+                     rhs (id,is  ) = (rx1*(cg2*ecos(id)) + ry1f*(cg2*esin(id)))*ac2(id,is,iv2) + &
+                                     (rx2*(cg3*ecos(id)) + ry2f*(cg3*esin(id)))*ac2(id,is,iv3)
+                  enddo
+               enddo
+            enddo
+         elseif ( ITERMX == 1 ) then
+            do is = isslow, WINDOW%ISSTOP
+               cg1 = cgo(is,1)
+               cg2 = cgo(is,2)
+               cg3 = cgo(is,3)
+               do seg = 1, nseg
+                  !$omp simd
+                  do id = slo(seg), shi(seg)
+                     amat(id,is,1) = rx12*(cg1*ecos(id)) + ry12*(cg1*esin(id)) + rdt
+                     rhs (id,is  ) = (rx1*(cg2*ecos(id)) + ry1f*(cg2*esin(id)))*ac2(id,is,iv2) + &
+                                     (rx2*(cg3*ecos(id)) + ry2f*(cg3*esin(id)))*ac2(id,is,iv3) + &
+                                     ac2(id,is,iv1) * rdt
+                  enddo
+               enddo
+            enddo
+         else
+            do is = isslow, WINDOW%ISSTOP
+               cg1 = cgo(is,1)
+               cg2 = cgo(is,2)
+               cg3 = cgo(is,3)
+               do seg = 1, nseg
+                  !$omp simd
+                  do id = slo(seg), shi(seg)
+                     amat(id,is,1) = rx12*(cg1*ecos(id)) + ry12*(cg1*esin(id)) + rdt
+                     rhs (id,is  ) = (rx1*(cg2*ecos(id)) + ry1f*(cg2*esin(id)))*ac2(id,is,iv2) + &
+                                     (rx2*(cg3*ecos(id)) + ry2f*(cg3*esin(id)))*ac2(id,is,iv3) + &
+                                     ac1(id,is,iv1) * rdt
+                  enddo
+               enddo
+            enddo
+         endif
+
+      else
+
+         do is = isslow, WINDOW%ISSTOP
+            cg1 = cgo(is,1)
+            cg2 = cgo(is,2)
+            cg3 = cgo(is,3)
+            do seg = 1, nseg
+               !$omp simd private(asum, rsum, acold)
+               do id = slo(seg), shi(seg)
+                  asum = rx12*(cg1*ecos(id)) + ry12*(cg1*esin(id))
+                  if ( obst_free ) then
+                     rsum = (rx1*(cg2*ecos(id)) + ry1f*(cg2*esin(id)))*ac2(id,is,iv2) + &
+                            (rx2*(cg3*ecos(id)) + ry2f*(cg3*esin(id)))*ac2(id,is,iv3)
+                  else
+                     rsum = (rx1*(cg2*ecos(id)) + ry1f*(cg2*esin(id)))*obredf(id,is,1)*ac2(id,is,iv2) + &
+                            (rx2*(cg3*ecos(id)) + ry2f*(cg3*esin(id)))*obredf(id,is,2)*ac2(id,is,iv3)
+                  endif
+                  if ( NSTATC == 1 ) then
+                     if ( ITERMX == 1 ) then
+                        acold = ac2(id,is,iv1)
+                     else
+                        acold = ac1(id,is,iv1)
+                     endif
+                     asum = asum + rdt
+                     rsum = rsum + acold * rdt
+                  endif
+                  amat(id,is,1) = asum
+                  rhs (id,is  ) = rsum
+                  if ( want_tran ) then
+                     trac0(id,is,1) = -rsum
+                     trac1(id,is,1) =  asum
+                  endif
+               enddo
+            enddo
+         enddo
+
+      endif
+
+      return
+
+   endif
+
+   ! General path (currents, diffraction, or frequency-dependent sector bounds).
+
    do is = isslow, WINDOW%ISSTOP
 
-      call direction_segments(WINDOW%IDCMIN(is), WINDOW%IDCMAX(is), nseg, slo, shi)
+      if ( .not.same_rng ) call direction_segments(WINDOW%IDCMIN(is), WINDOW%IDCMAX(is), nseg, slo, shi)
 
       do seg = 1, nseg
+         !$omp simd private(asum, rsum, acold)
          do id = slo(seg), shi(seg)
 
             ! compute the contributions based on the lowest order upwind scheme
 
-            asum = (rdx(1)+rdx(2))*cax(id,is,1) + (rdy(1)+rdy(2))*cay(id,is,1)
+            asum = rx12*cax(id,is,1) + ry12*cay(id,is,1)
 
-            rsum = (rdx(1)*cax(id,is,2) + rdy(1)*cay(id,is,2)*fac1)*obredf(id,is,1)*ac2(id,is,iv2) + &
-                   (rdx(2)*cax(id,is,3) + rdy(2)*cay(id,is,3)*fac2)*obredf(id,is,2)*ac2(id,is,iv3)
+            if ( obst_free ) then
+               rsum = (rx1*cax(id,is,2) + ry1f*cay(id,is,2))*ac2(id,is,iv2) + &
+                      (rx2*cax(id,is,3) + ry2f*cay(id,is,3))*ac2(id,is,iv3)
+            else
+               rsum = (rx1*cax(id,is,2) + ry1f*cay(id,is,2))*obredf(id,is,1)*ac2(id,is,iv2) + &
+                      (rx2*cax(id,is,3) + ry2f*cay(id,is,3))*obredf(id,is,2)*ac2(id,is,iv3)
+            endif
 
             if ( NSTATC == 1 ) then
 

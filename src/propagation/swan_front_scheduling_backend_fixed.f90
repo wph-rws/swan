@@ -5,10 +5,15 @@ module swan_front_scheduling_backend
    private
 
    logical, parameter, public :: fixed_front_scheduling_enabled = .true.
+   logical, parameter, public :: dag_scheduling_enabled = .false.
    integer, public :: nfront
    integer, allocatable, save, public :: fronts(:), fronte(:)
    integer, allocatable, save, public :: flist(:,:), fptr(:,:)
    integer, pointer, public :: scheduled_vertices(:,:) => null()
+   integer, allocatable, save, public :: dag_indeg(:,:)
+   integer, allocatable, save, public :: dag_head(:,:)
+   integer, allocatable, save, public :: dag_nbr(:,:)
+   integer, save, public :: dag_max_outdeg = 0
    public :: build_front_schedule, clear_front_schedule
    public :: front_count, front_bounds
 

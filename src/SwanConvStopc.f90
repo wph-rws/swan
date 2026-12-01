@@ -4,8 +4,10 @@ module swan_conv_stopc
    public :: SwanConvStopc
 contains
 
-subroutine SwanConvStopc ( accur, hscurr, hsprev, hsdifc, tmcurr, tmprev, tmdifc, delhs, deltm, xytst, spcsig, ac2 )
+subroutine SwanConvStopc ( accur, hscurr, hsprev, hsdifc, tmcurr, tmprev, tmdifc, delhs, deltm, xytst, spcsig, ac2, &
+                           conv_sums )
    USE swan_service_interfaces, ONLY: STRACE
+   use, intrinsic :: iso_fortran_env, only: real64
 
 !   --|-----------------------------------------------------------|--
 !     | Delft University of Technology                            |
@@ -88,6 +90,7 @@ subroutine SwanConvStopc ( accur, hscurr, hsprev, hsdifc, tmcurr, tmprev, tmdifc
    real, dimension(nverts), intent(inout)      :: tmdifc ! difference in mean period of current and one before previous iteration
    real, dimension(nverts), intent(inout)      :: tmprev ! mean period at previous iteration level
    real, dimension(MSC), intent(in)            :: spcsig ! relative frequency bins
+   real(real64), dimension(4), intent(inout), optional :: conv_sums ! shared reduction scratch when called in parallel
 
 !   Local variables
 
@@ -96,9 +99,11 @@ subroutine SwanConvStopc ( accur, hscurr, hsprev, hsdifc, tmcurr, tmprev, tmdifc
    integer                               :: is ! loop counter over frequency bins
    integer                               :: ivert ! loop counter over vertices
    integer                               :: j ! loop counter
+   integer                               :: npacc_loc, nwetp_loc
 
    real                                  :: curvah ! required accuracy with respect to curvature in wave height
    real                                  :: curvat ! required accuracy with respect to curvature in mean period
+   real                                  :: ddir_fr ! FRINTF * DDIR precomputed outside vertex loop
    real                                  :: fact ! auxiliary factor
    real                                  :: hsabs ! absolute difference in wave height between last 2 iterations
    real                                  :: hscurv ! curvature of iteration curve of wave height
@@ -109,6 +114,8 @@ subroutine SwanConvStopc ( accur, hscurr, hsprev, hsdifc, tmcurr, tmprev, tmdifc
    real                                  :: m1 ! moment of first order
    real                                  :: npacc ! number of vertices in which required accuracy has been reached
    real                                  :: nwetp ! total number of active vertices
+   real                                  :: s_sum ! direction sum at one frequency
+   real                                  :: sig2(MSC) ! spcsig(is)**2 precomputed once
    real                                  :: tmabs ! absolute difference in mean period between last 2 iterations
    real                                  :: tmcurv ! curvature of iteration curve of mean period
    real                                  :: tmdif0 ! value of tmdifc at previous iteration level
@@ -117,6 +124,7 @@ subroutine SwanConvStopc ( accur, hscurr, hsprev, hsdifc, tmcurr, tmprev, tmdifc
 
    logical                               :: lconv ! logical indicating convergence
    logical                               :: lhead ! logical indicating to write header
+   logical                               :: in_omp_region ! true when invoked by all threads of an OpenMP region
    logical                               :: tstfl ! indicates whether vertex is a test point
 
    type(verttype), dimension(:), pointer :: vert ! datastructure for vertices with their attributes
@@ -127,12 +135,161 @@ subroutine SwanConvStopc ( accur, hscurr, hsprev, hsdifc, tmcurr, tmprev, tmdifc
 !
 !   Source text
 
-   if (ltrace) call strace (ient,'SwanConvStopc')
+   in_omp_region = present(conv_sums)
+
+   if (in_omp_region) then
+      !$omp single
+      if (ltrace) call strace (ient,'SwanConvStopc')
+      !$omp end single nowait
+   else
+      if (ltrace) call strace (ient,'SwanConvStopc')
+   endif
 
    ! point to vertex object
 
    vert => gridobject%vert_grid
 
+   do is = 1, MSC
+      sig2(is) = spcsig(is)**2
+   enddo
+   ddir_fr = FRINTF * DDIR
+
+   if (in_omp_region .and. NPTST == 0) then
+
+      ! Parallel path inside SwanCompUnstruc's OpenMP region: every thread
+      ! handles a contiguous slice of vertices and accumulates exact integer
+      ! counts into shared conv_sums, then one thread performs the MPI
+      ! reduction and sets accur.
+
+      !$omp single
+      conv_sums(1:2) = 0.0_real64
+      !$omp end single
+
+      npacc_loc = 0
+      nwetp_loc = 0
+
+      !$omp do schedule(static)
+      do ivert = 1, nverts
+
+         if ( vert(ivert)%active ) then
+
+            nwetp_loc = nwetp_loc + 1
+
+            hsprev0       = max( 1.e-20, hsprev(ivert) )
+            hsprev(ivert) = max( 1.e-20, hscurr(ivert) )
+            tmprev0       = max( 1.e-20, tmprev(ivert) )
+            tmprev(ivert) = max( 1.e-20, tmcurr(ivert) )
+
+            m0 = 0.
+            m1 = 0.
+            do is = 1, MSC
+               s_sum = 0.
+               !$omp simd reduction(+:s_sum)
+               do id = 1, MDC
+                  s_sum = s_sum + ac2(id,is,ivert)
+               enddo
+               fact = sig2(is) * s_sum
+               m0 = m0 + fact
+               m1 = m1 + fact * spcsig(is)
+            enddo
+            m0 = m0 * ddir_fr
+            m1 = m1 * ddir_fr
+
+            if ( m0 > 0. ) then
+               hscurr(ivert) = max ( 1.e-20, 4.*sqrt(m0) )
+            elseif ( IQCM /= 0 .and. m0 < 0. ) then
+               hscurr(ivert) = -1.
+               nwetp_loc = nwetp_loc - 1
+            else
+               hscurr(ivert) = 1.e-20
+            endif
+            if ( m1 > 0. ) then
+               tmcurr(ivert) = max ( 1.e-20, PI2*(m0/m1) )
+            else
+               tmcurr(ivert) = 1.e-20
+            endif
+
+            hsabs = abs ( hscurr(ivert) - hsprev(ivert) )
+            tmabs = abs ( tmcurr(ivert) - tmprev(ivert) )
+
+            delhs(ivert) = hsabs
+            deltm(ivert) = tmabs
+
+            hsdif0        = hsdifc(ivert)
+            hsdifc(ivert) = 0.5*( hscurr(ivert) - hsprev0 )
+            hscurv        = abs ( hsdifc(ivert) - hsdif0 )
+
+            tmdif0        = tmdifc(ivert)
+            tmdifc(ivert) = 0.5*( tmcurr(ivert) - tmprev0 )
+            tmcurv        = abs ( tmdifc(ivert) - tmdif0 )
+
+            hsrel  = PNUMS(PNUMS_DREL) * hscurr(ivert)
+            curvah = PNUMS(PNUMS_TOLHS) * hscurr(ivert)
+
+            tmrel  = PNUMS(PNUMS_DREL) * tmcurr(ivert)
+            curvat = PNUMS(PNUMS_TOLTM) * tmcurr(ivert)
+
+            if ( IQCM == 0 ) then
+
+               lconv = ( hsabs <= PNUMS(PNUMS_DABS) .or. (hsabs <= hsrel .and. hscurv <= curvah) ) .and. &
+                       ( tmcurv <= curvat .and. tmabs <= max(tmrel,PNUMS(PNUMS_DTABS)) )
+
+            else
+
+               if ( hscurr(ivert) /= -1. .and. hsprev(ivert) /= 1.e-20 ) then
+                  lconv = hsabs <= max(hsrel,PNUMS(PNUMS_DABS))
+               else
+                  lconv = .false.
+               endif
+
+            endif
+
+            if ( lconv ) npacc_loc = npacc_loc + 1
+
+         else
+
+            delhs(ivert)  = 0.
+            deltm(ivert)  = 0.
+            hscurr(ivert) = 1.e-20
+            tmcurr(ivert) = 1.e-20
+
+         endif
+
+      enddo
+      !$omp end do nowait
+
+      !$omp atomic
+      conv_sums(1) = conv_sums(1) + real(nwetp_loc, real64)
+      !$omp atomic
+      conv_sums(2) = conv_sums(2) + real(npacc_loc, real64)
+      !$omp barrier
+
+      !$omp single
+      nwetp = real(conv_sums(1))
+      npacc = real(conv_sums(2))
+      call SWREDUCE( nwetp, 1, SWSUM )
+      call SWREDUCE( npacc, 1, SWSUM )
+      if ( nwetp > 0. ) accur = ceiling(npacc*10000./nwetp)/100.
+      !$omp end single
+
+      return
+
+   endif
+
+   ! Serial path (also used in !$omp single when NPTST > 0 so test-point
+   ! output stays in exact vertex order).
+
+   if (in_omp_region) then
+      !$omp single
+      call conv_stopc_serial()
+      !$omp end single
+   else
+      call conv_stopc_serial()
+   endif
+
+contains
+
+subroutine conv_stopc_serial()
    npacc = 0.
    nwetp = 0.
 
@@ -173,14 +330,17 @@ subroutine SwanConvStopc ( accur, hscurr, hsprev, hsdifc, tmcurr, tmprev, tmdifc
          m0 = 0.
          m1 = 0.
          do is = 1, MSC
+            s_sum = 0.
+            !$omp simd reduction(+:s_sum)
             do id = 1, MDC
-               fact = spcsig(is)**2 * ac2(id,is,ivert)
-               m0 = m0 + fact
-               m1 = m1 + fact * spcsig(is)
+               s_sum = s_sum + ac2(id,is,ivert)
             enddo
+            fact = sig2(is) * s_sum
+            m0 = m0 + fact
+            m1 = m1 + fact * spcsig(is)
          enddo
-         m0 = m0 * FRINTF * DDIR
-         m1 = m1 * FRINTF * DDIR
+         m0 = m0 * ddir_fr
+         m1 = m1 * ddir_fr
 
          if ( m0 > 0. ) then
             hscurr(ivert) = max ( 1.e-20, 4.*sqrt(m0) )
@@ -276,6 +436,7 @@ subroutine SwanConvStopc ( accur, hscurr, hsprev, hsdifc, tmcurr, tmprev, tmdifc
    ! compute percentage of active vertices where required accuracy has been reached
 
    if ( nwetp > 0. ) accur = ceiling(npacc*10000./nwetp)/100.
+end subroutine conv_stopc_serial
 
 end subroutine SwanConvStopc
 

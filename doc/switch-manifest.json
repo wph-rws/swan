@@ -670,14 +670,17 @@
      "module swan_metis_partition_backend",
      "metis_enabled = .true.",
      "call SwanDecomposition(logcom)",
-     "call SwanUvExchgR(field)"
+     "call SwanUvExchgR(field)",
+     "call SwanUvExchgRBlock(field, size(field, 1) * size(field, 2))",
+     "call SwanUvExchgRCols(field, size(field, 2))"
     ],
     "parallel/swan_metis_backend_disabled.f90": [
      "module swan_metis_partition_backend",
      "metis_enabled = .false."
     ],
     "SwanCompUnstruc.f90": [
-     "call metis_exchange_real(temp)"
+     "call metis_exchange_real_3d(ac2)",
+     "call metis_exchange_real_2d(compda)"
     ],
     "swanmain.f90": [
      "CALL metis_copy_ownership(BLKNDC)",

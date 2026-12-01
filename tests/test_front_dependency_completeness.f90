@@ -16,6 +16,7 @@ program test_front_dependency_completeness
 !  Mesh 1 fails if the vu(2) edge is removed. CMake registers this as a
 !  normal regression test.
    use swan_front_scheduling_backend, only: fixed_front_scheduling_enabled, &
+      dag_scheduling_enabled, dag_indeg, dag_head, dag_nbr, &
       build_front_schedule, clear_front_schedule, front_count, front_bounds, &
       scheduled_vertices
    use SwanGridobjects, only: CELLID, CELLV1, CELLV2, CELLV3, gridobject
@@ -82,7 +83,7 @@ subroutine assert_no_same_front(nverts, cells, ncells, vlist, label, fails, only
    integer, intent(inout) :: fails
    integer, intent(in), optional :: only(:)
    integer :: vl(nverts, 1)
-   integer :: j, k, l, f, first, last, m, mm, nbad
+   integer :: j, k, l, f, first, last, m, mm, nbad, e, incount(nverts)
    integer :: pos(nverts), fro(nverts)
    integer :: vv(3), vu(2)
 
@@ -110,20 +111,48 @@ subroutine assert_no_same_front(nverts, cells, ncells, vlist, label, fails, only
                vu(2) = vv(mod(l + 1, 3) + 1)
                do mm = 1, 2
                   m = vu(mm)
-                  if (pos(m) < pos(k) .and. fro(m) == fro(k)) then
-                     nbad = nbad + 1
-!                       Each pair separately, including the vu slot: which slot it
-!                       concerns is the core of the diagnosis. Only vu(2) pairs
-!                       should show up here; a vu(1) pair would mean
-!                       that something else is wrong than this diagnosis describes.
-                     print *, '   ', trim(label), ': k=', k, ' reads neighbour', m, &
-                        ' via vu(', mm, ') in front', fro(k)
+                  if (pos(m) < pos(k)) then
+                     if (fro(m) == fro(k)) then
+                        nbad = nbad + 1
+!                          Each pair separately, including the vu slot: which slot it
+!                          concerns is the core of the diagnosis. Only vu(2) pairs
+!                          should show up here; a vu(1) pair would mean
+!                          that something else is wrong than this diagnosis describes.
+                        print *, '   ', trim(label), ': k=', k, ' reads neighbour', m, &
+                           ' via vu(', mm, ') in front', fro(k)
+                     end if
+                     if (.not.any(dag_nbr(dag_head(m, 1):dag_head(m + 1, 1) - 1, 1) == k)) then
+                        nbad = nbad + 1
+                        print *, '   ', trim(label), ': missing DAG edge', m, '->', k
+                     end if
                   end if
                end do
             end if
          end do
       end do
    end do
+   ! Verify CSR downwave DAG consistency: every edge goes forward in vlist
+   ! order and incoming edge counts match dag_indeg.
+   if (.not.dag_scheduling_enabled) then
+      nbad = nbad + 1
+      print *, trim(label), ': FAIL, dag_scheduling_enabled is false'
+   else
+      incount = 0
+      do m = 1, nverts
+         do e = dag_head(m, 1), dag_head(m + 1, 1) - 1
+            k = dag_nbr(e, 1)
+            if (pos(m) >= pos(k)) then
+               nbad = nbad + 1
+               print *, '   ', trim(label), ': backward DAG edge', m, '->', k
+            end if
+            incount(k) = incount(k) + 1
+         end do
+      end do
+      if (any(incount /= dag_indeg(:, 1))) then
+         nbad = nbad + 1
+         print *, trim(label), ': FAIL, dag_indeg mismatch'
+      end if
+   end if
    if (nbad /= 0) then
       fails = fails + 1
       print *, trim(label), ': FAIL, same-front pairs =', nbad

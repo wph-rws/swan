@@ -37,7 +37,7 @@ module swan_propagation
    implicit none(type, external)
    private
    public :: SWGEOM, SWPSEL, SPROXY, SPROSD, DSPHER, STRSXY, SORDUP, SANDL
-   public :: STRSSI, STRSSB, STRSD, STRSD_CACHED, SPREDT, SWAPAR, SWAPRE
+   public :: STRSSI, STRSSB, STRSD, STRSD_CACHED, STRSD_RANK1, SPREDT, SWAPAR, SWAPRE
    public :: SWP_CACHE_PREPARE, ADDDIS, SWFLXD, DIFPAR
    public :: BUDGET_USE
    public :: RESET_PROPAGATION_STATE
@@ -6584,6 +6584,125 @@ SUBROUTINE STRSD_CACHED (DD      ,WINDOW  , &
    END IF
 
 end subroutine STRSD_CACHED
+
+!****************************************************************
+
+SUBROUTINE STRSD_RANK1 (DD      ,WINDOW  , &
+   IMATLA  ,IMATDA  ,IMATUA  ,IMATRA  , &
+   AC2     ,ECOS    ,ESIN    ,RX      ,RY      , &
+   st_kc1  ,IS_REFR_MAX, ZERO_HIGH)
+
+!****************************************************************
+!
+!     Full-circle refraction matrix assembly when the turning velocity has
+!     the rank-1 form CAD(ID, IS) = ESIN(ID) * RX(IS) - ECOS(ID) * RY(IS)
+!     (zero current, no diffraction, no Courant limiter on theta transport).
+!     Used by the unstructured solver to assemble IMATLA/IMATDA/IMATUA/IMATRA
+!     directly from per-vertex 1D RX/RY vectors without zeroing, filling or
+!     re-reading the 2D CAD scratch array, and only up to IS_REFR_MAX.
+
+   USE swan_numerics, ONLY: PNUMS, PNUMS_CDD
+   USE swan_computational_grid, ONLY: MCGRD
+   USE swan_spectral_grid, ONLY: MSC, MDC, spectral_window_t
+
+   IMPLICIT NONE(TYPE, EXTERNAL)
+
+   TYPE(spectral_window_t), INTENT(IN) :: WINDOW
+   INTEGER, INTENT(IN) :: st_kc1, IS_REFR_MAX
+   LOGICAL, INTENT(IN) :: ZERO_HIGH
+   REAL, INTENT(IN) :: DD, AC2(MDC,MSC,MCGRD), ECOS(MDC), ESIN(MDC)
+   REAL, INTENT(IN) :: RX(MSC), RY(MSC)
+   REAL, INTENT(INOUT) :: IMATLA(MDC,MSC), IMATDA(MDC,MSC), IMATUA(MDC,MSC), IMATRA(MDC,MSC)
+
+   INTEGER :: IS, IS_MAX, DLO, DHI, ND, K, NSEG, ISEG, IDFIRST(2), IDLAST(2)
+   INTEGER :: IIDM, IIDP, OFF, LEN_SEG, ID
+   LOGICAL :: FULL_SECT, POS, NEG
+   REAL :: PNH, PN1, PN2, RXI, RYI, C1, C2
+   REAL :: ECOS_LOC(0:MDC+1), ESIN_LOC(0:MDC+1), C_LOC(0:MDC+1), F1(0:MDC), F2(0:MDC)
+
+   IS_MAX = MIN(IS_REFR_MAX, WINDOW%ISSTOP)
+   IF (IS_MAX.LE.0 .AND. .NOT.ZERO_HIGH) RETURN
+
+   DLO = WINDOW%IDCMIN(1)
+   DHI = WINDOW%IDCMAX(1)
+   ND = DHI - DLO + 1
+   FULL_SECT = (ND.EQ.MDC)
+   NSEG = WINDOW%nseg
+   IDFIRST = WINDOW%seg_first
+   IDLAST = WINDOW%seg_last
+
+   IF (IS_MAX.GT.0) THEN
+      IIDM = IDFIRST(1) - 1
+      IF (IIDM.LT.1) IIDM = MDC
+      IIDP = IDLAST(NSEG) + 1
+      IF (IIDP.GT.MDC) IIDP = 1
+
+      PNH = 1. / (2. * DD)
+      PN1 = (1. - PNUMS(PNUMS_CDD)) * PNH
+      PN2 = (1. + PNUMS(PNUMS_CDD)) * PNH
+
+      ECOS_LOC(0) = ECOS(IIDM)
+      ESIN_LOC(0) = ESIN(IIDM)
+      OFF = 0
+      DO ISEG = 1, NSEG
+         LEN_SEG = IDLAST(ISEG) - IDFIRST(ISEG) + 1
+         ECOS_LOC(OFF+1:OFF+LEN_SEG) = ECOS(IDFIRST(ISEG):IDLAST(ISEG))
+         ESIN_LOC(OFF+1:OFF+LEN_SEG) = ESIN(IDFIRST(ISEG):IDLAST(ISEG))
+         OFF = OFF + LEN_SEG
+      END DO
+      ECOS_LOC(ND+1) = ECOS(IIDP)
+      ESIN_LOC(ND+1) = ESIN(IIDP)
+
+      DO IS = 1, IS_MAX
+         RXI = RX(IS)
+         RYI = RY(IS)
+
+         !$OMP SIMD
+         DO K = 0, ND + 1
+            C_LOC(K) = ESIN_LOC(K) * RXI - ECOS_LOC(K) * RYI
+         END DO
+
+         !$OMP SIMD PRIVATE(C1, C2, POS, NEG)
+         DO K = 0, ND
+            C1 = C_LOC(K)
+            C2 = C_LOC(K+1)
+            POS = MIN(C1, C2).GT.1.E-8
+            NEG = MAX(C1, C2).LT.-1.E-8
+            F1(K) = MERGE(PN2, MERGE(PN1, PNH, NEG), POS) * C1
+            F2(K) = MERGE(PN1, MERGE(PN2, PNH, NEG), POS) * C2
+         END DO
+
+         OFF = 0
+         DO ISEG = 1, NSEG
+            LEN_SEG = IDLAST(ISEG) - IDFIRST(ISEG) + 1
+            ID = IDFIRST(ISEG) - 1
+            !$OMP SIMD
+            DO K = 1, LEN_SEG
+               IMATLA(ID+K,IS) = -F1(OFF+K-1)
+               IMATUA(ID+K,IS) =  F2(OFF+K)
+               IMATDA(ID+K,IS) = IMATDA(ID+K,IS) + (-F2(OFF+K-1)) + F1(OFF+K)
+            END DO
+            OFF = OFF + LEN_SEG
+         END DO
+         IF (.NOT.FULL_SECT) THEN
+            IMATLA(IDFIRST(1), IS) = 0.
+            IMATUA(IDLAST(NSEG), IS) = 0.
+            IMATRA(IDFIRST(1), IS) = IMATRA(IDFIRST(1), IS) + F1(0) * AC2(IIDM, IS, st_kc1)
+            IMATRA(IDLAST(NSEG), IS) = IMATRA(IDLAST(NSEG), IS) - F2(ND) * AC2(IIDP, IS, st_kc1)
+         END IF
+      END DO
+   END IF
+
+   IF (ZERO_HIGH .AND. IS_MAX.LT.WINDOW%ISSTOP) THEN
+      DO IS = MAX(1, IS_MAX + 1), WINDOW%ISSTOP
+         DO ISEG = 1, NSEG
+            IMATLA(IDFIRST(ISEG):IDLAST(ISEG), IS) = 0.
+            IMATUA(IDFIRST(ISEG):IDLAST(ISEG), IS) = 0.
+         END DO
+      END DO
+   END IF
+
+end subroutine STRSD_RANK1
 
 !****************************************************************
 

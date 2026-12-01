@@ -6,7 +6,8 @@ module swan_propvel_s
 contains
 
 subroutine SwanPropvelS (cad, cas, ux2, uy2, dep1, dep2, cax, cay, kwave, cgo, spcsig, WINDOW, ecos, &
-      esin, coscos, sincos, sinsin, rdx, rdy, dhdx, dhdy, dkdx, dkdy, duxdx, duxdy, duydx, duydy, diffr, kcgrd, icmax)
+      esin, coscos, sincos, sinsin, rdx, rdy, dhdx, dhdy, dkdx, dkdy, duxdx, duxdy, duydx, duydy, diffr, kcgrd, icmax, &
+      skip_cad)
    USE swan_service_interfaces, ONLY: STRACE
 
 !   --|-----------------------------------------------------------|--
@@ -68,6 +69,7 @@ subroutine SwanPropvelS (cad, cas, ux2, uy2, dep1, dep2, cax, cay, kwave, cgo, s
 !   Modules used
 
    use swan_diagnostics_level
+   use m_propcache, only: prop_cache_valid, prop_sinh2kd
    use swan_coordinate_offset
    use swan_run_mode
    use swan_physics_selection
@@ -119,6 +121,8 @@ subroutine SwanPropvelS (cad, cas, ux2, uy2, dep1, dep2, cax, cay, kwave, cgo, s
 
 !   Local variables
 
+   logical, intent(in), optional         :: skip_cad ! omit cad assembly when caller uses rank-1 STRSD_RANK1
+
    integer                               :: id ! loop counter over direction bins
    integer                               :: iddum ! counter in directional space
    integer, save                         :: ient = 0 ! number of entries in this subroutine
@@ -137,6 +141,10 @@ subroutine SwanPropvelS (cad, cas, ux2, uy2, dep1, dep2, cax, cay, kwave, cgo, s
    real                                  :: frlim ! frequency range in which limit on velocity in theta-direction is applied
    real                                  :: kd ! help variable, wave number times water depth
    real                                  :: pp ! power of the frequency dependent limiter on refraction
+   real                                  :: sinh2kd ! sinh(2*kd), read from prop_sinh2kd when cached
+
+   logical                               :: do_cad ! whether to clear and fill cad
+   logical                               :: use_sinh_cache ! whether prop_sinh2kd holds sinh(2*kd) for iv1
 
    type(celltype), dimension(:), pointer :: cell ! datastructure for cells with their attributes
    type(verttype), dimension(:), pointer :: vert ! datastructure for vertices with their attributes
@@ -154,6 +162,11 @@ subroutine SwanPropvelS (cad, cas, ux2, uy2, dep1, dep2, cax, cay, kwave, cgo, s
    vert => gridobject%vert_grid
    cell => gridobject%cell_grid
 
+   do_cad = IREFR /= 0
+   if ( present(skip_cad) ) then
+      if ( skip_cad ) do_cad = .false.
+   endif
+
    ! set velocities to zero
    !
    ! Each array is cleared only when this routine writes it: cas with a
@@ -163,11 +176,11 @@ subroutine SwanPropvelS (cad, cas, ux2, uy2, dep1, dep2, cax, cay, kwave, cgo, s
    ! Clearing both at every cell took 2 to 3% of an unstructured run.
 
    if ( ITFRE /= 0 .and. (DYNDEP .or. ICUR /= 0) ) cas = 0.
-   if ( IREFR /= 0 ) cad = 0.
+   if ( do_cad ) cad = 0.
 
    ! if no frequency shift and no refraction, return
 
-   if ( (ITFRE == 0 .or. (.not.DYNDEP .and. ICUR == 0)) .and. IREFR == 0 ) return
+   if ( (ITFRE == 0 .or. (.not.DYNDEP .and. ICUR == 0)) .and. .not.do_cad ) return
 
    ! initialize coefficients
 
@@ -185,6 +198,8 @@ subroutine SwanPropvelS (cad, cas, ux2, uy2, dep1, dep2, cax, cay, kwave, cgo, s
    ! if at least one vertex is dry, return
 
    if ( dloc(1) <= DEPMIN .or. dloc(2) <= DEPMIN .or. dloc(3) <= DEPMIN ) return
+
+   use_sinh_cache = prop_cache_valid .and. allocated(prop_sinh2kd)
 
    ! Include the bins next to the sweep. Each part is contiguous in memory.
    call direction_segments(WINDOW%IDDLOW-1, WINDOW%IDDTOP+1, nseg, first, last)
@@ -210,9 +225,14 @@ subroutine SwanPropvelS (cad, cas, ux2, uy2, dep1, dep2, cax, cay, kwave, cgo, s
 
          ! compute frequency-dependent coefficients
 
-         kd = min(30.,kwave(is,1) * dep2(iv1))
+         if ( use_sinh_cache ) then
+            sinh2kd = prop_sinh2kd(is,iv1)
+         else
+            kd = min(30.,kwave(is,1) * dep2(iv1))
+            sinh2kd = sinh (2.* kd)
+         endif
 
-         cs(1) =  kwave(is,1) * spcsig(is) / sinh (2.* kd)
+         cs(1) =  kwave(is,1) * spcsig(is) / sinh2kd
          cs(5) = -cgo(is,1) * kwave(is,1)
          if ( IDIFFR /= 0 ) cs(5) = cs(5)*diffr%param(iv1)
 
@@ -222,12 +242,21 @@ subroutine SwanPropvelS (cad, cas, ux2, uy2, dep1, dep2, cax, cay, kwave, cgo, s
          cs( 9) = cs(5) * (duxdy+duydx)
          cs(10) = cs(5) * duydy
 
-         do seg = 1, nseg
-            do id = first(seg), last(seg)
-               cas(id,is) = cs(6)
-               if ( ICUR /= 0 ) cas(id,is) = cas(id,is) + cs(7) + coscos(id)*cs(8) + sincos(id)*cs(9) + sinsin(id)*cs(10)
+         if ( ICUR /= 0 ) then
+            do seg = 1, nseg
+               !$omp simd
+               do id = first(seg), last(seg)
+                  cas(id,is) = cs(6) + cs(7) + coscos(id)*cs(8) + sincos(id)*cs(9) + sinsin(id)*cs(10)
+               enddo
             enddo
-         enddo
+         else
+            do seg = 1, nseg
+               !$omp simd
+               do id = first(seg), last(seg)
+                  cas(id,is) = cs(6)
+               enddo
+            enddo
+         endif
       enddo
 
       ! limit velocity using Courant number
@@ -257,7 +286,7 @@ subroutine SwanPropvelS (cad, cas, ux2, uy2, dep1, dep2, cax, cay, kwave, cgo, s
 
    ! compute wave transport velocity in theta-direction
 
-   if ( IREFR /= 0 ) then
+   if ( do_cad ) then
 
       do is = 1, MSC
 
@@ -265,9 +294,14 @@ subroutine SwanPropvelS (cad, cas, ux2, uy2, dep1, dep2, cax, cay, kwave, cgo, s
 
          if ( int(PNUMS(PNUMS_GRADK)) == 0 ) then
 
-            kd = min(30.,kwave(is,1) * dep2(iv1))
+            if ( use_sinh_cache ) then
+               sinh2kd = prop_sinh2kd(is,iv1)
+            else
+               kd = min(30.,kwave(is,1) * dep2(iv1))
+               sinh2kd = sinh (2.* kd)
+            endif
 
-            cd(1) = spcsig(is) / sinh (2.* kd)
+            cd(1) = spcsig(is) / sinh2kd
 
             cd(2) = cd(1) * dhdx
             cd(3) = cd(1) * dhdy
@@ -282,6 +316,7 @@ subroutine SwanPropvelS (cad, cas, ux2, uy2, dep1, dep2, cax, cay, kwave, cgo, s
          endif
 
          do seg = 1, nseg
+            !$omp simd
             do id = first(seg), last(seg)
                cad(id,is) = esin(id)*cd(2) - ecos(id)*cd(3)
                if ( IDIFFR /= 0 ) cad(id,is) = cad(id,is)*diffr%param(iv1) - diffr%dpardx(iv1)*cgo(is, &
@@ -299,6 +334,7 @@ subroutine SwanPropvelS (cad, cas, ux2, uy2, dep1, dep2, cax, cay, kwave, cgo, s
          cd(1) = tan(DEGRAD*(vert(iv1)%attr(VERTY) + YOFFS)) / REARTH
 
          do is = 1, MSC
+            !$omp simd
             do id = 1, MDC
                cad(id,is) = cad(id,is) - (cd(1)*ecos(id))*(cax(id,is,1)*ecos(id) + cay(id,is,1)*esin(id))
             enddo
@@ -317,6 +353,7 @@ subroutine SwanPropvelS (cad, cas, ux2, uy2, dep1, dep2, cax, cay, kwave, cgo, s
 
             fac = min(1.,(spcsig(is)/frlim)**pp)
 
+            !$omp simd
             do id = 1, MDC
                cad(id,is) = fac*cad(id,is)
             enddo

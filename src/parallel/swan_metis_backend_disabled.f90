@@ -4,7 +4,8 @@ module swan_metis_partition_backend
 
    logical, parameter, public :: metis_enabled = .false.
    public :: metis_collect_boundary_points, metis_copy_ownership
-   public :: metis_decompose, metis_exchange_real, metis_release
+   public :: metis_decompose, metis_exchange_real, metis_exchange_real_3d, &
+      metis_exchange_real_2d, metis_release
    public :: metis_vertex_is_resident
 
 contains
@@ -23,6 +24,18 @@ subroutine metis_exchange_real(field)
 
    if (metis_enabled) field = field
 end subroutine metis_exchange_real
+
+subroutine metis_exchange_real_3d(field)
+   real, intent(inout), contiguous :: field(:,:,:)
+
+   if (metis_enabled) field = field
+end subroutine metis_exchange_real_3d
+
+subroutine metis_exchange_real_2d(field)
+   real, intent(inout), contiguous :: field(:,:)
+
+   if (metis_enabled) field = field
+end subroutine metis_exchange_real_2d
 
 subroutine metis_copy_ownership(ownership)
    real, allocatable, intent(inout) :: ownership(:)

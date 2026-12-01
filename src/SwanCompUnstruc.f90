@@ -13,10 +13,12 @@ module swan_comp_unstruc
       balance_residual_reached, balance_defect_system, DEFECT_NONE
    use swan_diff_par, only: SwanDiffPar
    use swan_disp_parm, only: SwanDispParm
+   use, intrinsic :: iso_fortran_env, only: real64
    use swan_grad_depthor_k, only: SwanGradDepthorK
    use swan_grad_vel, only: SwanGradVel
    use swan_front_scheduling_backend, only: front_bounds, front_count, &
-      scheduled_vertices
+      scheduled_vertices, dag_scheduling_enabled, dag_indeg, dag_head, &
+      dag_nbr, dag_max_outdeg, flist, fptr
    use swan_propvel_s, only: SwanPropvelS
    use swan_propvel_x, only: SwanPropvelX
    use swan_sweep_sel, only: SwanSweepSel
@@ -126,8 +128,9 @@ subroutine SwanCompUnstruc ( ac2, ac1, compda, spcsig, spcdir, xytst, cross, it,
    use swan_wind_source, only: WINDP1, WINDP3
    use swan_dissipation, only: PLTSRC
    use swan_nonlinear_interactions, only: FAC3WW, FAC4WW, SWBIPM, SWPRE4W
-   use swan_propagation, only: SPREDT, ADDDIS, SWAPRE
-   use m_propcache, only: prop_cache_reset
+   use swan_propagation, only: SPREDT, ADDDIS, SWAPRE, BUDGET_USE
+   use m_propcache, only: prop_cache_reset, prop_cache_valid, prop_kwave, &
+      prop_cgo, prop_dmw, prop_sinh2kd
    use swan_coordinate_offset
    use swan_run_mode
    use swan_stencil, only: MICMAX, RDFSIN_MASTER
@@ -148,7 +151,8 @@ subroutine SwanCompUnstruc ( ac2, ac1, compda, spcsig, spcdir, xytst, cross, it,
    use SwanQCM
    use m_parall
    use swan_fftw_compat, only: cfft2i
-   use swan_metis_partition_backend, only: metis_exchange_real
+   use swan_metis_partition_backend, only: metis_exchange_real, &
+      metis_exchange_real_3d, metis_exchange_real_2d
 
    implicit none(type, external)
 !  Thread-local stencil scratch. This solver runs inside an OpenMP region,
@@ -223,11 +227,31 @@ subroutine SwanCompUnstruc ( ac2, ac1, compda, spcsig, spcdir, xytst, cross, it,
    integer                               :: swpdir ! sweep counter
    integer                               :: swpnr ! sweep number
    integer                               :: tid ! thread number
+   integer                               :: tid0 ! 0-based thread id inside parallel region
+   integer                               :: nth ! active thread count inside parallel region
    integer                               :: thread_count
+   integer                               :: n_outer_fronts, k_lo, k_hi, n_front_verts, chunk_base, chunk_rem
+   integer                               :: total_vc, vc, e, m, rem, nready, next_vert
+   integer                               :: cur_head, cur_tail, cur_done, q_head, q_tail, done_count
+   integer                               :: nroots, cell_is_refr_max, seg, ndisp_run
    integer, dimension(3)                 :: v ! vertices in present cell
    integer                               :: vb ! vertex of begin of present face
    integer                               :: ve ! vertex of end of present face
    integer, dimension(2)                 :: vu ! upwave vertices in present cell
+
+   integer, dimension(:), allocatable    :: dag_rem ! remaining unsatisfied upwave dependencies per vertex
+   integer, dimension(:), allocatable    :: ready_q ! shared ready queue for dynamic DAG sweep execution
+   integer, dimension(:), allocatable    :: local_ready ! thread-local buffer for newly ready downwave vertices
+   integer, dimension(:), allocatable    :: vc_head ! CSR row pointers for per-vertex cell cache
+   integer, dimension(:), allocatable    :: vc_icell ! cached cell id per (ivert, jc)
+   integer, dimension(:,:), allocatable  :: vc_vu ! cached upwave vertices vu(1:2) per (ivert, jc)
+   integer, dimension(:), allocatable    :: vc_idmin ! cached IDCMIN(1) per (ivert, jc) when ICUR==0, IDIFFR==0
+   integer, dimension(:), allocatable    :: vc_idmax ! cached IDCMAX(1) per (ivert, jc) when ICUR==0, IDIFFR==0
+   integer, dimension(:), allocatable    :: vc_idtot ! cached idtot per (ivert, jc) when ICUR==0, IDIFFR==0
+   integer, dimension(:), allocatable    :: vc_nseg ! cached WINDOW%nseg per (ivert, jc)
+   integer, dimension(:,:), allocatable  :: vc_slo, vc_shi ! cached direction segments per (ivert, jc)
+   integer, dimension(:), allocatable    :: vert_is_refr_max ! highest frequency index with nonzero rank-1 refraction per vertex
+   real(real64), dimension(4)            :: conv_sums ! shared reduction scratch for parallel convergence checks
 
    integer, dimension(:), allocatable, target :: idcmax ! maximum frequency-dependent counter in directional space
    integer, dimension(:), allocatable, target :: idcmin ! minimum frequency-dependent counter in directional space
@@ -313,19 +337,46 @@ subroutine SwanCompUnstruc ( ac2, ac1, compda, spcsig, spcdir, xytst, cross, it,
    real, dimension(:,:,:), allocatable, target :: redc1 ! implicit part of redistribution in present vertex for output purposes
    real, dimension(:,:), allocatable     :: reflso ! contribution to the source term due to reflection
    real, dimension(:,:,:,:), allocatable, target :: swtsda ! several source terms computed at test points
-   real, dimension(:), allocatable       :: temp ! temporary array to store data for MPI communication
    real, dimension(:), allocatable       :: tmcurr ! mean period at current iteration level
    real, dimension(:), allocatable       :: tmdifc ! difference in mean period of current and one before previous iteration
    real, dimension(:), allocatable       :: tmprev ! mean period at previous iteration level
    real, dimension(:,:,:), allocatable   :: trac0 ! explicit part of propagation in present vertex for output purposes
    real, dimension(:,:,:), allocatable   :: trac1 ! implicit part of propagation in present vertex for output purposes
 
+   real, dimension(:), allocatable       :: vert_dhdx, vert_dhdy ! cached depth gradient per vertex across iterations
+   real, dimension(:), allocatable       :: vert_duxdx, vert_duxdy, vert_duydx, vert_duydy ! cached current gradients
+   real, dimension(:), allocatable       :: vert_coslat ! cached cos(lat) per vertex when KSPHER > 0
+   real, dimension(:,:), allocatable     :: vert_rx, vert_ry ! cached rank-1 refraction vectors per vertex
+   real, dimension(:,:), allocatable     :: vc_rdx, vc_rdy ! cached contravariant base vectors per (ivert, jc)
+   real, dimension(:), allocatable       :: vc_th1, vc_th2 ! cached normalized face directions per (ivert, jc)
+   real                                  :: frlim_loc, pp_loc, tan_lat_r, sinh2kd_loc, cd1_loc, lcton_fac(MSC)
+   logical, dimension(:), allocatable    :: vc_all_wet ! true when ivert, vu(1) and vu(2) are all wet
+   logical, dimension(:), allocatable    :: vc_exact ! true when cached SwanSweepSel sector is exact
+
    logical                               :: fguess ! indicate whether first guess need to be applied or not
    logical                               :: lpredt ! indicate whether action density in first iteration need to be estimated or not
+   logical                               :: iter_lpredt ! whether first-iteration prediction pass runs in this iteration
    logical                               :: initial_prediction_pass
    logical                               :: underflow_was_gradual ! underflow mode of the thread on entry
    logical                               :: vert_disp_done ! whether IC=1 dispersion and velocities are ready for ivert
+   logical                               :: vert_cax_done ! whether IC=1 cax/cay are ready for ivert
    logical                               :: vert_any_updated ! whether any cell of ivert has already been updated this iteration
+   logical                               :: use_dag ! true when sweep runs on dynamic DAG ready-queue
+   logical                               :: want_genr_run, want_reds_run, want_tran_run, want_rads_run
+   logical                               :: can_rank1_xy ! true when cax=cgo*ecos, cay=cgo*esin
+   logical                               :: can_rank1_refr ! true when rank-1 STRSD_RANK1 can replace SwanPropvelS+STRSD
+   logical                               :: cache_sweep_sel ! true when SwanSweepSel result is cached per (ivert, jc)
+   logical                               :: need_cax_base ! true when any active feature requires 2D cax/cay
+   logical                               :: need_cax_cell ! true when current cell requires 2D cax/cay
+   logical                               :: need_anybin ! true when current cell requires 2D anybin
+   logical                               :: use_rank1_refr_cell ! true when current cell uses STRSD_RANK1
+   logical                               :: cell_has_obst ! true when current cell has an active obstacle crossing
+   logical                               :: fast_prop_copy ! true when prop_cache_valid holds kwave/cgo without mud
+   logical                               :: fast_sector_solpre ! true when SOLPRE can copy only the active sector
+   logical                               :: use_sinh_cache_loc ! true when prop_sinh2kd is available
+   logical                               :: in_bin_loc(MDC), lowbin_loc, hghbin_loc
+   integer                               :: id_loc, idsum_loc, idclow_loc, idchgh_loc, nlow_loc, idtot_loc
+   real                                  :: cax_loc, cay_loc
 
    ! What a thread keeps from one vertex to the next. Each thread has its own
    ! copy. TESTFL and RDFSIN start with the value of the first thread before
@@ -418,7 +469,6 @@ subroutine SwanCompUnstruc ( ac2, ac1, compda, spcsig, spcdir, xytst, cross, it,
    allocate(tmcurr(nverts))
    allocate(tmprev(nverts))
    allocate(tmdifc(nverts))
-   allocate(temp  (nverts))
 
    allocate(swtsda(MDC,MSC,NPTSTA,MTSVAR))
 
@@ -525,6 +575,84 @@ subroutine SwanCompUnstruc ( ac2, ac1, compda, spcsig, spcdir, xytst, cross, it,
       call prop_cache_reset()
    endif
 
+   ! Decide which fast unstructured paths apply for this time step. Depth,
+   ! mud, currents and mesh geometry remain fixed across all iterations of
+   ! iterloop, so per-vertex gradients, rank-1 refraction vectors, per-cell
+   ! geometry and zero-current sweep windows are precomputed once below.
+
+   want_tran_run = .false.
+   if ( LADDS ) call BUDGET_USE(ndisp_run, want_genr_run, want_reds_run, want_tran_run, want_rads_run)
+   fast_prop_copy  = prop_cache_valid .and. IMUD == 0
+   can_rank1_xy    = ( ICUR == 0 .and. IDIFFR == 0 )
+   cache_sweep_sel = can_rank1_xy
+   can_rank1_refr  = ( IREFR /= 0 .and. ICUR == 0 .and. IDIFFR == 0 .and. &
+                       int(PNUMS(PNUMS_LCTCON)) == 0 .and. FULCIR .and. &
+                       .not.want_tran_run .and. prop_cache_valid )
+   need_cax_base   = ( ICUR /= 0 ) .or. ( IDIFFR /= 0 ) .or. ( NUMOBS > 0 ) .or. &
+                     ( (DYNDEP .or. ICUR /= 0) .and. ITFRE /= 0 .and. int(PNUMS(PNUMS_SCHEMEFR)) == 2 ) .or. &
+                     ( (DYNDEP .or. ICUR /= 0) .and. ITFRE /= 0 .and. int(PNUMS(PNUMS_LCSON)) == 1 ) .or. &
+                     ( IREFR /= 0 .and. int(PNUMS(PNUMS_LCTCON)) == 1 )
+   use_sinh_cache_loc = prop_cache_valid .and. allocated(prop_sinh2kd)
+
+   if ( int(PNUMS(PNUMS_LCTON)) == 1 ) then
+      frlim_loc = PI2 * PNUMS(PNUMS_LCTFRQ)
+      pp_loc    =       PNUMS(PNUMS_LCTPP)
+      do is = 1, MSC
+         lcton_fac(is) = min(1., (spcsig(is)/frlim_loc)**pp_loc)
+      enddo
+   else
+      lcton_fac = 1.
+   endif
+
+   ! Shared DAG ready-queue buffers (allocated only when multi-threaded DAG
+   ! scheduling is available).
+   if ( thread_count > 1 .and. dag_scheduling_enabled .and. allocated(dag_indeg) ) then
+      allocate(dag_rem(nverts), ready_q(nverts))
+   else
+      allocate(dag_rem(0), ready_q(0))
+   endif
+
+   ! Shared CSR cell-incidence cache and per-vertex gradient/refraction cache.
+   allocate(vc_head(nverts + 1))
+   vc_head(1) = 1
+   do kvert = 1, nverts
+      vc_head(kvert + 1) = vc_head(kvert) + vert(kvert)%noc
+   enddo
+   total_vc = vc_head(nverts + 1) - 1
+   allocate(vc_icell(max(1, total_vc)), vc_vu(2, max(1, total_vc)))
+   allocate(vc_rdx(2, max(1, total_vc)), vc_rdy(2, max(1, total_vc)))
+   allocate(vc_th1(max(1, total_vc)), vc_th2(max(1, total_vc)))
+   allocate(vc_all_wet(max(1, total_vc)))
+   if ( cache_sweep_sel ) then
+      allocate(vc_idmin(max(1, total_vc)), vc_idmax(max(1, total_vc)), vc_idtot(max(1, total_vc)))
+      allocate(vc_nseg(max(1, total_vc)), vc_slo(2, max(1, total_vc)), vc_shi(2, max(1, total_vc)))
+      allocate(vc_exact(max(1, total_vc)))
+   else
+      allocate(vc_idmin(0), vc_idmax(0), vc_idtot(0), vc_nseg(0), vc_slo(2,0), vc_shi(2,0), vc_exact(0))
+   endif
+
+   allocate(vert_dhdx(nverts), vert_dhdy(nverts))
+   if ( ICUR /= 0 ) then
+      allocate(vert_duxdx(nverts), vert_duxdy(nverts), vert_duydx(nverts), vert_duydy(nverts))
+   else
+      allocate(vert_duxdx(0), vert_duxdy(0), vert_duydx(0), vert_duydy(0))
+   endif
+   if ( KSPHER > 0 ) then
+      allocate(vert_coslat(nverts))
+      ! Compute cos(lat) once sequentially so libmvec chunk alignment cannot
+      ! shift spherical coordinates by 1 ULP across OpenMP thread counts.
+      do kvert = 1, nverts
+         vert_coslat(kvert) = cos(DEGRAD * (vert(kvert)%attr(VERTY) + YOFFS))
+      enddo
+   else
+      allocate(vert_coslat(0))
+   endif
+   if ( can_rank1_refr ) then
+      allocate(vert_rx(MSC, nverts), vert_ry(MSC, nverts), vert_is_refr_max(nverts))
+   else
+      allocate(vert_rx(0,0), vert_ry(0,0), vert_is_refr_max(0))
+   endif
+
    ! spawn a parallel region
    !
    !$omp parallel default(shared) &
@@ -533,11 +661,17 @@ subroutine SwanCompUnstruc ( ac2, ac1, compda, spcsig, spcdir, xytst, cross, it,
       !$omp private(amat, rhs, ac2old) &
       !$omp private(anywnd, obredf, reflso, obst_dirty, alimw, groww, anyblk, fbd) &
       !$omp private(disc0, disc1, genc0, genc1, redc0, redc1, trac0, trac1, leakcf) &
-      !$omp private(qtl1, qtl2) &
-      !$omp private(tid, iter, kvert, ifront, first_front_vertex, last_front_vertex) &
+      !$omp private(qtl1, qtl2, local_ready) &
+      !$omp private(tid, tid0, nth, iter, kvert, ifront, first_front_vertex, last_front_vertex) &
+      !$omp private(n_outer_fronts, k_lo, k_hi, n_front_verts, chunk_base, chunk_rem) &
+      !$omp private(vc, e, m, rem, nready, next_vert, cur_head, cur_tail, cur_done, seg) &
+      !$omp private(cell_is_refr_max, use_dag, iter_lpredt, need_cax_cell, need_anybin) &
+      !$omp private(use_rank1_refr_cell, cell_has_obst, fast_sector_solpre) &
+      !$omp private(in_bin_loc, lowbin_loc, hghbin_loc, id_loc, idsum_loc, idclow_loc, idchgh_loc, nlow_loc, idtot_loc) &
+      !$omp private(cax_loc, cay_loc, tan_lat_r, sinh2kd_loc, cd1_loc) &
       !$omp private(underflow_was_gradual) &
-      !$omp private(dummy) &
-      !$omp private(ivert, jc, k, j, icell, n, v, vu, swpnr, swpdir, sdir, rdx, rdy, lpredt, initial_prediction_pass, vert_disp_done, vert_any_updated, vb, ve, iface, link, inocnt, thmin, thmax, th1, th2) &
+      !$omp private(dummy, id, is, iddum, rval1, rval2) &
+      !$omp private(ivert, jc, k, j, icell, n, v, vu, swpnr, swpdir, sdir, rdx, rdy, lpredt, initial_prediction_pass, vert_disp_done, vert_cax_done, vert_any_updated, vb, ve, iface, link, inocnt, thmin, thmax, th1, th2) &
 
       !$omp private(idtot, isslow, istot, spectral_window) &
       !$omp private(point_integrals, test_output, source_budget, system_matrix) &
@@ -564,9 +698,14 @@ subroutine SwanCompUnstruc ( ac2, ac1, compda, spcsig, spcdir, xytst, cross, it,
       !$ write (SCREEN,'(a,i2/)') ' Number of threads during execution of parallel region = ', omp_get_num_threads()
    !$omp end master
    !
-   ! get thread number
+   ! get thread number and active team size
    !
-   !$ tid = omp_get_thread_num()
+   tid0 = 0
+   nth  = 1
+   !$ tid0 = omp_get_thread_num()
+   !$ nth  = omp_get_num_threads()
+   tid = tid0
+   use_dag = ( nth > 1 .and. dag_scheduling_enabled .and. size(dag_rem) == nverts )
 !   Seed the never-rewritten index scratch with the documented -9999 sentinel.
 !   The serial code set IXCGRD(1)/IYCGRD(1) to -9999 so SINTGRL/SOURCE treat
 !   every vertex uniformly (all sweep-boundary comparisons false). Workers
@@ -583,6 +722,7 @@ subroutine SwanCompUnstruc ( ac2, ac1, compda, spcsig, spcdir, xytst, cross, it,
    ! allocation of private arrays
 
    IF (timing_enabled) CALL SWTSTA(101)
+   allocate(local_ready(max(1, dag_max_outdeg)))
    allocate(   cad(MDC,MSC      ))
    allocate(   cas(MDC,MSC      ))
 !  SwanPropvelS clears each of them only when it writes it (see there)
@@ -593,6 +733,7 @@ subroutine SwanCompUnstruc ( ac2, ac1, compda, spcsig, spcdir, xytst, cross, it,
    allocate (  cgo(    MSC,st_nm))
    allocate (kwave(    MSC,st_nm))
    allocate (  dmw(    MSC,st_nm))
+   dmw = 0.
 
    allocate(idcmax(    MSC))
    allocate(idcmin(    MSC))
@@ -889,6 +1030,198 @@ subroutine SwanCompUnstruc ( ac2, ac1, compda, spcsig, spcdir, xytst, cross, it,
    endif
    !$omp end single
 
+   ! Precompute iteration-invariant per-vertex and per-cell tables once in
+   ! parallel before iterloop:
+   ! - depth and current gradients per active vertex,
+   ! - rank-1 refraction vectors vert_rx/vert_ry and active frequency cutoff
+   !   vert_is_refr_max per active vertex (when can_rank1_refr holds),
+   ! - compact CSR cell geometry (vu, scaled rdx/rdy, normalized th1/th2,
+   !   all-wet flag) and zero-current SwanSweepSel sector bounds.
+
+   !$omp do schedule(static)
+   do kvert = 1, nverts
+
+      if ( vert(kvert)%active ) then
+
+         call SwanGradDepthorK ( compda(1,JDP2), compda(1,JMUDL2), spcsig, dhdx, dhdy, dkdx, dkdy, kvert )
+         vert_dhdx(kvert) = dhdx
+         vert_dhdy(kvert) = dhdy
+
+         if ( ICUR /= 0 ) then
+            call SwanGradVel ( compda(1,JDP2), compda(1,JVX2), compda(1,JVY2), &
+                               duxdx, duxdy, duydx, duydy, kvert )
+            vert_duxdx(kvert) = duxdx
+            vert_duxdy(kvert) = duxdy
+            vert_duydx(kvert) = duydx
+            vert_duydy(kvert) = duydy
+         endif
+
+         if ( can_rank1_refr ) then
+            tan_lat_r = 0.
+            if ( KSPHER > 0 ) tan_lat_r = tan(DEGRAD * (vert(kvert)%attr(VERTY) + YOFFS)) / REARTH
+            do is = 1, MSC
+               if ( int(PNUMS(PNUMS_GRADK)) == 0 ) then
+                  if ( use_sinh_cache_loc ) then
+                     sinh2kd_loc = prop_sinh2kd(is, kvert)
+                  else
+                     sinh2kd_loc = sinh(2. * min(30., prop_kwave(is, kvert) * compda(kvert, JDP2)))
+                  endif
+                  cd1_loc = spcsig(is) / sinh2kd_loc
+                  vert_rx(is, kvert) = cd1_loc * dhdx
+                  vert_ry(is, kvert) = cd1_loc * dhdy
+               else
+                  cd1_loc = -prop_cgo(is, kvert) / prop_kwave(is, kvert)
+                  vert_rx(is, kvert) = cd1_loc * dkdx(is)
+                  vert_ry(is, kvert) = cd1_loc * dkdy(is)
+               endif
+               if ( KSPHER > 0 ) vert_ry(is, kvert) = vert_ry(is, kvert) + tan_lat_r * prop_cgo(is, kvert)
+               if ( int(PNUMS(PNUMS_LCTON)) == 1 ) then
+                  vert_rx(is, kvert) = lcton_fac(is) * vert_rx(is, kvert)
+                  vert_ry(is, kvert) = lcton_fac(is) * vert_ry(is, kvert)
+               endif
+            enddo
+            vert_is_refr_max(kvert) = 0
+            do is = MSC, 1, -1
+               if ( abs(vert_rx(is, kvert)) > 1.e-15 .or. abs(vert_ry(is, kvert)) > 1.e-15 ) then
+                  vert_is_refr_max(kvert) = is
+                  exit
+               endif
+            enddo
+         endif
+
+         do jc = 1, vert(kvert)%noc
+            vc    = vc_head(kvert) + jc - 1
+            icell = vert(kvert)%cell(jc)%atti(CELLID)
+            vc_icell(vc) = icell
+
+            v(1) = cell(icell)%atti(CELLV1)
+            v(2) = cell(icell)%atti(CELLV2)
+            v(3) = cell(icell)%atti(CELLV3)
+            do k = 1, 3
+               if ( v(k) == kvert ) then
+                  vu(1)  = v(mod(k  ,3)+1)
+                  vu(2)  = v(mod(k+1,3)+1)
+                  rdx(1) = cell(icell)%geom(k)%rdx1
+                  rdx(2) = cell(icell)%geom(k)%rdx2
+                  rdy(1) = cell(icell)%geom(k)%rdy1
+                  rdy(2) = cell(icell)%geom(k)%rdy2
+                  th1    = cell(icell)%geom(k)%th1
+                  th2    = cell(icell)%geom(k)%th2
+                  exit
+               endif
+            enddo
+            if ( k > 3 ) call internal_error('SWANCOMPUNSTRUC', 'vertex not found in its own cell')
+
+            if ( th1 < asort .and. th2 < asort ) then
+               th1 = th1 + PI2
+               th2 = th2 + PI2
+            endif
+            if ( th1 > asort+PI2 .and. th2 > asort+PI2 ) then
+               th1 = th1 - PI2
+               th2 = th2 - PI2
+            endif
+
+            if ( KSPHER > 0 ) then
+               rdx(1) = rdx(1) / (vert_coslat(kvert) * LENDEG)
+               rdx(2) = rdx(2) / (vert_coslat(kvert) * LENDEG)
+               rdy(1) = rdy(1) / LENDEG
+               rdy(2) = rdy(2) / LENDEG
+            endif
+
+            vc_vu(1, vc)  = vu(1)
+            vc_vu(2, vc)  = vu(2)
+            vc_rdx(1, vc) = rdx(1)
+            vc_rdx(2, vc) = rdx(2)
+            vc_rdy(1, vc) = rdy(1)
+            vc_rdy(2, vc) = rdy(2)
+            vc_th1(vc)    = th1
+            vc_th2(vc)    = th2
+            vc_all_wet(vc) = ( compda(vu(1), JDP2) > DEPMIN .and. compda(vu(2), JDP2) > DEPMIN )
+
+            if ( cache_sweep_sel ) then
+               idsum_loc = 0
+               do id_loc = 1, MDC
+                  cax_loc = spcdir(id_loc, 2)*rdx(1) + spcdir(id_loc, 3)*rdy(1)
+                  cay_loc = spcdir(id_loc, 2)*rdx(2) + spcdir(id_loc, 3)*rdy(2)
+                  in_bin_loc(id_loc) = ( cax_loc >= 0. .and. cay_loc >= 0. )
+                  if ( in_bin_loc(id_loc) ) idsum_loc = idsum_loc + 1
+               enddo
+
+               if ( idsum_loc == 0 ) then
+                  vc_idmin(vc) =  9
+                  vc_idmax(vc) = -9
+                  vc_idtot(vc) =  0
+                  vc_nseg(vc)  =  0
+                  vc_slo(:, vc) = 1
+                  vc_shi(:, vc) = 0
+                  vc_exact(vc) = .true.
+               else
+                  vc_exact(vc) = .true.
+                  if ( idsum_loc == MDC ) then
+                     idclow_loc = 1
+                     idchgh_loc = MDC
+                  else
+                     idclow_loc = 0
+                     idchgh_loc = 0
+                     nlow_loc   = 0
+                     do id_loc = 1, MDC
+                        if ( in_bin_loc(id_loc) ) then
+                           if ( id_loc == 1 ) then
+                              lowbin_loc = (.not.FULCIR) .or. (.not.in_bin_loc(MDC))
+                           else
+                              lowbin_loc = .not.in_bin_loc(max(1, id_loc - 1))
+                           endif
+                           if ( id_loc == MDC ) then
+                              hghbin_loc = (.not.FULCIR) .or. (.not.in_bin_loc(1))
+                           else
+                              hghbin_loc = .not.in_bin_loc(min(MDC, id_loc + 1))
+                           endif
+                           if ( lowbin_loc ) then
+                              idclow_loc = id_loc
+                              nlow_loc   = nlow_loc + 1
+                           endif
+                           if ( hghbin_loc ) idchgh_loc = id_loc
+                        endif
+                     enddo
+                     if ( idclow_loc > idchgh_loc ) idclow_loc = idclow_loc - MDC
+                     if ( nlow_loc /= 1 .or. idchgh_loc - idclow_loc + 1 /= idsum_loc ) vc_exact(vc) = .false.
+                  endif
+                  idtot_loc = idchgh_loc - idclow_loc + 1
+                  if ( idtot_loc > MDC ) then
+                     idclow_loc = 1
+                     idchgh_loc = MDC
+                     idtot_loc  = MDC
+                     vc_exact(vc) = .false.
+                  endif
+                  vc_idmin(vc) = idclow_loc
+                  vc_idmax(vc) = idchgh_loc
+                  vc_idtot(vc) = idtot_loc
+                  call direction_segments(idclow_loc, idchgh_loc, vc_nseg(vc), vc_slo(:, vc), vc_shi(:, vc))
+               endif
+            endif
+         enddo
+
+      else
+
+         vert_dhdx(kvert) = 0.
+         vert_dhdy(kvert) = 0.
+         if ( ICUR /= 0 ) then
+            vert_duxdx(kvert) = 0.
+            vert_duxdy(kvert) = 0.
+            vert_duydx(kvert) = 0.
+            vert_duydy(kvert) = 0.
+         endif
+         if ( can_rank1_refr ) then
+            vert_rx(:, kvert) = 0.
+            vert_ry(:, kvert) = 0.
+            vert_is_refr_max(kvert) = 0
+         endif
+
+      endif
+
+   enddo
+   !$omp end do
+
    IF (timing_enabled) CALL SWTSTA(103)
    iterloop: do iter = 1, ITERMX
 
@@ -1050,22 +1383,91 @@ subroutine SwanCompUnstruc ( ac2, ac1, compda, spcsig, spcdir, xytst, cross, it,
       endif
 
       sdir = asort + PI/real(n)
+      iter_lpredt = ( iter == 1 .and. ICOND /= 4 .and. NSTATC == 0 )
 
       sweeploop: do swpdir = 1, n
 
-         ! loop over wavefronts
-
-         frontloop: do ifront = 1, front_count(swpdir)
-
-            call front_bounds(ifront, swpdir, first_front_vertex, &
-                              last_front_vertex)
-
-            ! loop over vertices in the grid
-            !
+         if ( use_dag ) then
             !$omp do schedule(static)
-            vertloop: do kvert = first_front_vertex, last_front_vertex
-!
-               ivert = scheduled_vertices(kvert,swpdir)
+            do kvert = 1, nverts
+               dag_rem(kvert) = dag_indeg(kvert, swpdir)
+            enddo
+            !$omp end do
+            !$omp single
+            nroots = fptr(2, swpdir) - fptr(1, swpdir)
+            if ( nroots > 0 ) ready_q(1:nroots) = flist(fptr(1, swpdir):fptr(2, swpdir)-1, swpdir)
+            q_head = 1
+            q_tail = nroots
+            done_count = 0
+            !$omp end single
+            n_outer_fronts = 1
+            next_vert = 0
+         elseif ( nth == 1 ) then
+            n_outer_fronts = 1
+         else
+            n_outer_fronts = front_count(swpdir)
+         endif
+
+         ! loop over wavefronts (1 unified DAG/serial pass when use_dag or 1T;
+         ! fixed fronts with static thread split when FFRO is enabled).
+
+         frontloop: do ifront = 1, n_outer_fronts
+
+            if ( .not.use_dag ) then
+               if ( nth == 1 ) then
+                  k_lo = 1
+                  k_hi = nverts
+               else
+                  call front_bounds(ifront, swpdir, first_front_vertex, last_front_vertex)
+                  n_front_verts = last_front_vertex - first_front_vertex + 1
+                  chunk_base = n_front_verts / nth
+                  chunk_rem  = mod(n_front_verts, nth)
+                  k_lo = first_front_vertex + tid0 * chunk_base + min(tid0, chunk_rem)
+                  k_hi = k_lo + chunk_base - 1
+                  if ( tid0 < chunk_rem ) k_hi = k_hi + 1
+               endif
+               kvert = k_lo
+            endif
+
+            vertloop: do
+
+               if ( use_dag ) then
+                  if ( next_vert > 0 ) then
+                     ivert = next_vert
+                     next_vert = 0
+                  else
+                     do
+                        !$omp atomic read
+                        cur_head = q_head
+                        !$omp atomic read
+                        cur_tail = q_tail
+                        if ( cur_head <= cur_tail ) then
+                           !$omp critical(unstruc_dag_q)
+                           if ( q_head <= q_tail ) then
+                              ivert = ready_q(q_head)
+                              !$omp atomic update
+                              q_head = q_head + 1
+                           else
+                              ivert = 0
+                           endif
+                           !$omp end critical(unstruc_dag_q)
+                           if ( ivert > 0 ) exit
+                        else
+                           !$omp atomic read
+                           cur_done = done_count
+                           if ( cur_done >= nverts ) then
+                              ivert = 0
+                              exit
+                           endif
+                        endif
+                     enddo
+                     if ( ivert == 0 ) exit vertloop
+                  endif
+               else
+                  if ( kvert > k_hi ) exit vertloop
+                  ivert = scheduled_vertices(kvert, swpdir)
+                  kvert = kvert + 1
+               endif
 
                if ( vert(ivert)%active ) then ! this active vertex needs to be updated
 
@@ -1081,58 +1483,33 @@ subroutine SwanCompUnstruc ( ac2, ac1, compda, spcsig, spcdir, xytst, cross, it,
                      enddo
                   endif
 
-                  ! compute gradients of depth or wave number in present vertex meant for computing turning rate
+                  ! Read cached depth/current gradients; only compute dkdx/dkdy on
+                  ! the spot when GRADK /= 0 and rank-1 refraction is not active.
 
-                  call SwanGradDepthorK ( compda(1,JDP2), compda(1,JMUDL2), spcsig, dhdx, dhdy, dkdx, dkdy, ivert )
-
-                  ! compute the derivatives of the ambient current for computing transport velocities in spectral space
+                  dhdx = vert_dhdx(ivert)
+                  dhdy = vert_dhdy(ivert)
+                  if ( int(PNUMS(PNUMS_GRADK)) /= 0 .and. (.not.can_rank1_refr .or. TESTFL) ) then
+                     call SwanGradDepthorK ( compda(1,JDP2), compda(1,JMUDL2), spcsig, dhdx, dhdy, dkdx, dkdy, ivert )
+                  endif
 
                   if ( ICUR /= 0 ) then
-
-                     call SwanGradVel ( compda(1,JDP2), compda(1,JVX2), compda(1,JVY2), duxdx, duxdy, duydx, duydy, ivert )
-
+                     duxdx = vert_duxdx(ivert)
+                     duxdy = vert_duxdy(ivert)
+                     duydx = vert_duydx(ivert)
+                     duydy = vert_duydy(ivert)
                   endif
 
                   st_kc(1)         = ivert
                   vert_disp_done   = .false.
+                  vert_cax_done    = .false.
                   vert_any_updated = any(vert(ivert)%updated(1:vert(ivert)%noc) /= 0)
 
                   celloop: do jc = 1, vert(ivert)%noc
 
-                     icell = vert(ivert)%cell(jc)%atti(CELLID)
-
-                     v(1) = cell(icell)%atti(CELLV1)
-                     v(2) = cell(icell)%atti(CELLV2)
-                     v(3) = cell(icell)%atti(CELLV3)
-
-                     ! pick up two upwave vertices and local contravariant base vectors in one pass
-
-                     do k = 1, 3
-                        if ( v(k) == ivert ) then
-                           vu(1)  = v(mod(k  ,3)+1)
-                           vu(2)  = v(mod(k+1,3)+1)
-                           rdx(1) = cell(icell)%geom(k)%rdx1
-                           rdx(2) = cell(icell)%geom(k)%rdx2
-                           rdy(1) = cell(icell)%geom(k)%rdy1
-                           rdy(2) = cell(icell)%geom(k)%rdy2
-                           th1    = cell(icell)%geom(k)%th1
-                           th2    = cell(icell)%geom(k)%th2
-                           exit
-                        endif
-                     enddo
-                     if ( k > 3 ) call internal_error('SWANCOMPUNSTRUC', 'vertex not found in its own cell')
-
-                     ! check out of bounds of face directions of present cell
-
-                     if ( th1 < asort .and. th2 < asort ) then
-                        th1 = th1 + PI2
-                        th2 = th2 + PI2
-                     endif
-
-                     if ( th1 > asort+PI2 .and. th2 > asort+PI2 ) then
-                        th1 = th1 - PI2
-                        th2 = th2 - PI2
-                     endif
+                     vc    = vc_head(ivert) + jc - 1
+                     icell = vc_icell(vc)
+                     th1   = vc_th1(vc)
+                     th2   = vc_th2(vc)
 
                      ! compute bounds of present sweep
 
@@ -1154,84 +1531,153 @@ subroutine SwanCompUnstruc ( ac2, ac1, compda, spcsig, spcdir, xytst, cross, it,
                      if ( ( thmin < th1 .and. thmax < th1 ) .or. &
                           ( thmin > th2 .and. thmax > th2 )      ) cycle celloop
 
+                     vu(1)  = vc_vu(1, vc)
+                     vu(2)  = vc_vu(2, vc)
+                     rdx(1) = vc_rdx(1, vc)
+                     rdx(2) = vc_rdx(2, vc)
+                     rdy(1) = vc_rdy(1, vc)
+                     rdy(2) = vc_rdy(2, vc)
+
                      ! stores vertices of computational stencil
 
                      st_kc(2) = vu(1)
                      st_kc(3) = vu(2)
 
-                     ! in case of spherical coordinates determine cosine of latitude (in degrees)
-                     ! and recalculate local contravariant base vectors
-
                      if ( KSPHER > 0 ) then
-                        do k = 1, st_nm
-                           st_co(k) = cos(DEGRAD*(vert(st_kc(k))%attr(VERTY) + YOFFS))
-                        enddo
-                        do j = 1, 2
-                           rdx(j) = rdx(j) / (st_co(1) * LENDEG)
-                           rdy(j) = rdy(j) / LENDEG
-                        enddo
+                        st_co(1) = vert_coslat(ivert)
+                        st_co(2) = vert_coslat(vu(1))
+                        st_co(3) = vert_coslat(vu(2))
                      endif
 
-                     ! compute dispersion and velocities for ivert (IC=1) once across its cells
+                     ! Load dispersion parameters for ivert (IC=1) once across its cells
 
                      if ( .not.vert_disp_done ) then
                         IF (timing_enabled) CALL SWTSTA(110)
-                        call SwanDispParm ( kwave, cgo, dmw, compda(1,JDP2), compda(1,JMUDL2), spcsig, &
-                                            st_kc, st_nm, ic_first=1, ic_last=1 )
+                        if ( fast_prop_copy ) then
+                           kwave(1:MSC, 1) = prop_kwave(1:MSC, ivert)
+                           cgo  (1:MSC, 1) = prop_cgo  (1:MSC, ivert)
+                        else
+                           call SwanDispParm ( kwave, cgo, dmw, compda(1,JDP2), compda(1,JMUDL2), spcsig, &
+                                               st_kc, st_nm, ic_first=1, ic_last=1 )
+                        endif
                         IF (timing_enabled) CALL SWTSTO(110)
-
-                        IF (timing_enabled) CALL SWTSTA(111)
-                        call SwanPropvelX ( cax, cay, compda(1,JVX2), compda(1,JVY2), cgo, spcdir(1,2), spcdir(1,3), &
-                                            diffr, st_kc, st_nm, ic_first=1, ic_last=1 )
-                        IF (timing_enabled) CALL SWTSTO(111)
                         vert_disp_done = .true.
                      endif
 
-                     ! compute spectral directions for the considered sweep in present vertex
+                     ! Determine active spectral window for this cell. On the zero-current,
+                     ! no-diffraction path, the sector bounds are already cached per cell.
 
-                     IF (timing_enabled) CALL SWTSTA(112)
-                     call SwanSweepSel (SPECTRAL_WINDOW, anybin, idtot, isslow, istot, cax, cay, rdx, rdy, spcsig, st_nm)
-                     IF (timing_enabled) CALL SWTSTO(112)
+                     if ( cache_sweep_sel .and. vc_exact(vc) ) then
+                        idtot = vc_idtot(vc)
+                        if ( idtot > 0 ) then
+                           SPECTRAL_WINDOW%IDDLOW       = vc_idmin(vc)
+                           SPECTRAL_WINDOW%IDDTOP       = vc_idmax(vc)
+                           SPECTRAL_WINDOW%IDCMIN(1:MSC)= vc_idmin(vc)
+                           SPECTRAL_WINDOW%IDCMAX(1:MSC)= vc_idmax(vc)
+                           SPECTRAL_WINDOW%ISSTOP       = MSC
+                           SPECTRAL_WINDOW%exact_sector = .true.
+                           SPECTRAL_WINDOW%same_range   = .true.
+                           SPECTRAL_WINDOW%nseg         = vc_nseg(vc)
+                           SPECTRAL_WINDOW%seg_first    = vc_slo(:, vc)
+                           SPECTRAL_WINDOW%seg_last     = vc_shi(:, vc)
+                           isslow = 1
+                           istot  = MSC
+                        endif
+                     else
+                        if ( (ICUR /= 0 .or. IDIFFR /= 0) .and. .not.vert_cax_done ) then
+                           IF (timing_enabled) CALL SWTSTA(111)
+                           call SwanPropvelX ( cax, cay, compda(1,JVX2), compda(1,JVY2), cgo, spcdir(1,2), spcdir(1,3), &
+                                               diffr, st_kc, st_nm, ic_first=1, ic_last=1 )
+                           IF (timing_enabled) CALL SWTSTO(111)
+                           vert_cax_done = .true.
+                        endif
+                        IF (timing_enabled) CALL SWTSTA(112)
+                        call SwanSweepSel (SPECTRAL_WINDOW, anybin, idtot, isslow, istot, cax, cay, rdx, rdy, spcsig, st_nm, &
+                                           ecos=spcdir(:,2), esin=spcdir(:,3))
+                        IF (timing_enabled) CALL SWTSTO(112)
+                     endif
 
                      if ( idtot > 0 ) then
+
+                        use_rank1_refr_cell = can_rank1_refr .and. .not.TESTFL .and. &
+                                              SPECTRAL_WINDOW%exact_sector .and. SPECTRAL_WINDOW%same_range
+                        need_cax_cell = need_cax_base .or. iter_lpredt .or. &
+                                        ( IREFR /= 0 .and. KSPHER > 0 .and. .not.use_rank1_refr_cell )
+
+                        if ( cache_sweep_sel .and. vc_exact(vc) ) then
+                           need_anybin = iter_lpredt .or. (NUMOBS > 0) .or. LADDS .or. (.not.FULCIR) .or. &
+                                         (IREFR /= 0 .and. .not.use_rank1_refr_cell) .or. &
+                                         (DYNDEP .and. ITFRE /= 0)
+                           if ( need_anybin ) then
+                              anybin = .false.
+                              do seg = 1, SPECTRAL_WINDOW%nseg
+                                 anybin(SPECTRAL_WINDOW%seg_first(seg):SPECTRAL_WINDOW%seg_last(seg), 1:MSC) = .true.
+                              enddo
+                              if ( DYNDEP .and. ITFRE /= 0 ) then
+                                 SPECTRAL_WINDOW%ISCMIN(1:MDC) = 0
+                                 SPECTRAL_WINDOW%ISCMAX(1:MDC) = 0
+                                 do seg = 1, SPECTRAL_WINDOW%nseg
+                                    SPECTRAL_WINDOW%ISCMIN(SPECTRAL_WINDOW%seg_first(seg):SPECTRAL_WINDOW%seg_last(seg)) = 1
+                                    SPECTRAL_WINDOW%ISCMAX(SPECTRAL_WINDOW%seg_first(seg):SPECTRAL_WINDOW%seg_last(seg)) = MSC
+                                 enddo
+                              endif
+                           endif
+                        endif
 
                         ! this trick assures to calculate Ursell number and quadruplets only
                         ! once in each vertex during an iteration
                         swpnr = 0
                         if ( .not.vert_any_updated ) swpnr = 1
 
-                        ! fill dispersion and velocities for the two upwave stencil vertices (IC=2,3)
-                        ! only on the active spectral window read by SwanTranspX
+                        ! fill dispersion for the two upwave stencil vertices (IC=2,3)
 
                         IF (timing_enabled) CALL SWTSTA(110)
-                        call SwanDispParm ( kwave, cgo, dmw, compda(1,JDP2), compda(1,JMUDL2), spcsig, &
-                                            st_kc, st_nm, ic_first=2, ic_last=3 )
+                        if ( fast_prop_copy ) then
+                           kwave(1:MSC, 2) = prop_kwave(1:MSC, vu(1))
+                           cgo  (1:MSC, 2) = prop_cgo  (1:MSC, vu(1))
+                           kwave(1:MSC, 3) = prop_kwave(1:MSC, vu(2))
+                           cgo  (1:MSC, 3) = prop_cgo  (1:MSC, vu(2))
+                        else
+                           call SwanDispParm ( kwave, cgo, dmw, compda(1,JDP2), compda(1,JMUDL2), spcsig, &
+                                               st_kc, st_nm, ic_first=2, ic_last=3 )
+                        endif
                         IF (timing_enabled) CALL SWTSTO(110)
 
-                        IF (timing_enabled) CALL SWTSTA(111)
-                        call SwanPropvelX ( cax, cay, compda(1,JVX2), compda(1,JVY2), cgo, spcdir(1,2), spcdir(1,3), &
-                                            diffr, st_kc, st_nm, ic_first=2, ic_last=3, &
-                                            is_first=isslow, is_last=SPECTRAL_WINDOW%ISSTOP, &
-                                            id_lo=SPECTRAL_WINDOW%IDDLOW, id_hi=SPECTRAL_WINDOW%IDDTOP )
-                        IF (timing_enabled) CALL SWTSTO(111)
+                        ! Only materialize 2D cax/cay when a downstream routine actually reads them.
 
-                        ! compute propagation velocities in spectral space for the considered sweep in present vertex
+                        if ( need_cax_cell ) then
+                           IF (timing_enabled) CALL SWTSTA(111)
+                           if ( .not.vert_cax_done ) then
+                              call SwanPropvelX ( cax, cay, compda(1,JVX2), compda(1,JVY2), cgo, spcdir(1,2), spcdir(1,3), &
+                                                  diffr, st_kc, st_nm, ic_first=1, ic_last=1 )
+                              vert_cax_done = .true.
+                           endif
+                           call SwanPropvelX ( cax, cay, compda(1,JVX2), compda(1,JVY2), cgo, spcdir(1,2), spcdir(1,3), &
+                                               diffr, st_kc, st_nm, ic_first=2, ic_last=3, &
+                                               is_first=isslow, is_last=SPECTRAL_WINDOW%ISSTOP, &
+                                               id_lo=SPECTRAL_WINDOW%IDDLOW, id_hi=SPECTRAL_WINDOW%IDDTOP )
+                           IF (timing_enabled) CALL SWTSTO(111)
+                        endif
 
-                        IF (timing_enabled) CALL SWTSTA(113)
-                        call SwanPropvelS (cad, cas, compda(1,JVX2), compda(1,JVY2), compda(1,JDP1), &
-                              compda(1,JDP2), cax, cay, kwave, cgo, spcsig, SPECTRAL_WINDOW, &
-                              spcdir(1,2), spcdir(1,3), spcdir(1,4), spcdir(1,5), spcdir(1,6), rdx, &
-                              rdy, dhdx, dhdy, dkdx, dkdy, duxdx, duxdy, duydx, duydy, diffr, st_kc, st_nm)
-                        IF (timing_enabled) CALL SWTSTO(113)
+                        ! compute propagation velocities in spectral space; skip cad (or the whole
+                        ! call) when rank-1 STRSD_RANK1 handles refraction directly from vert_rx/ry.
+
+                        if ( .not.use_rank1_refr_cell .or. (ITFRE /= 0 .and. (DYNDEP .or. ICUR /= 0)) ) then
+                           IF (timing_enabled) CALL SWTSTA(113)
+                           call SwanPropvelS (cad, cas, compda(1,JVX2), compda(1,JVY2), compda(1,JDP1), &
+                                 compda(1,JDP2), cax, cay, kwave, cgo, spcsig, SPECTRAL_WINDOW, &
+                                 spcdir(1,2), spcdir(1,3), spcdir(1,4), spcdir(1,5), spcdir(1,6), rdx, &
+                                 rdy, dhdx, dhdy, dkdx, dkdy, duxdx, duxdy, duydx, duydy, diffr, st_kc, st_nm, &
+                                 skip_cad=use_rank1_refr_cell)
+                           IF (timing_enabled) CALL SWTSTO(113)
+                        endif
 
                         ! estimate action density in case of first iteration at cold start in stationary mode
                         ! (since it is zero in first stationary run)
 
-                        lpredt = .false.
-                        if ( iter == 1 .and. ICOND /= 4 .and. NSTATC == 0 ) then
-                           lpredt = .true.
-                        endif
+                        lpredt = iter_lpredt
                         initial_prediction_pass = lpredt
+                        cell_has_obst = .false.
                         prediction_loop: do
                            if ( initial_prediction_pass ) then
                               compda(ivert,JHS) = 0.
@@ -1299,6 +1745,7 @@ subroutine SwanCompUnstruc ( ac2, ac1, compda, spcsig, spcdir, xytst, cross, it,
 
                               if ( link(1)/=0 .or. link(2)/=0 ) then
                                  obst_dirty = .true.
+                                 cell_has_obst = .true.
 
                                  ! KGRPNT/XCGRID/YCGRID omitted: only used on the OPTG/=5 branch, never for unstructured.
                                  call SWTRCF ( compda(1,JDP2), compda(1,JWLV2), compda(1,JHS)  , link, obredf    , ac2, reflso, &
@@ -1317,11 +1764,29 @@ subroutine SwanCompUnstruc ( ac2, ac1, compda, spcsig, spcdir, xytst, cross, it,
                         ! compute the transport part of the action balance equation
 
                         IF (timing_enabled) CALL SWTSTA(118)
-                        call SwanTranspAc ( amat  , rhs   , leakcf, ac2   , ac1   , &
-                                            cgo   , cax   , cay   , cad   , cas   , &
-                                            anybin, rdx   , rdy   , spcsig, spcdir, &
-                                            obredf, spectral_window, isslow, anyblk, &
-                                            trac0 , trac1 , st_kc, st_co, st_nm, TESTFL )
+                        if ( use_rank1_refr_cell ) then
+                           if ( vc_all_wet(vc) ) then
+                              cell_is_refr_max = vert_is_refr_max(ivert)
+                           else
+                              cell_is_refr_max = 0
+                           endif
+                           call SwanTranspAc ( amat  , rhs   , leakcf, ac2   , ac1   , &
+                                               cgo   , cax   , cay   , cad   , cas   , &
+                                               anybin, rdx   , rdy   , spcsig, spcdir, &
+                                               obredf, spectral_window, isslow, anyblk, &
+                                               trac0 , trac1 , st_kc, st_co, st_nm, TESTFL, &
+                                               use_rank1_xy=can_rank1_xy, no_obst=(.not.cell_has_obst), &
+                                               use_rank1_refr=.true., rx_refr=vert_rx(:,ivert), ry_refr=vert_ry(:,ivert), &
+                                               is_refr_max=cell_is_refr_max, &
+                                               zero_high_refr=(balance_residual%enabled .or. DYNDEP) )
+                        else
+                           call SwanTranspAc ( amat  , rhs   , leakcf, ac2   , ac1   , &
+                                               cgo   , cax   , cay   , cad   , cas   , &
+                                               anybin, rdx   , rdy   , spcsig, spcdir, &
+                                               obredf, spectral_window, isslow, anyblk, &
+                                               trac0 , trac1 , st_kc, st_co, st_nm, TESTFL, &
+                                               use_rank1_xy=can_rank1_xy, no_obst=(.not.cell_has_obst) )
+                        endif
                         IF (timing_enabled) CALL SWTSTO(118)
 
                         ! compute the source part of the action balance equation
@@ -1412,7 +1877,11 @@ subroutine SwanCompUnstruc ( ac2, ac1, compda, spcsig, spcdir, xytst, cross, it,
                            ! preparatory steps before solving system of equations
 
                            IF (timing_enabled) CALL SWTSTA(119)
-                           call SOLPRE(ac2, ac2old, SYSTEM_MATRIX, SPECTRAL_WINDOW, anybin, idtot, istot, spcsig, st_kc(1), TESTFL)
+                           fast_sector_solpre = .not.DYNDEP .and. ICUR == 0 .and. FULCIR .and. &
+                                                SPECTRAL_WINDOW%exact_sector .and. SPECTRAL_WINDOW%same_range .and. &
+                                                .not.TESTFL
+                           call SOLPRE(ac2, ac2old, SYSTEM_MATRIX, SPECTRAL_WINDOW, anybin, idtot, istot, spcsig, st_kc(1), &
+                                       TESTFL, SECTOR_ONLY=fast_sector_solpre)
                            IF (timing_enabled) CALL SWTSTO(119)
 
                            if ( IREFR == 0 .and. ITFRE == 0 ) then
@@ -1446,7 +1915,12 @@ subroutine SwanCompUnstruc ( ac2, ac1, compda, spcsig, spcdir, xytst, cross, it,
                               ! solve tridiagonal system of equations using Thomas' algorithm
 
                               IF (timing_enabled) CALL SWTSTA(120)
-                              call SOLMAT (SPECTRAL_WINDOW, ac2, SYSTEM_MATRIX, st_kc(1), TESTFL)
+                              if ( use_rank1_refr_cell ) then
+                                 call SOLMAT (SPECTRAL_WINDOW, ac2, SYSTEM_MATRIX, st_kc(1), TESTFL, &
+                                              IS_REFR_MAX=cell_is_refr_max)
+                              else
+                                 call SOLMAT (SPECTRAL_WINDOW, ac2, SYSTEM_MATRIX, st_kc(1), TESTFL)
+                              endif
                               IF (timing_enabled) CALL SWTSTO(120)
 
                            else
@@ -1537,8 +2011,57 @@ subroutine SwanCompUnstruc ( ac2, ac1, compda, spcsig, spcdir, xytst, cross, it,
 
                endif
 
+               if ( use_dag ) then
+                  ! Release fence: make writes to ac2(:,:,ivert) and compda(ivert,:)
+                  ! visible before notifying downwave neighbours.
+                  !$omp flush
+                  nready = 0
+                  do e = dag_head(ivert, swpdir), dag_head(ivert + 1, swpdir) - 1
+                     m = dag_nbr(e, swpdir)
+                     !$omp atomic capture
+                     dag_rem(m) = dag_rem(m) - 1
+                     rem = dag_rem(m)
+                     !$omp end atomic
+                     if ( rem == 0 ) then
+                        nready = nready + 1
+                        local_ready(nready) = m
+                     endif
+                  enddo
+                  if ( nready > 0 ) then
+                     ! Acquire fence so a local handoff sees writes from every upwave parent.
+                     !$omp flush
+                     !$omp atomic read
+                     cur_head = q_head
+                     !$omp atomic read
+                     cur_tail = q_tail
+                     if ( cur_tail - cur_head >= nth ) then
+                        next_vert = local_ready(1)
+                        if ( nready > 1 ) then
+                           !$omp critical(unstruc_dag_q)
+                           ready_q(q_tail+1:q_tail+nready-1) = local_ready(2:nready)
+                           !$omp flush(ready_q)
+                           !$omp atomic update
+                           q_tail = q_tail + nready - 1
+                           !$omp end critical(unstruc_dag_q)
+                        endif
+                     else
+                        !$omp critical(unstruc_dag_q)
+                        ready_q(q_tail+1:q_tail+nready) = local_ready(1:nready)
+                        !$omp flush(ready_q)
+                        !$omp atomic update
+                        q_tail = q_tail + nready
+                        !$omp end critical(unstruc_dag_q)
+                     endif
+                  endif
+                  !$omp atomic
+                  done_count = done_count + 1
+               endif
+
             enddo vertloop
-            !$omp end do
+
+            if ( .not.use_dag .and. nth > 1 ) then
+               !$omp barrier
+            endif
 
          enddo frontloop
 
@@ -1557,18 +2080,15 @@ subroutine SwanCompUnstruc ( ac2, ac1, compda, spcsig, spcdir, xytst, cross, it,
       ! synchronize threads before checking stop criterion
       !$omp barrier
       !
-      ! exchange action densities with neighbours in parallel run
+      ! exchange action densities with neighbours in parallel run (one batched
+      ! MPI round for all MDC*MSC spectral bins per vertex).
 
       if ( ACUPDA .and. PARLL ) then
+         !$omp single
          IF (timing_enabled) CALL SWTSTA(213)
-         do id = 1, MDC
-            do is = 1, MSC
-               temp(:) = ac2(id,is,:)
-               call metis_exchange_real(temp)
-               ac2(id,is,:) = temp(:)
-            enddo
-         enddo
+         call metis_exchange_real_3d(ac2)
          IF (timing_enabled) CALL SWTSTO(213)
+         !$omp end single
       endif
 
       ! store the source terms assembled in test points per iteration in the files IFPAR, IFS1D and IFS2D
@@ -1664,24 +2184,26 @@ subroutine SwanCompUnstruc ( ac2, ac1, compda, spcsig, spcdir, xytst, cross, it,
          endif
       endif
       !$omp end master
+      !$omp barrier
       !
-      ! exchange array COMPDA with neighbours in parallel run
+      ! exchange array COMPDA with neighbours in parallel run (one batched
+      ! MPI round for all MCMVAR columns).
 
       if ( PARLL ) then
+         !$omp single
          IF (timing_enabled) CALL SWTSTA(213)
-         do j = 1, MCMVAR
-            temp(:) = compda(:,j)
-            call metis_exchange_real(temp)
-            compda(:,j) = temp(:)
-         enddo
+         call metis_exchange_real_2d(compda)
          IF (timing_enabled) CALL SWTSTO(213)
+         !$omp end single
       endif
 
       ! store QC bulk dissipation to previous iteration
 
       if ( ISURF > 0 .and. IGEN == 4 ) then
+         !$omp single
          disbk0 = disbk1
          if ( PARLL ) call metis_exchange_real(disbk0)
+         !$omp end single
       endif
 
       ! defect of the action balance over the active vertices, counted
@@ -1705,16 +2227,13 @@ subroutine SwanCompUnstruc ( ac2, ac1, compda, spcsig, spcdir, xytst, cross, it,
          IF (timing_enabled) CALL SWTSTA(102)
          if ( PNUMS(PNUMS_STOPTY) == 0. ) then
 
-            !$omp single
-            call SwanConvAccur ( accur, hscurr, tmcurr, compda(1,JDHS), compda(1,JDTM), xytst, spcsig, ac2 )
-            !$omp end single
+            call SwanConvAccurPar ( accur, hscurr, tmcurr, compda(1,JDHS), compda(1,JDTM), xytst, spcsig, ac2, &
+               conv_sums )
 
          else
 
-            !$omp single
             call SwanConvStopc ( accur, hscurr, hsprev, hsdifc, tmcurr, tmprev, tmdifc, compda(1, &
-                  JDHS), compda(1,JDTM), xytst, spcsig, ac2 )
-            !$omp end single
+                  JDHS), compda(1,JDTM), xytst, spcsig, ac2, conv_sums=conv_sums )
 
          endif
 
@@ -1783,6 +2302,7 @@ subroutine SwanCompUnstruc ( ac2, ac1, compda, spcsig, spcdir, xytst, cross, it,
    ! deallocation of private arrays
 
    IF (timing_enabled) CALL SWTSTA(101)
+   deallocate(local_ready)
    deallocate(  cad)
    deallocate(  cas)
    deallocate(  cax)
@@ -1881,7 +2401,12 @@ subroutine SwanCompUnstruc ( ac2, ac1, compda, spcsig, spcdir, xytst, cross, it,
 
    call balance_residual%finish()
    if ( allocated(residual_counted) ) deallocate(residual_counted)
-   deallocate(temp  )
+
+   deallocate(dag_rem, ready_q)
+   deallocate(vc_head, vc_icell, vc_vu, vc_rdx, vc_rdy, vc_th1, vc_th2, vc_all_wet)
+   deallocate(vc_idmin, vc_idmax, vc_idtot, vc_nseg, vc_slo, vc_shi, vc_exact)
+   deallocate(vert_dhdx, vert_dhdy, vert_duxdx, vert_duxdy, vert_duydx, vert_duydy)
+   deallocate(vert_coslat, vert_rx, vert_ry, vert_is_refr_max)
 
    deallocate(swtsda)
 
@@ -1895,5 +2420,143 @@ subroutine SwanCompUnstruc ( ac2, ac1, compda, spcsig, spcdir, xytst, cross, it,
    IF (timing_enabled) CALL SWTSTO(101)
 
 end subroutine SwanCompUnstruc
+
+subroutine SwanConvAccurPar ( accur, hscurr, tmcurr, delhs, deltm, xytst, spcsig, ac2, conv_sums )
+!  OpenMP-parallel companion to SwanConvAccur, called by all threads inside
+!  SwanCompUnstruc's active parallel region. Distributes the spectral-moment
+!  loop across threads with deterministic mean reductions while keeping
+!  SwanConvAccur's upstream procedure untouched.
+   use, intrinsic :: iso_fortran_env, only: real64
+   use swan_service_interfaces, only: STRACE
+   use swan_diagnostics_level
+   use swan_numerics
+   use swan_spectral_grid
+   use swan_math_constants
+   use swan_test_output
+   use m_parall
+   use SwanGriddata
+   use SwanGridobjects
+
+   implicit none(type, external)
+
+   integer, dimension(NPTST), intent(in)       :: xytst
+   real, intent(out)                           :: accur
+   real, dimension(MDC,MSC,nverts), intent(in) :: ac2
+   real, dimension(nverts), intent(out)        :: delhs
+   real, dimension(nverts), intent(out)        :: deltm
+   real, dimension(nverts), intent(inout)      :: hscurr
+   real, dimension(nverts), intent(inout)      :: tmcurr
+   real, dimension(MSC), intent(in)            :: spcsig
+   real(real64), dimension(4), intent(inout)   :: conv_sums
+
+   integer, save :: ient = 0
+   integer :: id, is, ivert, npacc_loc
+   real :: ddir_fr, fact, hsabs, hsoval, hsprev, hsrel, hsmean
+   real :: m0, m1, npacc, nwetp, s_sum, sig2(MSC), tmmean, tmabs, tmoval, tmprev, tmrel
+   type(verttype), dimension(:), pointer :: vert
+
+   if (NPTST > 0) then
+      !$omp single
+      call SwanConvAccur ( accur, hscurr, tmcurr, delhs, deltm, xytst, spcsig, ac2 )
+      !$omp end single
+      return
+   endif
+
+   !$omp single
+   if (ltrace) call strace (ient,'SwanConvAccurPar')
+   !$omp end single nowait
+
+   vert => gridobject%vert_grid
+   do is = 1, MSC
+      sig2(is) = spcsig(is)**2
+   enddo
+   ddir_fr = FRINTF * DDIR
+
+   !$omp single
+   nwetp  = 0.
+   hsmean = 0.
+   tmmean = 0.
+   do ivert = 1, nverts
+      if ( vert(ivert)%active ) then
+         nwetp  = nwetp  + 1.
+         hsmean = hsmean + hscurr(ivert)
+         tmmean = tmmean + tmcurr(ivert)
+      endif
+   enddo
+   call SWREDUCE(  nwetp, 1, SWSUM )
+   call SWREDUCE( hsmean, 1, SWSUM )
+   call SWREDUCE( tmmean, 1, SWSUM )
+   conv_sums(1) = real(nwetp, real64)
+   conv_sums(2) = real(hsmean/nwetp, real64)
+   conv_sums(3) = real(tmmean/nwetp, real64)
+   conv_sums(4) = 0.0_real64
+   !$omp end single
+
+   hsmean = real(conv_sums(2))
+   tmmean = real(conv_sums(3))
+   hsoval = PNUMS(PNUMS_TOLHS) * hsmean
+   tmoval = PNUMS(PNUMS_TOLTM) * tmmean
+   npacc_loc = 0
+
+   !$omp do schedule(static)
+   do ivert = 1, nverts
+      if ( vert(ivert)%active ) then
+         hsprev = max( 1.e-20, hscurr(ivert) )
+         tmprev = max( 1.e-20, tmcurr(ivert) )
+         m0 = 0.
+         m1 = 0.
+         do is = 1, MSC
+            s_sum = 0.
+            !$omp simd reduction(+:s_sum)
+            do id = 1, MDC
+               s_sum = s_sum + ac2(id,is,ivert)
+            enddo
+            fact = sig2(is) * s_sum
+            m0 = m0 + fact
+            m1 = m1 + fact * spcsig(is)
+         enddo
+         m0 = m0 * ddir_fr
+         m1 = m1 * ddir_fr
+
+         if ( m0 > 0. ) then
+            hscurr(ivert) = max ( 1.e-20, 4.*sqrt(m0) )
+         else
+            hscurr(ivert) = 1.e-20
+         endif
+         if ( m1 > 0. ) then
+            tmcurr(ivert) = max ( 1.e-20, PI2*(m0/m1) )
+         else
+            tmcurr(ivert) = 1.e-20
+         endif
+
+         hsabs = abs ( hscurr(ivert) - hsprev )
+         tmabs = abs ( tmcurr(ivert) - tmprev )
+         delhs(ivert) = hsabs
+         deltm(ivert) = tmabs
+
+         hsrel = PNUMS(PNUMS_DREL) * hsprev
+         tmrel = PNUMS(PNUMS_DREL) * tmprev
+         if ( hsabs <= max(hsrel,hsoval) .and. tmabs <= max(tmrel,tmoval) ) npacc_loc = npacc_loc + 1
+      else
+         delhs(ivert)  = 0.
+         deltm(ivert)  = 0.
+         hscurr(ivert) = 1.e-20
+         tmcurr(ivert) = 1.e-20
+      endif
+   enddo
+   !$omp end do nowait
+
+   !$omp atomic
+   conv_sums(4) = conv_sums(4) + real(npacc_loc, real64)
+   !$omp barrier
+
+   !$omp single
+   nwetp = real(conv_sums(1))
+   npacc = real(conv_sums(4))
+   call SWREDUCE( npacc, 1, SWSUM )
+   if ( nwetp > 0. ) accur = ceiling(npacc*10000./nwetp)/100.
+   !$omp end single
+
+end subroutine SwanConvAccurPar
 
 end module swan_comp_unstruc
