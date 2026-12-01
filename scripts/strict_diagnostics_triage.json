@@ -591,24 +591,6 @@
   },
   {
    "category": "maybe-uninitialized",
-   "file": "swan_wave_setup.f90",
-   "routine": "setup2d",
-   "message": "‘ii’ may be used uninitialized",
-   "count": 1,
-   "verdict": "harmless",
-   "reason": "XOM starts at 1; the branch that increments II can only be reached after the same line that sets XOM to XOMEG also sets II = -10. RESMI is set at II = 0, before II > 0."
-  },
-  {
-   "category": "maybe-uninitialized",
-   "file": "swan_wave_setup.f90",
-   "routine": "setup2d",
-   "message": "‘resmi’ may be used uninitialized",
-   "count": 1,
-   "verdict": "harmless",
-   "reason": "See ii in the same routine; the same reasoning applies here."
-  },
-  {
-   "category": "maybe-uninitialized",
    "file": "swancom2.f90",
    "routine": "brkpar",
    "message": "‘cosdir’ may be used uninitialized",
@@ -660,6 +642,15 @@
    "count": 1,
    "verdict": "harmless",
    "reason": "Last value from the loop IS = ISFPM, MSC; ISFPM starts at MSC and only gets smaller, so the loop always runs."
+  },
+  {
+   "category": "maybe-uninitialized",
+   "file": "swancom3.f90",
+   "routine": "wndpar",
+   "message": "‘alpm’ may be used uninitialized",
+   "count": 1,
+   "verdict": "harmless",
+   "reason": "Upstream code. ALPM is set in the IWIND = 1 and IWIND = 2 branches, and SWOMPU calls WNDPAR only when IWIND is 1 or 2. The warning appeared when -fno-tree-loop-distribute-patterns changed what the optimiser sees, not the code."
   },
   {
    "category": "maybe-uninitialized",
@@ -931,15 +922,6 @@
    "count": 1,
    "verdict": "harmless",
    "reason": "Unset only after 'obstacle is a zero-dimensional point'; such a segment crosses no grid link, and a trial with a duplicate obstacle point did not call REFLECT for it (output byte-identical to a single segment)."
-  },
-  {
-   "category": "maybe-uninitialized",
-   "file": "swancom3.f90",
-   "routine": "wndpar",
-   "message": "‘alpm’ may be used uninitialized",
-   "count": 1,
-   "verdict": "harmless",
-   "reason": "Upstream code. ALPM is set in the IWIND = 1 and IWIND = 2 branches, and SWOMPU calls WNDPAR only when IWIND is 1 or 2. The warning appeared when -fno-tree-loop-distribute-patterns changed what the optimiser sees, not the code."
   },
   {
    "category": "untagged",

@@ -53,6 +53,7 @@ module m_propcache
    integer(int16), parameter, public :: SWP_FLAG_FAST_OK  = 1_int16
    integer(int16), parameter, public :: SWP_FLAG_SKIP     = 2_int16
    integer(int16), parameter, public :: SWP_FLAG_ALL5_WET = 4_int16
+   integer(int16), parameter, public :: SWP_FLAG_GEOM_OK  = 8_int16
 
    logical, public, save :: swp_cache_valid = .false.
    logical, public, save :: swp_refr_valid = .false.

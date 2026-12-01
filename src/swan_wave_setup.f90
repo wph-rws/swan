@@ -10,20 +10,63 @@
 !  swancom1.f90; doc/upstream-map.json records the move.
 !
 module swan_wave_setup
+   use, intrinsic :: iso_fortran_env, only: real64
    implicit none(type, external)
    private
-   public :: SETUPP
+   public :: SETUPP, cleanup_setup_workspace
+
+!  Shared scratch buffers for the OpenMP-parallel SETUPP and SETUP2D calls
+!  inside SWCOMP's active parallel region. Allocated once on the master thread
+!  and released by cleanup_setup_workspace() when SWCOMP exits.
+   real, allocatable, save :: row_depmax(:)
+   integer, allocatable, save :: row_idxmax(:)
+   real, save :: depmax_s = 0.
+   integer, save :: idxmax_s = 0, dry_warn_idx_s = 0
+   logical, save :: setup_five_pt_s = .false.
+   logical, save :: solver_done_s = .false., solver_fallback_s = .false.
+   integer, save :: solver_it_s = 0, solver_ixinf_s = 0, solver_iyinf_s = 0
+   real(real64), save :: solver_resm_s = 0.0_real64, solver_resm0_s = 0.0_real64
+   real(real64), save :: solver_rho_s = 1.0_real64, solver_rho_old_s = 1.0_real64
+   real(real64), save :: solver_alpha_s = 1.0_real64, solver_omega_s = 1.0_real64
+   real(real64), save :: solver_beta_s = 0.0_real64
+   real(real64), allocatable, save :: s_a8(:,:,:)
+   real(real64), allocatable, save :: s_b(:,:), s_x(:,:)
+   real(real64), allocatable, save :: s_r(:,:), s_r0(:,:), s_p(:,:), s_v(:,:)
+   real(real64), allocatable, save :: s_s(:,:), s_t(:,:), s_z(:,:)
+   real(real64), allocatable, save :: row_dot_a(:), row_dot_b(:), row_rmax(:)
+   integer, allocatable, save :: row_ixinf(:)
 contains
+
+subroutine cleanup_setup_workspace()
+   if (allocated(row_depmax)) deallocate(row_depmax)
+   if (allocated(row_idxmax)) deallocate(row_idxmax)
+   if (allocated(s_a8))       deallocate(s_a8)
+   if (allocated(s_b))        deallocate(s_b)
+   if (allocated(s_x))        deallocate(s_x)
+   if (allocated(s_r))        deallocate(s_r)
+   if (allocated(s_r0))       deallocate(s_r0)
+   if (allocated(s_p))        deallocate(s_p)
+   if (allocated(s_v))        deallocate(s_v)
+   if (allocated(s_s))        deallocate(s_s)
+   if (allocated(s_t))        deallocate(s_t)
+   if (allocated(s_z))        deallocate(s_z)
+   if (allocated(row_dot_a))  deallocate(row_dot_a)
+   if (allocated(row_dot_b))  deallocate(row_dot_b)
+   if (allocated(row_rmax))   deallocate(row_rmax)
+   if (allocated(row_ixinf))  deallocate(row_ixinf)
+end subroutine cleanup_setup_workspace
+
 !********************************************************************
 !                                                                   *
 SUBROUTINE SETUPP (KGRPNT, MSTPDA, SETPDA, AC2, DEP2, DEPSAV, &
-   SETUP2, XCGRID, YCGRID, SPCSIG, SPCDIR, CONVERGED )
+   SETUP2, XCGRID, YCGRID, SPCSIG, SPCDIR, CONVERGED, ITER_OPT )
 !                                                                   *
 !********************************************************************
 
    USE swan_number_formatting, ONLY: INTSTR, NUMSTR
    USE swan_service_interfaces, ONLY: MSGERR, STRACE, TXPBLA
    USE swan_wave_physics, ONLY: KSCIP1
+   USE m_propcache, ONLY: prop_cache_valid, prop_kwave, prop_cgo
    USE swan_physics_selection
    USE swan_numerics
    USE swan_physical_settings
@@ -134,6 +177,7 @@ SUBROUTINE SETUPP (KGRPNT, MSTPDA, SETPDA, AC2, DEP2, DEPSAV, &
 !     YCGRID    input    Coordinates of computational grid in y-direction 30.72
 
    LOGICAL, INTENT(OUT) :: CONVERGED
+   INTEGER, INTENT(IN), OPTIONAL :: ITER_OPT
    INTEGER MSTPDA, KGRPNT(MXC,MYC)
 
    REAL    AC2(MDC,MSC,MCGRD)
@@ -223,14 +267,29 @@ SUBROUTINE SETUPP (KGRPNT, MSTPDA, SETPDA, AC2, DEP2, DEPSAV, &
       S_UPCOR, &
       S_UPDP, &
       SXX1  ,SXX2
-   REAL     CG(1), K(1), N(1), ND(1), SIG(1)
-   INTEGER      IF1, IL1
+   REAL     CG(MSC), K(MSC), N(MSC), ND(MSC)
+   REAL     S_E, S_C2, S_CS, S_S2, SIG_IS, HALF_SIG, ROW_DMAX, FAC_DF
+   INTEGER  IF1, IL1, ITER_VAL, ROW_IMAX, ICOL, ICOL_MAX
    CHARACTER(LEN=20) CHARS(1)
    CHARACTER(LEN=80) MSGSTR
 
-   LOGICAL  NEIGHB
+   LOGICAL  NEIGHB, USE_PROP_CACHE
 
+   ITER_VAL = 1
+   IF (PRESENT(ITER_OPT)) ITER_VAL = ITER_OPT
+   USE_PROP_CACHE = IMUD.EQ.0 .AND. prop_cache_valid .AND. ALLOCATED(prop_kwave) .AND. ALLOCATED(prop_cgo)
+
+   !$OMP MASTER
    CONVERGED = .TRUE.
+   IF (.NOT.ALLOCATED(row_depmax)) THEN
+      ALLOCATE(row_depmax(MYC), row_idxmax(MYC))
+   ELSE IF (SIZE(row_depmax).NE.MYC) THEN
+      DEALLOCATE(row_depmax, row_idxmax)
+      ALLOCATE(row_depmax(MYC), row_idxmax(MYC))
+   END IF
+   dry_warn_idx_s = 0
+   !$OMP END MASTER
+   !$OMP BARRIER
 
 !  8. Subroutines used
 !
@@ -283,26 +342,38 @@ SUBROUTINE SETUPP (KGRPNT, MSTPDA, SETPDA, AC2, DEP2, DEPSAV, &
 !
 !************************************************************************
 
+   !$OMP MASTER
    CALL STRACE (IENT, 'SETUPP')
+   !$OMP END MASTER
 
-   DEPMAX = 0.
-   IDXMAX = 0
+!     --- initialize SETPDA array (keep columns 16..23 holding grid-fixed
+!         JCTA across outer iterations once built on ITER=1)
+   ICOL_MAX = MERGE(MSTPDA, MIN(15, MSTPDA), ITER_VAL.LE.1)
+   DO ICOL = 1, ICOL_MAX
+      !$OMP DO SCHEDULE(STATIC)
+      DO INDX = 1, MCGRD
+         SETPDA(INDX, ICOL) = 0.
+      END DO
+      !$OMP END DO NOWAIT
+   END DO
+   !$OMP BARRIER
 
-!     --- initializing SETPDA array
+   FAC_DF = DDIR * FRINTF
 
-   SETPDA = 0.
-
+   !$OMP DO SCHEDULE(STATIC)
    DO IY = 1, MYC
+      ROW_DMAX = 0.
+      ROW_IMAX = 0
       DO IX = 1, MXC
          INDX = KGRPNT(IX,IY)
          IF (INDX.GT.1) THEN
             IF (DEP2(INDX).GT.DEPMIN) THEN
 
-!             --- seek deepest point
+!             --- seek deepest point (row-local max reduced in IY order below)
 
-               IF (DEPSAV(INDX).GT.DEPMAX) THEN
-                  DEPMAX = DEPSAV(INDX)
-                  IDXMAX = INDX
+               IF (DEPSAV(INDX).GT.ROW_DMAX) THEN
+                  ROW_DMAX = DEPSAV(INDX)
+                  ROW_IMAX = INDX
                ENDIF
 
 !             --- compute radiation stress components RSXX, RSXY and RSYY
@@ -311,48 +382,75 @@ SUBROUTINE SETUPP (KGRPNT, MSTPDA, SETPDA, AC2, DEP2, DEPSAV, &
                RSXY = 0.
                RSYY = 0.
                DEPLOC = DEP2(INDX)
+               IF (.NOT.USE_PROP_CACHE) THEN
+                  CALL KSCIP1 (MSC, SPCSIG, DEPLOC, K, CG, N, ND)
+               END IF
                DO IS = 1, MSC
-                  SIG(1) = SPCSIG(IS)
-                  CALL KSCIP1 (1,SIG,DEPLOC,K,CG,N,ND)
-                  CK = CG(1) * K(1)
+                  SIG_IS = SPCSIG(IS)
+                  HALF_SIG = 0.5 * SIG_IS
+                  IF (USE_PROP_CACHE) THEN
+                     CK = prop_cgo(IS,INDX) * prop_kwave(IS,INDX)
+                  ELSE
+                     CK = CG(IS) * K(IS)
+                  END IF
+                  S_E  = 0.
+                  S_C2 = 0.
+                  S_CS = 0.
+                  S_S2 = 0.
+                  !$OMP SIMD PRIVATE(ELOC) REDUCTION(+:S_E, S_C2, S_CS, S_S2)
                   DO ID = 1, MDC
-                     ELOC = SIG(1) * AC2(ID,IS,INDX)
-!                                  -
-!                                  |{cos(Theta)}^2         for i = 4      31.03
-!                 SPCDIR(ID,i) is <| sin(Theta)cos(Theta)  for i = 5      31.03
-!                                  |{sin(Theta)}^2         for i = 6      31.03
-!                                  -
-
-                     RSXX = RSXX + (CK*SPCDIR(ID,4)+CK - SIG(1)/2.) * ELOC
-                     RSXY = RSXY + CK*SPCDIR(ID,5) * ELOC
-                     RSYY = RSYY + (CK*SPCDIR(ID,6)+CK - SIG(1)/2.) * ELOC
+                     ELOC = AC2(ID,IS,INDX)
+                     S_E  = S_E  + ELOC
+                     S_C2 = S_C2 + SPCDIR(ID,4) * ELOC
+                     S_CS = S_CS + SPCDIR(ID,5) * ELOC
+                     S_S2 = S_S2 + SPCDIR(ID,6) * ELOC
                   ENDDO
+                  RSXX = RSXX + SIG_IS * (CK * S_C2 + (CK - HALF_SIG) * S_E)
+                  RSXY = RSXY + SIG_IS * (CK * S_CS)
+                  RSYY = RSYY + SIG_IS * (CK * S_S2 + (CK - HALF_SIG) * S_E)
                ENDDO
 
 !             --- store radiation stress components in array SETPDA
-!
-!             DDIR   is width of directional band
-!             FRINTF is frequency integration factor df/f
 
                IF (ONED) THEN
 !               transform to computational direction
-                  SETPDA(INDX,3) = DDIR * FRINTF * &
+                  SETPDA(INDX,3) = FAC_DF * &
                      ((COSPC*RSXX + SINPC*RSXY) * COSPC + &
                      (COSPC*RSXY + SINPC*RSYY) * SINPC)
                ELSE
-                  SETPDA(INDX,3) = RSXX * DDIR * FRINTF
-                  SETPDA(INDX,4) = RSXY * DDIR * FRINTF
-                  SETPDA(INDX,5) = RSYY * DDIR * FRINTF
+                  SETPDA(INDX,3) = RSXX * FAC_DF
+                  SETPDA(INDX,4) = RSXY * FAC_DF
+                  SETPDA(INDX,5) = RSYY * FAC_DF
                ENDIF
             ENDIF
          ENDIF
       ENDDO
+      row_depmax(IY) = ROW_DMAX
+      row_idxmax(IY) = ROW_IMAX
    ENDDO
+   !$OMP END DO
+
+   !$OMP MASTER
+   DEPMAX = 0.
+   IDXMAX = 0
+   DO IY = 1, MYC
+      IF (row_depmax(IY).GT.DEPMAX) THEN
+         DEPMAX = row_depmax(IY)
+         IDXMAX = row_idxmax(IY)
+      END IF
+   END DO
+   depmax_s = DEPMAX
+   idxmax_s = IDXMAX
+   !$OMP END MASTER
+   !$OMP BARRIER
+   DEPMAX = depmax_s
+   IDXMAX = idxmax_s
 
    IF ( ONED ) THEN
 
 !       *** compute on the basis of the radiation stresses the setup ***
 
+      !$OMP MASTER
       DO IY = 1, MYC
 !          *** boundary condition ***
          SETUP2(KGRPNT(1,IY)) = 0.
@@ -374,11 +472,14 @@ SUBROUTINE SETUPP (KGRPNT, MSTPDA, SETPDA, AC2, DEP2, DEPSAV, &
             END IF
          END DO
       END DO
+      !$OMP END MASTER
+      !$OMP BARRIER
 
    ELSE
 
 !       --- compute forces by taking derivative of radiation stress
 
+      !$OMP DO SCHEDULE(STATIC)
       DO IY = 1, MYC
          DO IX = 1, MXC
             INDX = KGRPNT(IX,IY)
@@ -476,12 +577,13 @@ SUBROUTINE SETUPP (KGRPNT, MSTPDA, SETPDA, AC2, DEP2, DEPSAV, &
             END IF
          END DO
       END DO
+      !$OMP END DO
 
 !       --- compute set-up in two dimensions
 
       CALL SETUP2D( SETUP2, XCGRID, YCGRID, SETPDA(1,1), SETPDA(1,2), &
          KGRPNT, DEP2, SETPDA(1,6), SETPDA(1,15), &
-         SETPDA(1,16), CONVERGED )
+         SETPDA(1,16), CONVERGED, ITER_VAL )
 
    END IF
 
@@ -491,6 +593,10 @@ SUBROUTINE SETUPP (KGRPNT, MSTPDA, SETPDA, AC2, DEP2, DEPSAV, &
 !       the same Poisson equation)
       S_UPDP = SETUP2(IDXMAX)
       S_UPCOR = S_UPDP - PSETUP(2)
+!       Wait until every thread has read SETUP2(IDXMAX) before the loop
+!       below shifts SETUP2(IDXMAX) in place.
+      !$OMP BARRIER
+      !$OMP DO SCHEDULE(STATIC)
       DO IY = 1, MYC
          DO IX = 1, MXC
             INDX = KGRPNT(IX,IY)
@@ -499,6 +605,21 @@ SUBROUTINE SETUPP (KGRPNT, MSTPDA, SETPDA, AC2, DEP2, DEPSAV, &
                   SETUP2(INDX) = SETUP2(INDX) - S_UPCOR
                ELSE
                   IF (ABS(SETUP2(INDX)).GT.1.E-7) THEN
+                     !$OMP ATOMIC WRITE
+                     dry_warn_idx_s = INDX
+                  END IF
+               END IF
+            END IF
+         END DO
+      END DO
+      !$OMP END DO
+      !$OMP MASTER
+      IF (dry_warn_idx_s.GT.0) THEN
+         DO IY = 1, MYC
+            DO IX = 1, MXC
+               INDX = KGRPNT(IX,IY)
+               IF (INDX.GT.1) THEN
+                  IF (DEP2(INDX).LE.DEPMIN .AND. ABS(SETUP2(INDX)).GT.1.E-7) THEN
                      CHARS(1) = INTSTR(INDX)
                      CALL TXPBLA(CHARS(1),IF1,IL1)
                      MSGSTR = 'Set-up in dry point with index '// &
@@ -506,13 +627,16 @@ SUBROUTINE SETUPP (KGRPNT, MSTPDA, SETPDA, AC2, DEP2, DEPSAV, &
                      CALL MSGERR ( 2, MSGSTR )
                   END IF
                END IF
-            END IF
+            END DO
          END DO
-      END DO
+      END IF
+      !$OMP END MASTER
+      !$OMP BARRIER
    END IF
 
 !     --- include computed set-up to depth
 
+   !$OMP DO SCHEDULE(STATIC)
    DO IY = 1, MYC
       DO IX = 1, MXC
          INDX = KGRPNT(IX,IY)
@@ -521,9 +645,12 @@ SUBROUTINE SETUPP (KGRPNT, MSTPDA, SETPDA, AC2, DEP2, DEPSAV, &
          END IF
       END DO
    END DO
+   !$OMP END DO
 
-!     --- check whether dry points should be inundated
+!     --- check whether dry points should be inundated (serial on master
+!         to preserve exact Gauss-Seidel wetting propagation order)
 
+   !$OMP MASTER
    DO IY = 1, MYC
       DO IX = 1, MXC
          INDX = KGRPNT(IX,IY)
@@ -572,6 +699,8 @@ SUBROUTINE SETUPP (KGRPNT, MSTPDA, SETPDA, AC2, DEP2, DEPSAV, &
          ENDIF
       ENDDO
    ENDDO
+   !$OMP END MASTER
+   !$OMP BARRIER
 
    RETURN
 !     end of subroutine SETUPP
@@ -579,7 +708,7 @@ end subroutine SETUPP
 !****************************************************************
 
 SUBROUTINE SETUP2D ( SETUP , XCGRID, YCGRID, WFRCX, WFRCY, &
-   KGRPNT, DEPTH , AMAT  , RHS  , JCTA, CONVERGED )
+   KGRPNT, DEPTH , AMAT  , RHS  , JCTA, CONVERGED, ITER_VAL )
 
 !****************************************************************
 
@@ -657,6 +786,7 @@ SUBROUTINE SETUP2D ( SETUP , XCGRID, YCGRID, WFRCX, WFRCY, &
 !     YCGRID      y-coordinates of computational grid
 
    LOGICAL, INTENT(OUT) :: CONVERGED
+   INTEGER, INTENT(IN) :: ITER_VAL
    INTEGER KGRPNT(MXC,MYC)
    REAL    XCGRID(MXC,MYC), YCGRID(MXC,MYC)
    REAL    DEPTH(MCGRD), SETUP(MCGRD), WFRCX(MCGRD), WFRCY(MCGRD)
@@ -715,11 +845,16 @@ SUBROUTINE SETUP2D ( SETUP , XCGRID, YCGRID, WFRCX, WFRCY, &
 !     XOMEG :     optimal overrelaxation parameter for SOR method
 
    INTEGER, SAVE :: IENT = 0
-   INTEGER IAMOUT, ICONV, INDX, INDXB, INDXL, INDXLB, INDXLU, &
-      INDXR, INDXRB, INDXRU, INDXU, IT, IX, IXINF, IY, IYINF, &
-      II, MAXIT
-   REAL    CONTRB, DEPF, FACT, JAC, RES, RESM, RESMI, RESMO, RESM0, &
-      REPS, RHOV, SETPI, XL, XOM, XOMEG
+   INTEGER IAMOUT, ICONV, INDX, INDXB, INDXL, &
+      INDXR, INDXU, IT, IX, IY, &
+      II, MAXIT, MAXIT_KRY, COLOR, IX0, IY0
+   REAL    CONTRB, DEPF, FACT, JAC, RESM, RESMI, RESMO, RESM0, &
+      REPS, RHOV, XL, XOM, XOMEG
+   REAL(real64) :: INV_D, RV, RMAX_ROW, DOTA_ROW, DOTB_ROW
+   REAL(real64) :: RHO_D, DENOM, TT, TS, ALPHA, OMEGA, BETA, REPS_D, REPS_KRY
+   REAL(real64) :: XOM_D, XOM1_D, SETPI_D, RES_D
+   INTEGER :: IXINF_ROW, ICOLOR_C, ICOLOR_X, ICOLOR_Y
+   LOGICAL :: ROW_NON5, FIVE_PT, DO_FALLBACK
 
 !  7. Common blocks used
 !
@@ -773,129 +908,137 @@ SUBROUTINE SETUP2D ( SETUP , XCGRID, YCGRID, WFRCX, WFRCY, &
 !
 ! 13. Source text
 
+   !$OMP MASTER
    IF (LTRACE) CALL STRACE (IENT,'SETUP2D')
+   !$OMP END MASTER
 
-!     --- initialize some arrays
-
-   AMAT = 0.
-   JCTA = 0.
-   RHS  = 0.
-
-!     --- determine contravariant base vector a^(1) times Jacobian
-!         in point type 1
-
-   DO IX = 1, MXC-1
-      INDX = KGRPNT(IX,1)
-      IF ( INDX.GT.1 ) THEN
-         JCTA(INDX,1,1,1) = 0.5*( YCGRID(IX+1,2) + &
-            YCGRID(IX  ,2) - &
-            YCGRID(IX+1,1) - &
-            YCGRID(IX  ,1) )
-         JCTA(INDX,1,1,2) = 0.5*( XCGRID(IX+1,1) + &
-            XCGRID(IX  ,1) - &
-            XCGRID(IX+1,2) - &
-            XCGRID(IX  ,2) )
-      END IF
-   END DO
-   DO IY = 2, MYC-1
+!     --- JCTA depends only on grid coordinates and KGRPNT, so build it once
+!         on the first outer iteration and reuse SETPDA(:, 16:23) thereafter.
+!         AMAT and RHS were already zeroed in SETUPP.
+   IF (ITER_VAL.LE.1) THEN
+!        --- determine contravariant base vector a^(1) times Jacobian
+!            in point type 1
+      !$OMP MASTER
       DO IX = 1, MXC-1
-         INDX = KGRPNT(IX,IY)
+         INDX = KGRPNT(IX,1)
          IF ( INDX.GT.1 ) THEN
-            JCTA(INDX,1,1,1) = 0.25*( YCGRID(IX+1,IY+1) + &
-               YCGRID(IX  ,IY+1) - &
-               YCGRID(IX+1,IY-1) - &
-               YCGRID(IX  ,IY-1) )
-            JCTA(INDX,1,1,2) = 0.25*( XCGRID(IX+1,IY-1) + &
-               XCGRID(IX  ,IY-1) - &
-               XCGRID(IX+1,IY+1) - &
-               XCGRID(IX  ,IY+1) )
+            JCTA(INDX,1,1,1) = 0.5*( YCGRID(IX+1,2) + &
+               YCGRID(IX  ,2) - &
+               YCGRID(IX+1,1) - &
+               YCGRID(IX  ,1) )
+            JCTA(INDX,1,1,2) = 0.5*( XCGRID(IX+1,1) + &
+               XCGRID(IX  ,1) - &
+               XCGRID(IX+1,2) - &
+               XCGRID(IX  ,2) )
          END IF
       END DO
-   END DO
-   DO IX = 1, MXC-1
-      INDX = KGRPNT(IX,MYC)
-      IF ( INDX.GT.1 ) THEN
-         JCTA(INDX,1,1,1) = 0.5*( YCGRID(IX+1,MYC  ) + &
-            YCGRID(IX  ,MYC  ) - &
-            YCGRID(IX+1,MYC-1) - &
-            YCGRID(IX  ,MYC-1) )
-         JCTA(INDX,1,1,2) = 0.5*( XCGRID(IX+1,MYC-1) + &
-            XCGRID(IX  ,MYC-1) - &
-            XCGRID(IX+1,MYC  ) - &
-            XCGRID(IX  ,MYC  ) )
-      END IF
-   END DO
-
-!     --- determine contravariant base vector a^(1) times Jacobian
-!         in point type 2
-
-   DO IY = 1, MYC-1
-      DO IX = 1, MXC
-         INDX = KGRPNT(IX,IY)
-         IF ( INDX.GT.1 ) THEN
-            JCTA(INDX,2,1,1) = YCGRID(IX,IY+1) - YCGRID(IX,IY  )
-            JCTA(INDX,2,1,2) = XCGRID(IX,IY  ) - XCGRID(IX,IY+1)
-         END IF
-      END DO
-   END DO
-
-!     --- determine contravariant base vector a^(2) times Jacobian
-!         in point type 1
-
-   DO IY = 1, MYC
       DO IX = 1, MXC-1
-         INDX = KGRPNT(IX,IY)
+         INDX = KGRPNT(IX,MYC)
          IF ( INDX.GT.1 ) THEN
-            JCTA(INDX,1,2,1) = YCGRID(IX  ,IY) - YCGRID(IX+1,IY)
-            JCTA(INDX,1,2,2) = XCGRID(IX+1,IY) - XCGRID(IX  ,IY)
+            JCTA(INDX,1,1,1) = 0.5*( YCGRID(IX+1,MYC  ) + &
+               YCGRID(IX  ,MYC  ) - &
+               YCGRID(IX+1,MYC-1) - &
+               YCGRID(IX  ,MYC-1) )
+            JCTA(INDX,1,1,2) = 0.5*( XCGRID(IX+1,MYC-1) + &
+               XCGRID(IX  ,MYC-1) - &
+               XCGRID(IX+1,MYC  ) - &
+               XCGRID(IX  ,MYC  ) )
          END IF
       END DO
-   END DO
+      !$OMP END MASTER
+      !$OMP DO SCHEDULE(STATIC)
+      DO IY = 2, MYC-1
+         DO IX = 1, MXC-1
+            INDX = KGRPNT(IX,IY)
+            IF ( INDX.GT.1 ) THEN
+               JCTA(INDX,1,1,1) = 0.25*( YCGRID(IX+1,IY+1) + &
+                  YCGRID(IX  ,IY+1) - &
+                  YCGRID(IX+1,IY-1) - &
+                  YCGRID(IX  ,IY-1) )
+               JCTA(INDX,1,1,2) = 0.25*( XCGRID(IX+1,IY-1) + &
+                  XCGRID(IX  ,IY-1) - &
+                  XCGRID(IX+1,IY+1) - &
+                  XCGRID(IX  ,IY+1) )
+            END IF
+         END DO
+      END DO
+      !$OMP END DO NOWAIT
 
-!     --- determine contravariant base vector a^(2) times Jacobian
-!         in point type 2
+!        --- determine contravariant base vector a^(1) times Jacobian
+!            in point type 2
+      !$OMP DO SCHEDULE(STATIC)
+      DO IY = 1, MYC-1
+         DO IX = 1, MXC
+            INDX = KGRPNT(IX,IY)
+            IF ( INDX.GT.1 ) THEN
+               JCTA(INDX,2,1,1) = YCGRID(IX,IY+1) - YCGRID(IX,IY  )
+               JCTA(INDX,2,1,2) = XCGRID(IX,IY  ) - XCGRID(IX,IY+1)
+            END IF
+         END DO
+      END DO
+      !$OMP END DO NOWAIT
 
-   DO IY = 1, MYC-1
-      INDX = KGRPNT(1,IY)
-      IF ( INDX.GT.1 ) THEN
-         JCTA(INDX,2,2,1) = 0.5*( YCGRID(1,IY+1) + &
-            YCGRID(1,IY  ) - &
-            YCGRID(2,IY+1) - &
-            YCGRID(2,IY  ) )
-         JCTA(INDX,2,2,2) = 0.5*( XCGRID(2,IY+1) + &
-            XCGRID(2,IY  ) - &
-            XCGRID(1,IY+1) - &
-            XCGRID(1,IY  ) )
-      END IF
-      DO IX = 2, MXC-1
-         INDX = KGRPNT(IX,IY)
+!        --- determine contravariant base vector a^(2) times Jacobian
+!            in point type 1
+      !$OMP DO SCHEDULE(STATIC)
+      DO IY = 1, MYC
+         DO IX = 1, MXC-1
+            INDX = KGRPNT(IX,IY)
+            IF ( INDX.GT.1 ) THEN
+               JCTA(INDX,1,2,1) = YCGRID(IX  ,IY) - YCGRID(IX+1,IY)
+               JCTA(INDX,1,2,2) = XCGRID(IX+1,IY) - XCGRID(IX  ,IY)
+            END IF
+         END DO
+      END DO
+      !$OMP END DO NOWAIT
+
+!        --- determine contravariant base vector a^(2) times Jacobian
+!            in point type 2
+      !$OMP DO SCHEDULE(STATIC)
+      DO IY = 1, MYC-1
+         INDX = KGRPNT(1,IY)
          IF ( INDX.GT.1 ) THEN
-            JCTA(INDX,2,2,1) = 0.25*( YCGRID(IX-1,IY+1) + &
-               YCGRID(IX-1,IY  ) - &
-               YCGRID(IX+1,IY+1) - &
-               YCGRID(IX+1,IY  ) )
-            JCTA(INDX,2,2,2) = 0.25*( XCGRID(IX+1,IY+1) + &
-               XCGRID(IX+1,IY  ) - &
-               XCGRID(IX-1,IY+1) - &
-               XCGRID(IX-1,IY  ) )
+            JCTA(INDX,2,2,1) = 0.5*( YCGRID(1,IY+1) + &
+               YCGRID(1,IY  ) - &
+               YCGRID(2,IY+1) - &
+               YCGRID(2,IY  ) )
+            JCTA(INDX,2,2,2) = 0.5*( XCGRID(2,IY+1) + &
+               XCGRID(2,IY  ) - &
+               XCGRID(1,IY+1) - &
+               XCGRID(1,IY  ) )
+         END IF
+         DO IX = 2, MXC-1
+            INDX = KGRPNT(IX,IY)
+            IF ( INDX.GT.1 ) THEN
+               JCTA(INDX,2,2,1) = 0.25*( YCGRID(IX-1,IY+1) + &
+                  YCGRID(IX-1,IY  ) - &
+                  YCGRID(IX+1,IY+1) - &
+                  YCGRID(IX+1,IY  ) )
+               JCTA(INDX,2,2,2) = 0.25*( XCGRID(IX+1,IY+1) + &
+                  XCGRID(IX+1,IY  ) - &
+                  XCGRID(IX-1,IY+1) - &
+                  XCGRID(IX-1,IY  ) )
+            END IF
+         END DO
+         INDX = KGRPNT(MXC,IY)
+         IF ( INDX.GT.1 ) THEN
+            JCTA(INDX,2,2,1) = 0.5*( YCGRID(MXC-1,IY+1) + &
+               YCGRID(MXC-1,IY  ) - &
+               YCGRID(MXC  ,IY+1) - &
+               YCGRID(MXC  ,IY  ) )
+            JCTA(INDX,2,2,2) = 0.5*( XCGRID(MXC  ,IY+1) + &
+               XCGRID(MXC  ,IY  ) - &
+               XCGRID(MXC-1,IY+1) - &
+               XCGRID(MXC-1,IY  ) )
          END IF
       END DO
-      INDX = KGRPNT(MXC,IY)
-      IF ( INDX.GT.1 ) THEN
-         JCTA(INDX,2,2,1) = 0.5*( YCGRID(MXC-1,IY+1) + &
-            YCGRID(MXC-1,IY  ) - &
-            YCGRID(MXC  ,IY+1) - &
-            YCGRID(MXC  ,IY  ) )
-         JCTA(INDX,2,2,2) = 0.5*( XCGRID(MXC  ,IY+1) + &
-            XCGRID(MXC  ,IY  ) - &
-            XCGRID(MXC-1,IY+1) - &
-            XCGRID(MXC-1,IY  ) )
-      END IF
-   END DO
+      !$OMP END DO
+   END IF
 
-!     --- build right-hand side of the system of equations
+!     --- build right-hand side and matrix of the system of equations
 !
-!     --- interior domain
+!     --- interior domain (parallel across rows)
+   !$OMP DO SCHEDULE(STATIC)
    DO IY = 2, MYC-1
       DO IX = 2, MXC-1
          INDX  = KGRPNT(IX  ,IY  )
@@ -910,6 +1053,24 @@ SUBROUTINE SETUP2D ( SETUP , XCGRID, YCGRID, WFRCX, WFRCY, &
                   *(WFRCX(INDX)+WFRCX(INDXR)) &
                   - 0.5*JCTA(INDX,1,1,2) &
                   *(WFRCY(INDX)+WFRCY(INDXR))
+               DEPF = 0.5*(DEPTH(INDX)+DEPTH(INDXR))
+               JAC  = JCTA(INDX,1,1,1)*JCTA(INDX,1,2,2) - &
+                  JCTA(INDX,1,1,2)*JCTA(INDX,1,2,1)
+               IF ( JAC.NE.0. ) THEN
+                  FACT = -DEPF/JAC
+               ELSE
+                  FACT = 0.
+               END IF
+               CONTRB = FACT*(JCTA(INDX,1,1,1)*JCTA(INDX,1,1,1)+ &
+                  JCTA(INDX,1,1,2)*JCTA(INDX,1,1,2))
+               AMAT(INDX,1) = AMAT(INDX,1) - CONTRB
+               AMAT(INDX,6) = AMAT(INDX,6) + CONTRB
+               CONTRB = FACT*(JCTA(INDX,1,1,1)*JCTA(INDX,1,2,1)+ &
+                  JCTA(INDX,1,1,2)*JCTA(INDX,1,2,2))
+               AMAT(INDX,3) = AMAT(INDX,3) - 0.25*CONTRB
+               AMAT(INDX,4) = AMAT(INDX,4) - 0.25*CONTRB
+               AMAT(INDX,8) = AMAT(INDX,8) + 0.25*CONTRB
+               AMAT(INDX,9) = AMAT(INDX,9) + 0.25*CONTRB
             END IF
 !              --- contribution of left flux
             IF ( INDXL.GT.1 .AND. DEPTH(INDXL).GT.DEPMIN ) THEN
@@ -917,6 +1078,24 @@ SUBROUTINE SETUP2D ( SETUP , XCGRID, YCGRID, WFRCX, WFRCY, &
                   *(WFRCX(INDXL)+WFRCX(INDX)) &
                   + 0.5*JCTA(INDXL,1,1,2) &
                   *(WFRCY(INDXL)+WFRCY(INDX))
+               DEPF = 0.5*(DEPTH(INDXL)+DEPTH(INDX))
+               JAC  = JCTA(INDXL,1,1,1)*JCTA(INDXL,1,2,2) - &
+                  JCTA(INDXL,1,1,2)*JCTA(INDXL,1,2,1)
+               IF ( JAC.NE.0. ) THEN
+                  FACT = -DEPF/JAC
+               ELSE
+                  FACT = 0.
+               END IF
+               CONTRB = -FACT*(JCTA(INDXL,1,1,1)*JCTA(INDXL,1,1,1)+ &
+                  JCTA(INDXL,1,1,2)*JCTA(INDXL,1,1,2))
+               AMAT(INDX,1) = AMAT(INDX,1) + CONTRB
+               AMAT(INDX,5) = AMAT(INDX,5) - CONTRB
+               CONTRB = -FACT*(JCTA(INDXL,1,1,1)*JCTA(INDXL,1,2,1)+ &
+                  JCTA(INDXL,1,1,2)*JCTA(INDXL,1,2,2))
+               AMAT(INDX,2) = AMAT(INDX,2) - 0.25*CONTRB
+               AMAT(INDX,3) = AMAT(INDX,3) - 0.25*CONTRB
+               AMAT(INDX,7) = AMAT(INDX,7) + 0.25*CONTRB
+               AMAT(INDX,8) = AMAT(INDX,8) + 0.25*CONTRB
             END IF
 !              --- contribution of upper flux
             IF ( INDXU.GT.1 .AND. DEPTH(INDXU).GT.DEPMIN ) THEN
@@ -924,6 +1103,24 @@ SUBROUTINE SETUP2D ( SETUP , XCGRID, YCGRID, WFRCX, WFRCY, &
                   *(WFRCX(INDX)+WFRCX(INDXU)) &
                   - 0.5*JCTA(INDX,2,2,2) &
                   *(WFRCY(INDX)+WFRCY(INDXU))
+               DEPF = 0.5*(DEPTH(INDX)+DEPTH(INDXU))
+               JAC  = JCTA(INDX,2,1,1)*JCTA(INDX,2,2,2) - &
+                  JCTA(INDX,2,1,2)*JCTA(INDX,2,2,1)
+               IF ( JAC.NE.0. ) THEN
+                  FACT = -DEPF/JAC
+               ELSE
+                  FACT = 0.
+               END IF
+               CONTRB = FACT*(JCTA(INDX,2,2,1)*JCTA(INDX,2,2,1)+ &
+                  JCTA(INDX,2,2,2)*JCTA(INDX,2,2,2))
+               AMAT(INDX,1) = AMAT(INDX,1) - CONTRB
+               AMAT(INDX,8) = AMAT(INDX,8) + CONTRB
+               CONTRB = FACT*(JCTA(INDX,2,2,1)*JCTA(INDX,2,1,1)+ &
+                  JCTA(INDX,2,2,2)*JCTA(INDX,2,1,2))
+               AMAT(INDX,5) = AMAT(INDX,5) - 0.25*CONTRB
+               AMAT(INDX,6) = AMAT(INDX,6) + 0.25*CONTRB
+               AMAT(INDX,7) = AMAT(INDX,7) - 0.25*CONTRB
+               AMAT(INDX,9) = AMAT(INDX,9) + 0.25*CONTRB
             END IF
 !              --- contribution of bottom flux
             IF ( INDXB.GT.1 .AND. DEPTH(INDXB).GT.DEPMIN ) THEN
@@ -931,11 +1128,40 @@ SUBROUTINE SETUP2D ( SETUP , XCGRID, YCGRID, WFRCX, WFRCY, &
                   *(WFRCX(INDXB)+WFRCX(INDX)) &
                   + 0.5*JCTA(INDXB,2,2,2) &
                   *(WFRCY(INDXB)+WFRCY(INDX))
+               DEPF = 0.5*(DEPTH(INDXB)+DEPTH(INDX))
+               JAC  = JCTA(INDXB,2,1,1)*JCTA(INDXB,2,2,2) - &
+                  JCTA(INDXB,2,1,2)*JCTA(INDXB,2,2,1)
+               IF ( JAC.NE.0. ) THEN
+                  FACT = -DEPF/JAC
+               ELSE
+                  FACT = 0.
+               END IF
+               CONTRB = -FACT*(JCTA(INDXB,2,2,1)*JCTA(INDXB,2,2,1)+ &
+                  JCTA(INDXB,2,2,2)*JCTA(INDXB,2,2,2))
+               AMAT(INDX,1) = AMAT(INDX,1) + CONTRB
+               AMAT(INDX,3) = AMAT(INDX,3) - CONTRB
+               CONTRB = -FACT*(JCTA(INDXB,2,2,1)*JCTA(INDXB,2,1,1)+ &
+                  JCTA(INDXB,2,2,2)*JCTA(INDXB,2,1,2))
+               AMAT(INDX,2) = AMAT(INDX,2) - 0.25*CONTRB
+               AMAT(INDX,4) = AMAT(INDX,4) + 0.25*CONTRB
+               AMAT(INDX,5) = AMAT(INDX,5) - 0.25*CONTRB
+               AMAT(INDX,6) = AMAT(INDX,6) + 0.25*CONTRB
             END IF
+         END IF
+         IF ( INDX.GT.1 .AND. AMAT(INDX,1).EQ.0. ) THEN
+            AMAT(INDX,:) = 0.0
+            AMAT(INDX,1) = 1.0
+            RHS (INDX  ) = 0.0
          END IF
       END DO
    END DO
+   !$OMP END DO NOWAIT
 
+!     --- boundaries and corners (O(MXC + MYC), executed on master)
+   !$OMP MASTER
+   AMAT(1,:) = 0.0
+   AMAT(1,1) = 1.0
+   RHS (1  ) = 0.0
 !     --- lower boundary (IY=1)
    DO IX = 2, MXC-1
       INDX  = KGRPNT(IX  ,1)
@@ -1144,110 +1370,9 @@ SUBROUTINE SETUP2D ( SETUP , XCGRID, YCGRID, WFRCX, WFRCY, &
       END IF
    END IF
 
-!     --- build the matrix of the linear system
+!     --- build the matrix of the linear system (boundaries and corners;
+!         interior rows were assembled in parallel above)
 !
-!     --- interior domain
-   DO IY = 2, MYC-1
-      DO IX = 2, MXC-1
-         INDX  = KGRPNT(IX  ,IY  )
-         INDXL = KGRPNT(IX-1,IY  )
-         INDXR = KGRPNT(IX+1,IY  )
-         INDXB = KGRPNT(IX  ,IY-1)
-         INDXU = KGRPNT(IX  ,IY+1)
-         IF ( INDX.GT.1 .AND. DEPTH(INDX).GT.DEPMIN ) THEN
-!              --- contribution of right flux
-            IF ( INDXR.GT.1 .AND. DEPTH(INDXR).GT.DEPMIN ) THEN
-               DEPF = 0.5*(DEPTH(INDX)+DEPTH(INDXR))
-               JAC  = JCTA(INDX,1,1,1)*JCTA(INDX,1,2,2) - &
-                  JCTA(INDX,1,1,2)*JCTA(INDX,1,2,1)
-               IF ( JAC.NE.0. ) THEN
-                  FACT = -DEPF/JAC
-               ELSE
-                  FACT = 0.
-               END IF
-               CONTRB = FACT*(JCTA(INDX,1,1,1)*JCTA(INDX,1,1,1)+ &
-                  JCTA(INDX,1,1,2)*JCTA(INDX,1,1,2))
-               AMAT(INDX,1) = AMAT(INDX,1) - CONTRB
-               AMAT(INDX,6) = AMAT(INDX,6) + CONTRB
-               CONTRB = FACT*(JCTA(INDX,1,1,1)*JCTA(INDX,1,2,1)+ &
-                  JCTA(INDX,1,1,2)*JCTA(INDX,1,2,2))
-               AMAT(INDX,3) = AMAT(INDX,3) - 0.25*CONTRB
-               AMAT(INDX,4) = AMAT(INDX,4) - 0.25*CONTRB
-               AMAT(INDX,8) = AMAT(INDX,8) + 0.25*CONTRB
-               AMAT(INDX,9) = AMAT(INDX,9) + 0.25*CONTRB
-            END IF
-!              --- contribution of left flux
-            IF ( INDXL.GT.1 .AND. DEPTH(INDXL).GT.DEPMIN ) THEN
-               DEPF = 0.5*(DEPTH(INDXL)+DEPTH(INDX))
-               JAC  = JCTA(INDXL,1,1,1)*JCTA(INDXL,1,2,2) - &
-                  JCTA(INDXL,1,1,2)*JCTA(INDXL,1,2,1)
-               IF ( JAC.NE.0. ) THEN
-                  FACT = -DEPF/JAC
-               ELSE
-                  FACT = 0.
-               END IF
-               CONTRB = -FACT*(JCTA(INDXL,1,1,1)*JCTA(INDXL,1,1,1)+ &
-                  JCTA(INDXL,1,1,2)*JCTA(INDXL,1,1,2))
-               AMAT(INDX,1) = AMAT(INDX,1) + CONTRB
-               AMAT(INDX,5) = AMAT(INDX,5) - CONTRB
-               CONTRB = -FACT*(JCTA(INDXL,1,1,1)*JCTA(INDXL,1,2,1)+ &
-                  JCTA(INDXL,1,1,2)*JCTA(INDXL,1,2,2))
-               AMAT(INDX,2) = AMAT(INDX,2) - 0.25*CONTRB
-               AMAT(INDX,3) = AMAT(INDX,3) - 0.25*CONTRB
-               AMAT(INDX,7) = AMAT(INDX,7) + 0.25*CONTRB
-               AMAT(INDX,8) = AMAT(INDX,8) + 0.25*CONTRB
-            END IF
-!              --- contribution of upper flux
-            IF ( INDXU.GT.1 .AND. DEPTH(INDXU).GT.DEPMIN ) THEN
-               DEPF = 0.5*(DEPTH(INDX)+DEPTH(INDXU))
-               JAC  = JCTA(INDX,2,1,1)*JCTA(INDX,2,2,2) - &
-                  JCTA(INDX,2,1,2)*JCTA(INDX,2,2,1)
-               IF ( JAC.NE.0. ) THEN
-                  FACT = -DEPF/JAC
-               ELSE
-                  FACT = 0.
-               END IF
-               CONTRB = FACT*(JCTA(INDX,2,2,1)*JCTA(INDX,2,2,1)+ &
-                  JCTA(INDX,2,2,2)*JCTA(INDX,2,2,2))
-               AMAT(INDX,1) = AMAT(INDX,1) - CONTRB
-               AMAT(INDX,8) = AMAT(INDX,8) + CONTRB
-               CONTRB = FACT*(JCTA(INDX,2,2,1)*JCTA(INDX,2,1,1)+ &
-                  JCTA(INDX,2,2,2)*JCTA(INDX,2,1,2))
-               AMAT(INDX,5) = AMAT(INDX,5) - 0.25*CONTRB
-               AMAT(INDX,6) = AMAT(INDX,6) + 0.25*CONTRB
-               AMAT(INDX,7) = AMAT(INDX,7) - 0.25*CONTRB
-               AMAT(INDX,9) = AMAT(INDX,9) + 0.25*CONTRB
-            END IF
-!              --- contribution of bottom flux
-            IF ( INDXB.GT.1 .AND. DEPTH(INDXB).GT.DEPMIN ) THEN
-               DEPF = 0.5*(DEPTH(INDXB)+DEPTH(INDX))
-               JAC  = JCTA(INDXB,2,1,1)*JCTA(INDXB,2,2,2) - &
-                  JCTA(INDXB,2,1,2)*JCTA(INDXB,2,2,1)
-               IF ( JAC.NE.0. ) THEN
-                  FACT = -DEPF/JAC
-               ELSE
-                  FACT = 0.
-               END IF
-               CONTRB = -FACT*(JCTA(INDXB,2,2,1)*JCTA(INDXB,2,2,1)+ &
-                  JCTA(INDXB,2,2,2)*JCTA(INDXB,2,2,2))
-               AMAT(INDX,1) = AMAT(INDX,1) + CONTRB
-               AMAT(INDX,3) = AMAT(INDX,3) - CONTRB
-               CONTRB = -FACT*(JCTA(INDXB,2,2,1)*JCTA(INDXB,2,1,1)+ &
-                  JCTA(INDXB,2,2,2)*JCTA(INDXB,2,1,2))
-               AMAT(INDX,2) = AMAT(INDX,2) - 0.25*CONTRB
-               AMAT(INDX,4) = AMAT(INDX,4) + 0.25*CONTRB
-               AMAT(INDX,5) = AMAT(INDX,5) - 0.25*CONTRB
-               AMAT(INDX,6) = AMAT(INDX,6) + 0.25*CONTRB
-            END IF
-         END IF
-         IF ( AMAT(INDX,1).EQ.0. ) THEN
-            AMAT(INDX,:) = 0.0
-            AMAT(INDX,1) = 1.0
-            RHS (INDX  ) = 0.0
-         END IF
-      END DO
-   END DO
-
 !     --- lower boundary (IY=1)
    DO IX = 2, MXC-1
       INDX  = KGRPNT(IX  ,1)
@@ -1891,295 +2016,560 @@ SUBROUTINE SETUP2D ( SETUP , XCGRID, YCGRID, WFRCX, WFRCY, &
       END DO
    END IF
 
+!     --- allocate/reuse 2D solver workspace (with 1-cell zero halos on s_x
+!         and s_z so stencil loops run uniformly across 1..MXC, 1..MYC)
+   IF (.NOT.ALLOCATED(s_a8)) THEN
+      ALLOCATE(s_a8(8, MXC, MYC), s_b(MXC, MYC), &
+         s_x(0:MXC+1, 0:MYC+1), s_r(MXC, MYC), s_r0(MXC, MYC), &
+         s_p(MXC, MYC), s_v(MXC, MYC), s_s(MXC, MYC), &
+         s_t(MXC, MYC), s_z(0:MXC+1, 0:MYC+1), &
+         row_dot_a(MYC), row_dot_b(MYC), row_rmax(MYC), row_ixinf(MYC))
+   ELSE IF (SIZE(s_b,1).NE.MXC .OR. SIZE(s_b,2).NE.MYC) THEN
+      DEALLOCATE(s_a8, s_b, s_x, s_r, s_r0, s_p, s_v, s_s, s_t, s_z, &
+         row_dot_a, row_dot_b, row_rmax, row_ixinf)
+      ALLOCATE(s_a8(8, MXC, MYC), s_b(MXC, MYC), &
+         s_x(0:MXC+1, 0:MYC+1), s_r(MXC, MYC), s_r0(MXC, MYC), &
+         s_p(MXC, MYC), s_v(MXC, MYC), s_s(MXC, MYC), &
+         s_t(MXC, MYC), s_z(0:MXC+1, 0:MYC+1), &
+         row_dot_a(MYC), row_dot_b(MYC), row_rmax(MYC), row_ixinf(MYC))
+   END IF
+   s_x(0, :) = 0.0_real64; s_x(MXC+1, :) = 0.0_real64
+   s_x(:, 0) = 0.0_real64; s_x(:, MYC+1) = 0.0_real64
+   s_z(0, :) = 0.0_real64; s_z(MXC+1, :) = 0.0_real64
+   s_z(:, 0) = 0.0_real64; s_z(:, MYC+1) = 0.0_real64
+   CONVERGED = .TRUE.
+   solver_done_s = .FALSE.
+   solver_fallback_s = .FALSE.
+   solver_it_s = 0
+   solver_resm_s = 0.0_real64
+   solver_resm0_s = 0.0_real64
+   solver_ixinf_s = 0
+   solver_iyinf_s = 0
+   !$OMP END MASTER
+   !$OMP BARRIER
+
+!     --- pack row-scaled matrix D^{-1} A and right-hand side D^{-1} b into
+!         contiguous 2D double-precision arrays (eliminating KGRPNT lookups
+!         and divisions inside the solver). Off-diagonals 1..4 hold the
+!         5-point neighbours (S, W, E, N) and 5..8 hold the diagonal corners
+!         (SW, SE, NW, NE).
+   !$OMP DO SCHEDULE(STATIC)
+   DO IY = 1, MYC
+      ROW_NON5 = .FALSE.
+      DO IX = 1, MXC
+         INDX = KGRPNT(IX, IY)
+         IF (INDX.GT.1 .AND. AMAT(INDX,1).NE.0.) THEN
+            INV_D = 1.0_real64 / REAL(AMAT(INDX,1), real64)
+            s_a8(1,IX,IY) = REAL(AMAT(INDX,3), real64) * INV_D
+            s_a8(2,IX,IY) = REAL(AMAT(INDX,5), real64) * INV_D
+            s_a8(3,IX,IY) = REAL(AMAT(INDX,6), real64) * INV_D
+            s_a8(4,IX,IY) = REAL(AMAT(INDX,8), real64) * INV_D
+            s_a8(5,IX,IY) = REAL(AMAT(INDX,2), real64) * INV_D
+            s_a8(6,IX,IY) = REAL(AMAT(INDX,4), real64) * INV_D
+            s_a8(7,IX,IY) = REAL(AMAT(INDX,7), real64) * INV_D
+            s_a8(8,IX,IY) = REAL(AMAT(INDX,9), real64) * INV_D
+            s_b(IX,IY)    = REAL(RHS(INDX), real64) * INV_D
+            s_x(IX,IY)    = REAL(SETUP(INDX), real64)
+            IF (s_a8(5,IX,IY).NE.0.0_real64 .OR. s_a8(6,IX,IY).NE.0.0_real64 .OR. &
+               s_a8(7,IX,IY).NE.0.0_real64 .OR. s_a8(8,IX,IY).NE.0.0_real64) ROW_NON5 = .TRUE.
+         ELSE
+            s_a8(:,IX,IY) = 0.0_real64
+            s_b(IX,IY)    = 0.0_real64
+            s_x(IX,IY)    = 0.0_real64
+         END IF
+      END DO
+      row_dot_a(IY) = MERGE(1.0_real64, 0.0_real64, ROW_NON5)
+   END DO
+   !$OMP END DO
+
+   !$OMP MASTER
+   setup_five_pt_s = ALL(row_dot_a(1:MYC) .EQ. 0.0_real64)
+   !$OMP END MASTER
+   !$OMP BARRIER
+
+   FIVE_PT = setup_five_pt_s
+
 !     --- set parameters for the solver
 
-   REPS   = PNUMS(PNUMS_SUPEPS)
-   IAMOUT = INT(PNUMS(PNUMS_SUPPRN))
-   MAXIT  = INT(PNUMS(PNUMS_SUPMAX))
+   REPS     = PNUMS(PNUMS_SUPEPS)
+   REPS_D   = REAL(REPS, real64)
+!  Upstream SOR checks |x^{k+1}-x^k| <= REPS with XOMEG ~ 1.85, which leaves a
+!  tighter scaled residual than REPS itself; target 0.1*REPS in BiCGSTAB so the
+!  smooth low-frequency Poisson modes match the converged solution closely.
+   REPS_KRY = 0.1_real64 * REPS_D
+   IAMOUT   = INT(PNUMS(PNUMS_SUPPRN))
+   MAXIT    = INT(PNUMS(PNUMS_SUPMAX))
 
-   CONVERGED = .TRUE.
+!     --- compute initial scaled residual r = b_s - A_s * x and its inf-norm.
+!         Because A_s = D^{-1} A, ||r||_inf equals the Jacobi update norm
+!         used as the stopping criterion in upstream SETUP2D.
+   CALL setup2d_spmv(MXC, MYC, FIVE_PT, s_x, s_r, SUB_FROM_B=.TRUE.)
+   !$OMP DO SCHEDULE(STATIC)
+   DO IY = 1, MYC
+      RMAX_ROW = 0.0_real64
+      IXINF_ROW = 0
+      DO IX = 1, MXC
+         s_r0(IX,IY) = s_r(IX,IY)
+         RV = ABS(s_r(IX,IY))
+         IF (RV.GT.RMAX_ROW) THEN
+            RMAX_ROW = RV
+            IXINF_ROW = IX
+         END IF
+      END DO
+      row_rmax(IY) = RMAX_ROW
+      row_ixinf(IY) = IXINF_ROW
+   END DO
+   !$OMP END DO
 
-!     --- determine relaxation factor
-
-   IF ( RELAX.EQ.-1. ) THEN
-      IF ( MCGRD.LT.100 ) THEN
-         RHOV = 1. - 1./REAL(MCGRD)
-      ELSE IF ( MCGRD.LT.1000 ) THEN
-         RHOV = 1. - 3./REAL(MCGRD)
-      ELSE
-         RHOV = 1. - 10./REAL(MCGRD)
+   !$OMP MASTER
+   solver_resm0_s = 0.0_real64
+   solver_ixinf_s = 0
+   solver_iyinf_s = 0
+   DO IY = 1, MYC
+      IF (row_rmax(IY).GT.solver_resm0_s) THEN
+         solver_resm0_s = row_rmax(IY)
+         solver_ixinf_s = row_ixinf(IY)
+         solver_iyinf_s = IY
       END IF
-      XOMEG = 2./(1.+SQRT(1.-RHOV*RHOV))
-   ELSE
-      XOMEG = RELAX
+   END DO
+   solver_resm_s = solver_resm0_s
+   solver_rho_old_s = 1.0_real64
+   solver_alpha_s   = 1.0_real64
+   solver_omega_s   = 1.0_real64
+   IF (solver_resm0_s.LE.REPS_KRY) THEN
+      solver_done_s = .TRUE.
+      solver_it_s = 1
+      IF (IAMOUT.EQ.2) THEN
+         WRITE (PRINTF,'(A,I3,A,E12.6,A,I3,A,I3,A)') &
+            ' ++ SETUP2D: iter = ',1,'    res = ',REAL(solver_resm0_s), &
+            ' in (IX,IY) = (',solver_ixinf_s,',',solver_iyinf_s,')'
+      END IF
+   ELSE IF (.NOT.(solver_resm0_s.LE.1.0E8_real64)) THEN
+      solver_fallback_s = .TRUE.
+   END IF
+   !$OMP END MASTER
+   !$OMP BARRIER
+
+!     --- solve the linear system with OpenMP-parallel, thread-deterministic
+!         BiCGSTAB in double precision preconditioned by Red-Black (5-point)
+!         or 4-color (9-point) Symmetric Gauss-Seidel. For small grids
+!         (MXC*MYC < 4000), run the identical algorithm on master to avoid
+!         OpenMP barrier overhead when many threads share few rows.
+   MAXIT_KRY = MIN(MAXIT, 250)
+   IF (MXC * MYC .LT. 4000) THEN
+      !$OMP MASTER
+      IF (.NOT.solver_done_s .AND. .NOT.solver_fallback_s .AND. MAXIT_KRY.GT.0) THEN
+         CALL setup2d_bicgstab_serial(MXC, MYC, FIVE_PT, MAXIT_KRY, REPS_D, REPS_KRY, IAMOUT)
+      END IF
+      !$OMP END MASTER
+      !$OMP BARRIER
+   ELSE IF (.NOT.solver_done_s .AND. .NOT.solver_fallback_s .AND. MAXIT_KRY.GT.0) THEN
+      bicg_loop: DO IT = 1, MAXIT_KRY
+!        rho = dot(r0, r)
+         !$OMP DO SCHEDULE(STATIC)
+         DO IY = 1, MYC
+            DOTA_ROW = 0.0_real64
+            !$OMP SIMD REDUCTION(+:DOTA_ROW)
+            DO IX = 1, MXC
+               DOTA_ROW = DOTA_ROW + s_r0(IX,IY) * s_r(IX,IY)
+            END DO
+            row_dot_a(IY) = DOTA_ROW
+         END DO
+         !$OMP END DO
+
+         !$OMP MASTER
+         RHO_D = 0.0_real64
+         DO IY = 1, MYC
+            RHO_D = RHO_D + row_dot_a(IY)
+         END DO
+         solver_rho_s = RHO_D
+         IF (.NOT.(ABS(RHO_D).GT.1.0E-30_real64) .OR. .NOT.(ABS(RHO_D).LT.HUGE(1.0_real64))) THEN
+            solver_fallback_s = .TRUE.
+         ELSE IF (IT.GT.1) THEN
+            solver_beta_s = (RHO_D / solver_rho_old_s) * (solver_alpha_s / solver_omega_s)
+            IF (.NOT.(ABS(solver_beta_s).LT.HUGE(1.0_real64))) solver_fallback_s = .TRUE.
+         END IF
+         !$OMP END MASTER
+         !$OMP BARRIER
+         IF (solver_fallback_s) EXIT bicg_loop
+
+         IF (IT.EQ.1) THEN
+            !$OMP DO SCHEDULE(STATIC)
+            DO IY = 1, MYC
+               !$OMP SIMD
+               DO IX = 1, MXC
+                  s_p(IX,IY) = s_r(IX,IY)
+               END DO
+            END DO
+            !$OMP END DO
+         ELSE
+            BETA = solver_beta_s
+            OMEGA = solver_omega_s
+            !$OMP DO SCHEDULE(STATIC)
+            DO IY = 1, MYC
+               !$OMP SIMD
+               DO IX = 1, MXC
+                  s_p(IX,IY) = s_r(IX,IY) + BETA * (s_p(IX,IY) - OMEGA * s_v(IX,IY))
+               END DO
+            END DO
+            !$OMP END DO
+         END IF
+
+!        z = M^{-1} p,  v = A_s * z,  denom = dot(r0, v)
+         CALL setup2d_ssor_precond(MXC, MYC, FIVE_PT, s_p, s_z)
+         CALL setup2d_spmv(MXC, MYC, FIVE_PT, s_z, s_v, SUB_FROM_B=.FALSE.)
+
+         !$OMP DO SCHEDULE(STATIC)
+         DO IY = 1, MYC
+            DOTA_ROW = 0.0_real64
+            !$OMP SIMD REDUCTION(+:DOTA_ROW)
+            DO IX = 1, MXC
+               DOTA_ROW = DOTA_ROW + s_r0(IX,IY) * s_v(IX,IY)
+            END DO
+            row_dot_a(IY) = DOTA_ROW
+         END DO
+         !$OMP END DO
+
+         !$OMP MASTER
+         DENOM = 0.0_real64
+         DO IY = 1, MYC
+            DENOM = DENOM + row_dot_a(IY)
+         END DO
+         IF (.NOT.(ABS(DENOM).GT.1.0E-30_real64) .OR. .NOT.(ABS(DENOM).LT.HUGE(1.0_real64))) THEN
+            solver_fallback_s = .TRUE.
+         ELSE
+            solver_alpha_s = solver_rho_s / DENOM
+            IF (.NOT.(ABS(solver_alpha_s).LT.HUGE(1.0_real64))) solver_fallback_s = .TRUE.
+         END IF
+         !$OMP END MASTER
+         !$OMP BARRIER
+         IF (solver_fallback_s) EXIT bicg_loop
+
+!        x = x + alpha * z,  s = r - alpha * v,  check half-step residual
+         ALPHA = solver_alpha_s
+         !$OMP DO SCHEDULE(STATIC)
+         DO IY = 1, MYC
+            RMAX_ROW = 0.0_real64
+            IXINF_ROW = 0
+            DO IX = 1, MXC
+               s_x(IX,IY) = s_x(IX,IY) + ALPHA * s_z(IX,IY)
+               RV = s_r(IX,IY) - ALPHA * s_v(IX,IY)
+               s_s(IX,IY) = RV
+               IF (ABS(RV).GT.RMAX_ROW) THEN
+                  RMAX_ROW = ABS(RV)
+                  IXINF_ROW = IX
+               END IF
+            END DO
+            row_rmax(IY) = RMAX_ROW
+            row_ixinf(IY) = IXINF_ROW
+         END DO
+         !$OMP END DO
+
+         !$OMP MASTER
+         solver_resm_s = 0.0_real64
+         solver_ixinf_s = 0
+         solver_iyinf_s = 0
+         DO IY = 1, MYC
+            IF (row_rmax(IY).GT.solver_resm_s) THEN
+               solver_resm_s = row_rmax(IY)
+               solver_ixinf_s = row_ixinf(IY)
+               solver_iyinf_s = IY
+            END IF
+         END DO
+         solver_it_s = IT
+         IF (solver_resm_s.LE.REPS_KRY) THEN
+            solver_done_s = .TRUE.
+            IF (IAMOUT.EQ.2) THEN
+               WRITE (PRINTF,'(A,I3,A,E12.6,A,I3,A,I3,A)') &
+                  ' ++ SETUP2D: iter = ',IT,'    res = ',REAL(solver_resm_s), &
+                  ' in (IX,IY) = (',solver_ixinf_s,',',solver_iyinf_s,')'
+            END IF
+         END IF
+         !$OMP END MASTER
+         !$OMP BARRIER
+         IF (solver_done_s) EXIT bicg_loop
+
+!        z = M^{-1} s,  t = A_s * z,  omega = dot(t, s) / dot(t, t)
+         CALL setup2d_ssor_precond(MXC, MYC, FIVE_PT, s_s, s_z)
+         CALL setup2d_spmv(MXC, MYC, FIVE_PT, s_z, s_t, SUB_FROM_B=.FALSE.)
+
+         !$OMP DO SCHEDULE(STATIC)
+         DO IY = 1, MYC
+            DOTA_ROW = 0.0_real64
+            DOTB_ROW = 0.0_real64
+            !$OMP SIMD REDUCTION(+:DOTA_ROW, DOTB_ROW)
+            DO IX = 1, MXC
+               DOTA_ROW = DOTA_ROW + s_t(IX,IY) * s_t(IX,IY)
+               DOTB_ROW = DOTB_ROW + s_t(IX,IY) * s_s(IX,IY)
+            END DO
+            row_dot_a(IY) = DOTA_ROW
+            row_dot_b(IY) = DOTB_ROW
+         END DO
+         !$OMP END DO
+
+         !$OMP MASTER
+         TT = 0.0_real64
+         TS = 0.0_real64
+         DO IY = 1, MYC
+            TT = TT + row_dot_a(IY)
+            TS = TS + row_dot_b(IY)
+         END DO
+         IF (.NOT.(TT.GT.1.0E-30_real64) .OR. .NOT.(TT.LT.HUGE(1.0_real64))) THEN
+            solver_fallback_s = .TRUE.
+         ELSE
+            solver_omega_s = TS / TT
+            IF (.NOT.(ABS(solver_omega_s).GT.1.0E-30_real64) .OR. &
+               .NOT.(ABS(solver_omega_s).LT.HUGE(1.0_real64))) THEN
+               solver_fallback_s = .TRUE.
+            END IF
+         END IF
+         !$OMP END MASTER
+         !$OMP BARRIER
+         IF (solver_fallback_s) EXIT bicg_loop
+
+!        x = x + omega * z,  r = s - omega * t,  check residual inf-norm
+         OMEGA = solver_omega_s
+         !$OMP DO SCHEDULE(STATIC)
+         DO IY = 1, MYC
+            RMAX_ROW = 0.0_real64
+            IXINF_ROW = 0
+            DO IX = 1, MXC
+               s_x(IX,IY) = s_x(IX,IY) + OMEGA * s_z(IX,IY)
+               RV = s_s(IX,IY) - OMEGA * s_t(IX,IY)
+               s_r(IX,IY) = RV
+               IF (ABS(RV).GT.RMAX_ROW) THEN
+                  RMAX_ROW = ABS(RV)
+                  IXINF_ROW = IX
+               END IF
+            END DO
+            row_rmax(IY) = RMAX_ROW
+            row_ixinf(IY) = IXINF_ROW
+         END DO
+         !$OMP END DO
+
+         !$OMP MASTER
+         solver_resm_s = 0.0_real64
+         solver_ixinf_s = 0
+         solver_iyinf_s = 0
+         DO IY = 1, MYC
+            IF (row_rmax(IY).GT.solver_resm_s) THEN
+               solver_resm_s = row_rmax(IY)
+               solver_ixinf_s = row_ixinf(IY)
+               solver_iyinf_s = IY
+            END IF
+         END DO
+         solver_rho_old_s = solver_rho_s
+         solver_it_s = IT
+         IF (IAMOUT.EQ.2) THEN
+            WRITE (PRINTF,'(A,I3,A,E12.6,A,I3,A,I3,A)') &
+               ' ++ SETUP2D: iter = ',IT,'    res = ',REAL(solver_resm_s), &
+               ' in (IX,IY) = (',solver_ixinf_s,',',solver_iyinf_s,')'
+         END IF
+         IF (solver_resm_s.LE.REPS_KRY) THEN
+            solver_done_s = .TRUE.
+         ELSE IF (.NOT.(solver_resm_s.LE.1.0E8_real64)) THEN
+            solver_fallback_s = .TRUE.
+         END IF
+         !$OMP END MASTER
+         !$OMP BARRIER
+         IF (solver_done_s .OR. solver_fallback_s) EXIT bicg_loop
+      END DO bicg_loop
+      !$OMP MASTER
+      IF (.NOT.solver_done_s .AND. .NOT.solver_fallback_s .AND. solver_resm_s.LE.REPS_D) THEN
+         solver_done_s = .TRUE.
+      END IF
+      !$OMP END MASTER
+      !$OMP BARRIER
    END IF
 
-   IT    = 0
-   ICONV = 0
-   RESM  = 1.
-   XOM   = 1.
+!     --- fallback: parallel Red-Black (5-point) or 4-color (9-point) SOR
+!         whenever BiCGSTAB broke down, blew up, or did not reach REPS.
+   DO_FALLBACK = .NOT.solver_done_s
+   IF (DO_FALLBACK) THEN
+!     If BiCGSTAB diverged (> 1e8 or NaN), restore initial SETUP before SOR.
+      IF (.NOT.(solver_resm_s.LE.1.0E8_real64)) THEN
+         !$OMP DO SCHEDULE(STATIC)
+         DO IY = 1, MYC
+            DO IX = 1, MXC
+               INDX = KGRPNT(IX,IY)
+               IF (INDX.GT.1 .AND. AMAT(INDX,1).NE.0.) THEN
+                  s_x(IX,IY) = REAL(SETUP(INDX), real64)
+               ELSE
+                  s_x(IX,IY) = 0.0_real64
+               END IF
+            END DO
+         END DO
+         !$OMP END DO
+      END IF
 
-!     --- solve the system of equations
+      IF ( RELAX.EQ.-1. ) THEN
+         IF ( MCGRD.LT.100 ) THEN
+            RHOV = 1. - 1./REAL(MCGRD)
+         ELSE IF ( MCGRD.LT.1000 ) THEN
+            RHOV = 1. - 3./REAL(MCGRD)
+         ELSE
+            RHOV = 1. - 10./REAL(MCGRD)
+         END IF
+         XOMEG = 2./(1.+SQRT(1.-RHOV*RHOV))
+      ELSE
+         XOMEG = RELAX
+      END IF
 
-   setup_iterations: DO WHILE ( ICONV.EQ.0 .AND. IT.LT.MAXIT )
+      IT = solver_it_s
+      ICONV = 0
+      RESM = 1.
+      RESMI = 1.
+      XOM = 1.
+      II = 0
 
-      IT    = IT + 1
-      ICONV = 1
+      sor_fallback: DO WHILE ( ICONV.EQ.0 .AND. IT.LT.MAXIT )
+         IT = IT + 1
+         ICONV = 1
+         RESMO = RESM
+         XOM_D = REAL(XOM, real64)
+         XOM1_D = 1.0_real64 - XOM_D
 
-      RESMO = RESM
-      RESM  = 0.
-      IXINF = 0
-      IYINF = 0
+         !$OMP DO SCHEDULE(STATIC)
+         DO IY = 1, MYC
+            row_rmax(IY) = 0.0_real64
+            row_ixinf(IY) = 0
+         END DO
+         !$OMP END DO
 
-!        --- interior domain
-      DO IY = 2, MYC-1
-         DO IX = 2, MXC-1
-            INDX   = KGRPNT(IX  ,IY  )
-            INDXL  = KGRPNT(IX-1,IY  )
-            INDXR  = KGRPNT(IX+1,IY  )
-            INDXB  = KGRPNT(IX  ,IY-1)
-            INDXU  = KGRPNT(IX  ,IY+1)
-            INDXLB = KGRPNT(IX-1,IY-1)
-            INDXRB = KGRPNT(IX+1,IY-1)
-            INDXLU = KGRPNT(IX-1,IY+1)
-            INDXRU = KGRPNT(IX+1,IY+1)
+         IF (FIVE_PT) THEN
+            DO COLOR = 0, 1
+               !$OMP DO SCHEDULE(STATIC)
+               DO IY = 1, MYC
+                  RMAX_ROW = row_rmax(IY)
+                  IXINF_ROW = row_ixinf(IY)
+                  IX0 = 1 + MOD(IY + COLOR, 2)
+                  DO IX = IX0, MXC, 2
+                     SETPI_D = XOM_D * (s_b(IX,IY) &
+                        - s_a8(1,IX,IY)*s_x(IX,IY-1) - s_a8(2,IX,IY)*s_x(IX-1,IY) &
+                        - s_a8(3,IX,IY)*s_x(IX+1,IY) - s_a8(4,IX,IY)*s_x(IX,IY+1)) &
+                        + XOM1_D * s_x(IX,IY)
+                     RES_D = ABS(s_x(IX,IY) - SETPI_D)
+                     IF (RES_D.GT.RMAX_ROW) THEN
+                        RMAX_ROW = RES_D
+                        IXINF_ROW = IX
+                     END IF
+                     s_x(IX,IY) = SETPI_D
+                  END DO
+                  row_rmax(IY) = RMAX_ROW
+                  row_ixinf(IY) = IXINF_ROW
+               END DO
+               !$OMP END DO
+            END DO
+         ELSE
+            DO ICOLOR_C = 0, 3
+               ICOLOR_Y = ICOLOR_C / 2
+               ICOLOR_X = MOD(ICOLOR_C, 2)
+               IY0 = 1 + ICOLOR_Y
+               IX0 = 1 + ICOLOR_X
+               !$OMP DO SCHEDULE(STATIC)
+               DO IY = IY0, MYC, 2
+                  RMAX_ROW = row_rmax(IY)
+                  IXINF_ROW = row_ixinf(IY)
+                  DO IX = IX0, MXC, 2
+                     SETPI_D = XOM_D * (s_b(IX,IY) &
+                        - s_a8(1,IX,IY)*s_x(IX,IY-1)   - s_a8(2,IX,IY)*s_x(IX-1,IY) &
+                        - s_a8(3,IX,IY)*s_x(IX+1,IY)   - s_a8(4,IX,IY)*s_x(IX,IY+1) &
+                        - s_a8(5,IX,IY)*s_x(IX-1,IY-1) - s_a8(6,IX,IY)*s_x(IX+1,IY-1) &
+                        - s_a8(7,IX,IY)*s_x(IX-1,IY+1) - s_a8(8,IX,IY)*s_x(IX+1,IY+1)) &
+                        + XOM1_D * s_x(IX,IY)
+                     RES_D = ABS(s_x(IX,IY) - SETPI_D)
+                     IF (RES_D.GT.RMAX_ROW) THEN
+                        RMAX_ROW = RES_D
+                        IXINF_ROW = IX
+                     END IF
+                     s_x(IX,IY) = SETPI_D
+                  END DO
+                  row_rmax(IY) = RMAX_ROW
+                  row_ixinf(IY) = IXINF_ROW
+               END DO
+               !$OMP END DO
+            END DO
+         END IF
 
-            SETPI = RHS(INDX) - AMAT(INDX,2)*SETUP(INDXLB) &
-               - AMAT(INDX,3)*SETUP(INDXB ) &
-               - AMAT(INDX,4)*SETUP(INDXRB) &
-               - AMAT(INDX,5)*SETUP(INDXL ) &
-               - AMAT(INDX,6)*SETUP(INDXR ) &
-               - AMAT(INDX,7)*SETUP(INDXLU) &
-               - AMAT(INDX,8)*SETUP(INDXU ) &
-               - AMAT(INDX,9)*SETUP(INDXRU)
-            SETPI = XOM*SETPI/AMAT(INDX,1) + (1.-XOM)*SETUP(INDX)
-
-            RES = ABS(SETUP(INDX) - SETPI)
-            IF ( RES.GT.RESM ) THEN
-               RESM  = RES
-               IXINF = IX
-               IYINF = IY
+         !$OMP MASTER
+         solver_resm_s = 0.0_real64
+         solver_ixinf_s = 0
+         solver_iyinf_s = 0
+         DO IY = 1, MYC
+            IF (row_rmax(IY).GT.solver_resm_s) THEN
+               solver_resm_s = row_rmax(IY)
+               solver_ixinf_s = row_ixinf(IY)
+               solver_iyinf_s = IY
             END IF
-            SETUP(INDX) = SETPI
+         END DO
+         solver_it_s = IT
+         !$OMP END MASTER
+         !$OMP BARRIER
 
+         RESM = REAL(solver_resm_s)
+         IF (.NOT.(RESM.LE.1.E8)) THEN
+            IT = MAXIT + 1
+            ICONV = 0
+            CYCLE sor_fallback
+         END IF
+         !$OMP MASTER
+         IF ( IAMOUT.EQ.2 ) THEN
+            WRITE (PRINTF,'(A,I3,A,E12.6,A,I3,A,I3,A)') &
+               ' ++ SETUP2D: iter = ',IT,'    res = ',RESM, &
+               ' in (IX,IY) = (',solver_ixinf_s,',',solver_iyinf_s,')'
+         END IF
+         !$OMP END MASTER
+         IF ( RESM.GT.REPS ) THEN
+            IF ( XOM.NE.1. ) THEN
+               II = II + 1
+               IF ( II.EQ.0 ) RESMI = RESM
+               IF ( II.GT.0 .AND. &
+                  RESM.GT.10.*RESMI*(XOMEG-1.)**II ) XOM = 1.
+            ELSE
+               XL = RESM/RESMO
+               IF ( XL.GT.0.9*RHOV*RHOV ) THEN
+                  XOM = XOMEG
+                  II  = -10
+               END IF
+            END IF
+            ICONV = 0
+         END IF
+      END DO sor_fallback
+
+      !$OMP MASTER
+      solver_done_s = (ICONV.EQ.1)
+      solver_it_s = IT
+      !$OMP END MASTER
+      !$OMP BARRIER
+   END IF
+
+!     --- write converged solution back to SETUP (skip land index 1)
+   IF (solver_done_s .OR. solver_resm_s.LE.1.0E8_real64) THEN
+      !$OMP DO SCHEDULE(STATIC)
+      DO IY = 1, MYC
+         DO IX = 1, MXC
+            INDX = KGRPNT(IX,IY)
+            IF (INDX.GT.1) SETUP(INDX) = REAL(s_x(IX,IY))
          END DO
       END DO
-
-!        --- lower boundary (IY=1)
-      DO IX = 2, MXC-1
-         INDX   = KGRPNT(IX  ,1)
-         INDXL  = KGRPNT(IX-1,1)
-         INDXR  = KGRPNT(IX+1,1)
-         INDXU  = KGRPNT(IX  ,2)
-         INDXLU = KGRPNT(IX-1,2)
-         INDXRU = KGRPNT(IX+1,2)
-
-         SETPI = RHS(INDX) - AMAT(INDX,5)*SETUP(INDXL ) &
-            - AMAT(INDX,6)*SETUP(INDXR ) &
-            - AMAT(INDX,7)*SETUP(INDXLU) &
-            - AMAT(INDX,8)*SETUP(INDXU ) &
-            - AMAT(INDX,9)*SETUP(INDXRU)
-         SETPI = XOM*SETPI/AMAT(INDX,1) + (1.-XOM)*SETUP(INDX)
-
-         RES = ABS(SETUP(INDX) - SETPI)
-         IF ( RES.GT.RESM ) THEN
-            RESM  = RES
-            IXINF = IX
-            IYINF = 1
-         END IF
-         SETUP(INDX) = SETPI
-
+      !$OMP END DO
+   ELSE
+      !$OMP DO SCHEDULE(STATIC)
+      DO INDX = 1, MCGRD
+         SETUP(INDX) = 0.
       END DO
-
-!        --- upper boundary (IY=MYC)
-      DO IX = 2, MXC-1
-         INDX   = KGRPNT(IX  ,MYC  )
-         INDXL  = KGRPNT(IX-1,MYC  )
-         INDXR  = KGRPNT(IX+1,MYC  )
-         INDXB  = KGRPNT(IX  ,MYC-1)
-         INDXLB = KGRPNT(IX-1,MYC-1)
-         INDXRB = KGRPNT(IX+1,MYC-1)
-
-         SETPI = RHS(INDX) - AMAT(INDX,2)*SETUP(INDXLB) &
-            - AMAT(INDX,3)*SETUP(INDXB ) &
-            - AMAT(INDX,4)*SETUP(INDXRB) &
-            - AMAT(INDX,5)*SETUP(INDXL ) &
-            - AMAT(INDX,6)*SETUP(INDXR )
-         SETPI = XOM*SETPI/AMAT(INDX,1) + (1.-XOM)*SETUP(INDX)
-
-         RES = ABS(SETUP(INDX) - SETPI)
-         IF ( RES.GT.RESM ) THEN
-            RESM  = RES
-            IXINF = IX
-            IYINF = MYC
-         END IF
-         SETUP(INDX) = SETPI
-
-      END DO
-
-!        --- left boundary (IX=1)
-      DO IY = 2, MYC-1
-         INDX   = KGRPNT(1,IY  )
-         INDXR  = KGRPNT(2,IY  )
-         INDXB  = KGRPNT(1,IY-1)
-         INDXU  = KGRPNT(1,IY+1)
-         INDXRB = KGRPNT(2,IY-1)
-         INDXRU = KGRPNT(2,IY+1)
-
-         SETPI = RHS(INDX) - AMAT(INDX,3)*SETUP(INDXB ) &
-            - AMAT(INDX,4)*SETUP(INDXRB) &
-            - AMAT(INDX,6)*SETUP(INDXR ) &
-            - AMAT(INDX,8)*SETUP(INDXU ) &
-            - AMAT(INDX,9)*SETUP(INDXRU)
-         SETPI = XOM*SETPI/AMAT(INDX,1) + (1.-XOM)*SETUP(INDX)
-
-         RES = ABS(SETUP(INDX) - SETPI)
-         IF ( RES.GT.RESM ) THEN
-            RESM  = RES
-            IXINF = 1
-            IYINF = IY
-         END IF
-         SETUP(INDX) = SETPI
-
-      END DO
-
-!        --- right boundary (IX=MXC)
-      DO IY = 2, MYC-1
-         INDX   = KGRPNT(MXC  ,IY  )
-         INDXL  = KGRPNT(MXC-1,IY  )
-         INDXB  = KGRPNT(MXC  ,IY-1)
-         INDXU  = KGRPNT(MXC  ,IY+1)
-         INDXLB = KGRPNT(MXC-1,IY-1)
-         INDXLU = KGRPNT(MXC-1,IY+1)
-
-         SETPI = RHS(INDX) - AMAT(INDX,2)*SETUP(INDXLB) &
-            - AMAT(INDX,3)*SETUP(INDXB ) &
-            - AMAT(INDX,5)*SETUP(INDXL ) &
-            - AMAT(INDX,7)*SETUP(INDXLU) &
-            - AMAT(INDX,8)*SETUP(INDXU )
-         SETPI = XOM*SETPI/AMAT(INDX,1) + (1.-XOM)*SETUP(INDX)
-
-         RES = ABS(SETUP(INDX) - SETPI)
-         IF ( RES.GT.RESM ) THEN
-            RESM  = RES
-            IXINF = MXC
-            IYINF = IY
-         END IF
-         SETUP(INDX) = SETPI
-
-      END DO
-
-!        --- left-lower corner (IX=1,IY=1)
-      INDX   = KGRPNT(1,1)
-      INDXR  = KGRPNT(2,1)
-      INDXU  = KGRPNT(1,2)
-      INDXRU = KGRPNT(2,2)
-
-      SETPI = RHS(INDX) - AMAT(INDX,6)*SETUP(INDXR ) &
-         - AMAT(INDX,8)*SETUP(INDXU ) &
-         - AMAT(INDX,9)*SETUP(INDXRU)
-      SETPI = XOM*SETPI/AMAT(INDX,1) + (1.-XOM)*SETUP(INDX)
-
-      RES = ABS(SETUP(INDX) - SETPI)
-      IF ( RES.GT.RESM ) THEN
-         RESM  = RES
-         IXINF = 1
-         IYINF = 1
-      END IF
-      SETUP(INDX) = SETPI
-
-!        --- right-lower corner (IX=MXC,IY=1)
-      INDX   = KGRPNT(MXC  ,1)
-      INDXL  = KGRPNT(MXC-1,1)
-      INDXU  = KGRPNT(MXC  ,2)
-      INDXLU = KGRPNT(MXC-1,2)
-
-      SETPI = RHS(INDX) - AMAT(INDX,5)*SETUP(INDXL ) &
-         - AMAT(INDX,7)*SETUP(INDXLU) &
-         - AMAT(INDX,8)*SETUP(INDXU )
-      SETPI = XOM*SETPI/AMAT(INDX,1) + (1.-XOM)*SETUP(INDX)
-
-      RES = ABS(SETUP(INDX) - SETPI)
-      IF ( RES.GT.RESM ) THEN
-         RESM  = RES
-         IXINF = MXC
-         IYINF = 1
-      END IF
-      SETUP(INDX) = SETPI
-
-!        --- left-upper corner (IX=1,IY=MYC)
-      INDX   = KGRPNT(1,MYC  )
-      INDXR  = KGRPNT(2,MYC  )
-      INDXB  = KGRPNT(1,MYC-1)
-      INDXRB = KGRPNT(2,MYC-1)
-
-      SETPI = RHS(INDX) - AMAT(INDX,3)*SETUP(INDXB ) &
-         - AMAT(INDX,4)*SETUP(INDXRB) &
-         - AMAT(INDX,6)*SETUP(INDXR )
-      SETPI = XOM*SETPI/AMAT(INDX,1) + (1.-XOM)*SETUP(INDX)
-
-      RES = ABS(SETUP(INDX) - SETPI)
-      IF ( RES.GT.RESM ) THEN
-         RESM  = RES
-         IXINF = 1
-         IYINF = MYC
-      END IF
-      SETUP(INDX) = SETPI
-
-!        --- right-upper corner (IX=MXC,IY=MYC)
-      INDX   = KGRPNT(MXC  ,MYC  )
-      INDXL  = KGRPNT(MXC-1,MYC  )
-      INDXB  = KGRPNT(MXC  ,MYC-1)
-      INDXLB = KGRPNT(MXC-1,MYC-1)
-
-      SETPI = RHS(INDX) - AMAT(INDX,2)*SETUP(INDXLB) &
-         - AMAT(INDX,3)*SETUP(INDXB ) &
-         - AMAT(INDX,5)*SETUP(INDXL )
-      SETPI = XOM*SETPI/AMAT(INDX,1) + (1.-XOM)*SETUP(INDX)
-
-      RES = ABS(SETUP(INDX) - SETPI)
-      IF ( RES.GT.RESM ) THEN
-         RESM  = RES
-         IXINF = MXC
-         IYINF = MYC
-      END IF
-      SETUP(INDX) = SETPI
-
-      IF ( RESM.GT.1.E8 ) THEN
-         IT = MAXIT + 1
-         ICONV = 0
-         CYCLE setup_iterations
-      END IF
-      IF ( IAMOUT.EQ.2 ) THEN
-         WRITE (PRINTF,'(A,I3,A,E12.6,A,I3,A,I3,A)') &
-            ' ++ SETUP2D: iter = ',IT,'    res = ',RESM, &
-            ' in (IX,IY) = (',IXINF,',',IYINF,')'
-      END IF
-      IF ( IAMOUT.EQ.3 .AND. IT.EQ.1 ) RESM0 = RESM
-
-      IF ( RESM.GT.REPS ) THEN
-         IF ( XOM.NE.1. ) THEN
-            II = II + 1
-            IF ( II.EQ.0 ) RESMI = RESM
-            IF ( II.GT.0 .AND. &
-               RESM.GT.10.*RESMI*(XOMEG-1.)**II ) XOM = 1.
-         ELSE
-            XL = RESM/RESMO
-            IF ( XL.GT.0.9*RHOV*RHOV ) THEN
-               XOM = XOMEG
-               II  = -10
-            END IF
-         END IF
-         ICONV = 0
-      END IF
-
-   END DO setup_iterations
+      !$OMP END DO
+   END IF
 
 !     --- investigate the reason to stop
 
+   !$OMP MASTER
+   ICONV = MERGE(1, 0, solver_done_s)
+   IT    = solver_it_s
+   RESM  = REAL(solver_resm_s)
+   RESM0 = REAL(solver_resm0_s)
    IF ( ICONV.EQ.0 ) THEN
       CONVERGED = .FALSE.
-      IF ( RESM.GT.1.E8 ) SETUP = 0.
    END IF
    IF ( ICONV.EQ.0 .AND. IAMOUT.GE.1 ) THEN
       WRITE (PRINTF,'(A)') &
@@ -2198,8 +2588,445 @@ SUBROUTINE SETUP2D ( SETUP , XCGRID, YCGRID, WFRCX, WFRCY, &
       WRITE (PRINTF,'(A,E12.6)') &
          '             inf-norm of the residual         = ',RESM
    END IF
+   !$OMP END MASTER
+   !$OMP BARRIER
 
    RETURN
 end subroutine SETUP2D
+
+subroutine setup2d_spmv(nx, ny, five_pt, x_in, y_out, sub_from_b)
+!  Apply the row-scaled 2D stencil A_s to x_in (with 1-cell zero halo):
+!  y_out = b - A_s * x_in when sub_from_b is true, else y_out = A_s * x_in.
+!  Executed cooperatively by all threads inside SWCOMP's OpenMP region.
+   integer, intent(in) :: nx, ny
+   logical, intent(in) :: five_pt, sub_from_b
+   real(real64), intent(in) :: x_in(0:nx+1, 0:ny+1)
+   real(real64), intent(out) :: y_out(nx, ny)
+   integer :: ix, iy
+   real(real64) :: ax
+
+   if (five_pt) then
+      if (sub_from_b) then
+         !$OMP DO SCHEDULE(STATIC)
+         do iy = 1, ny
+            !$OMP SIMD PRIVATE(ax)
+            do ix = 1, nx
+               ax = x_in(ix,iy) &
+                  + s_a8(1,ix,iy)*x_in(ix,iy-1) + s_a8(2,ix,iy)*x_in(ix-1,iy) &
+                  + s_a8(3,ix,iy)*x_in(ix+1,iy) + s_a8(4,ix,iy)*x_in(ix,iy+1)
+               y_out(ix,iy) = s_b(ix,iy) - ax
+            end do
+         end do
+         !$OMP END DO
+      else
+         !$OMP DO SCHEDULE(STATIC)
+         do iy = 1, ny
+            !$OMP SIMD
+            do ix = 1, nx
+               y_out(ix,iy) = x_in(ix,iy) &
+                  + s_a8(1,ix,iy)*x_in(ix,iy-1) + s_a8(2,ix,iy)*x_in(ix-1,iy) &
+                  + s_a8(3,ix,iy)*x_in(ix+1,iy) + s_a8(4,ix,iy)*x_in(ix,iy+1)
+            end do
+         end do
+         !$OMP END DO
+      end if
+   else
+      if (sub_from_b) then
+         !$OMP DO SCHEDULE(STATIC)
+         do iy = 1, ny
+            !$OMP SIMD PRIVATE(ax)
+            do ix = 1, nx
+               ax = x_in(ix,iy) &
+                  + s_a8(1,ix,iy)*x_in(ix,iy-1)   + s_a8(2,ix,iy)*x_in(ix-1,iy) &
+                  + s_a8(3,ix,iy)*x_in(ix+1,iy)   + s_a8(4,ix,iy)*x_in(ix,iy+1) &
+                  + s_a8(5,ix,iy)*x_in(ix-1,iy-1) + s_a8(6,ix,iy)*x_in(ix+1,iy-1) &
+                  + s_a8(7,ix,iy)*x_in(ix-1,iy+1) + s_a8(8,ix,iy)*x_in(ix+1,iy+1)
+               y_out(ix,iy) = s_b(ix,iy) - ax
+            end do
+         end do
+         !$OMP END DO
+      else
+         !$OMP DO SCHEDULE(STATIC)
+         do iy = 1, ny
+            !$OMP SIMD
+            do ix = 1, nx
+               y_out(ix,iy) = x_in(ix,iy) &
+                  + s_a8(1,ix,iy)*x_in(ix,iy-1)   + s_a8(2,ix,iy)*x_in(ix-1,iy) &
+                  + s_a8(3,ix,iy)*x_in(ix+1,iy)   + s_a8(4,ix,iy)*x_in(ix,iy+1) &
+                  + s_a8(5,ix,iy)*x_in(ix-1,iy-1) + s_a8(6,ix,iy)*x_in(ix+1,iy-1) &
+                  + s_a8(7,ix,iy)*x_in(ix-1,iy+1) + s_a8(8,ix,iy)*x_in(ix+1,iy+1)
+            end do
+         end do
+         !$OMP END DO
+      end if
+   end if
+end subroutine setup2d_spmv
+
+subroutine setup2d_ssor_precond(nx, ny, five_pt, r_in, z_out)
+!  Apply one symmetric Gauss-Seidel (SSOR with omega = 1) preconditioner step
+!  z_out = M^{-1} r_in starting from z_out = 0: Red-Black (2 colors) for
+!  5-point orthogonal grids and 4-color ordering for 9-point curvilinear
+!  grids. Each color has no intra-color dependencies and runs in parallel
+!  with SIMD.
+   integer, intent(in) :: nx, ny
+   logical, intent(in) :: five_pt
+   real(real64), intent(in) :: r_in(nx, ny)
+   real(real64), intent(inout) :: z_out(0:nx+1, 0:ny+1)
+   integer :: ix, iy, ix0, iy0, ic, ix_c, iy_c
+
+   if (five_pt) then
+!     For 2-color Red-Black symmetric Gauss-Seidel starting from z = 0, the
+!     backward black pass sees unchanged red neighbours and is a no-op:
+!     Step 1 (forward red): z_R = r_R.
+      !$OMP DO SCHEDULE(STATIC)
+      do iy = 1, ny
+         ix0 = 1 + mod(iy, 2)
+         !$OMP SIMD
+         do ix = ix0, nx, 2
+            z_out(ix,iy) = r_in(ix,iy)
+         end do
+      end do
+      !$OMP END DO
+
+!     Step 2 (black): z_B = r_B - A_BR * z_R.
+      !$OMP DO SCHEDULE(STATIC)
+      do iy = 1, ny
+         ix0 = 1 + mod(iy + 1, 2)
+         !$OMP SIMD
+         do ix = ix0, nx, 2
+            z_out(ix,iy) = r_in(ix,iy) &
+               - s_a8(1,ix,iy)*z_out(ix,iy-1) - s_a8(2,ix,iy)*z_out(ix-1,iy) &
+               - s_a8(3,ix,iy)*z_out(ix+1,iy) - s_a8(4,ix,iy)*z_out(ix,iy+1)
+         end do
+      end do
+      !$OMP END DO
+
+!     Step 3 (backward red): z_R = r_R - A_RB * z_B (z_R still holds r_R).
+      !$OMP DO SCHEDULE(STATIC)
+      do iy = 1, ny
+         ix0 = 1 + mod(iy, 2)
+         !$OMP SIMD
+         do ix = ix0, nx, 2
+            z_out(ix,iy) = z_out(ix,iy) &
+               - s_a8(1,ix,iy)*z_out(ix,iy-1) - s_a8(2,ix,iy)*z_out(ix-1,iy) &
+               - s_a8(3,ix,iy)*z_out(ix+1,iy) - s_a8(4,ix,iy)*z_out(ix,iy+1)
+         end do
+      end do
+      !$OMP END DO
+   else
+!     4-color symmetric Gauss-Seidel for 9-point curvilinear stencils: zero
+!     interior first, sweep colors 0..3 forward, then colors 2..0 backward
+!     (color 3 backward is a no-op since its neighbours 0..2 are unchanged).
+      !$OMP DO SCHEDULE(STATIC)
+      do iy = 1, ny
+         !$OMP SIMD
+         do ix = 1, nx
+            z_out(ix,iy) = 0.0_real64
+         end do
+      end do
+      !$OMP END DO
+
+      do ic = 0, 3
+         iy_c = ic / 2
+         ix_c = mod(ic, 2)
+         iy0 = 1 + iy_c
+         ix0 = 1 + ix_c
+         !$OMP DO SCHEDULE(STATIC)
+         do iy = iy0, ny, 2
+            !$OMP SIMD
+            do ix = ix0, nx, 2
+               z_out(ix,iy) = r_in(ix,iy) &
+                  - s_a8(1,ix,iy)*z_out(ix,iy-1)   - s_a8(2,ix,iy)*z_out(ix-1,iy) &
+                  - s_a8(3,ix,iy)*z_out(ix+1,iy)   - s_a8(4,ix,iy)*z_out(ix,iy+1) &
+                  - s_a8(5,ix,iy)*z_out(ix-1,iy-1) - s_a8(6,ix,iy)*z_out(ix+1,iy-1) &
+                  - s_a8(7,ix,iy)*z_out(ix-1,iy+1) - s_a8(8,ix,iy)*z_out(ix+1,iy+1)
+            end do
+         end do
+         !$OMP END DO
+      end do
+
+      do ic = 2, 0, -1
+         iy_c = ic / 2
+         ix_c = mod(ic, 2)
+         iy0 = 1 + iy_c
+         ix0 = 1 + ix_c
+         !$OMP DO SCHEDULE(STATIC)
+         do iy = iy0, ny, 2
+            !$OMP SIMD
+            do ix = ix0, nx, 2
+               z_out(ix,iy) = r_in(ix,iy) &
+                  - s_a8(1,ix,iy)*z_out(ix,iy-1)   - s_a8(2,ix,iy)*z_out(ix-1,iy) &
+                  - s_a8(3,ix,iy)*z_out(ix+1,iy)   - s_a8(4,ix,iy)*z_out(ix,iy+1) &
+                  - s_a8(5,ix,iy)*z_out(ix-1,iy-1) - s_a8(6,ix,iy)*z_out(ix+1,iy-1) &
+                  - s_a8(7,ix,iy)*z_out(ix-1,iy+1) - s_a8(8,ix,iy)*z_out(ix+1,iy+1)
+            end do
+         end do
+         !$OMP END DO
+      end do
+   end if
+end subroutine setup2d_ssor_precond
+
+subroutine setup2d_bicgstab_serial(nx, ny, five_pt, maxit_kry, reps_d, reps_kry, iamout)
+!  Serial twin of the BiCGSTAB + Red-Black / 4-color Symmetric Gauss-Seidel
+!  solver in SETUP2D, run on master for small grids (nx*ny < 4000) to avoid
+!  OpenMP barrier overhead while keeping bit-identical arithmetic.
+   use swan_io_units, only: PRINTF
+   integer, intent(in) :: nx, ny, maxit_kry, iamout
+   logical, intent(in) :: five_pt
+   real(real64), intent(in) :: reps_d, reps_kry
+   integer :: it, ix, iy, ix0, iy0, ic, ix_c, iy_c, ixinf_l, iyinf_l
+   real(real64) :: rho_d, rho_old, alpha, omega, beta, denom, tt, ts
+   real(real64) :: dota_row, dotb_row, rmax_l, rv
+
+   rho_old = 1.0_real64
+   alpha   = 1.0_real64
+   omega   = 1.0_real64
+
+   do it = 1, maxit_kry
+      rho_d = 0.0_real64
+      do iy = 1, ny
+         dota_row = 0.0_real64
+         !$OMP SIMD REDUCTION(+:dota_row)
+         do ix = 1, nx
+            dota_row = dota_row + s_r0(ix,iy) * s_r(ix,iy)
+         end do
+         rho_d = rho_d + dota_row
+      end do
+      if (.not.(abs(rho_d).gt.1.0e-30_real64) .or. .not.(abs(rho_d).lt.huge(1.0_real64))) then
+         solver_fallback_s = .true.
+         return
+      end if
+      if (it .eq. 1) then
+         do iy = 1, ny
+            !$OMP SIMD
+            do ix = 1, nx
+               s_p(ix,iy) = s_r(ix,iy)
+            end do
+         end do
+      else
+         beta = (rho_d / rho_old) * (alpha / omega)
+         if (.not.(abs(beta).lt.huge(1.0_real64))) then
+            solver_fallback_s = .true.
+            return
+         end if
+         do iy = 1, ny
+            !$OMP SIMD
+            do ix = 1, nx
+               s_p(ix,iy) = s_r(ix,iy) + beta * (s_p(ix,iy) - omega * s_v(ix,iy))
+            end do
+         end do
+      end if
+
+      call sgs_serial(s_p, s_z)
+      call spmv_serial(s_z, s_v)
+
+      denom = 0.0_real64
+      do iy = 1, ny
+         dota_row = 0.0_real64
+         !$OMP SIMD REDUCTION(+:dota_row)
+         do ix = 1, nx
+            dota_row = dota_row + s_r0(ix,iy) * s_v(ix,iy)
+         end do
+         denom = denom + dota_row
+      end do
+      if (.not.(abs(denom).gt.1.0e-30_real64) .or. .not.(abs(denom).lt.huge(1.0_real64))) then
+         solver_fallback_s = .true.
+         return
+      end if
+      alpha = rho_d / denom
+      if (.not.(abs(alpha).lt.huge(1.0_real64))) then
+         solver_fallback_s = .true.
+         return
+      end if
+
+      rmax_l = 0.0_real64
+      ixinf_l = 0
+      iyinf_l = 0
+      do iy = 1, ny
+         do ix = 1, nx
+            s_x(ix,iy) = s_x(ix,iy) + alpha * s_z(ix,iy)
+            rv = s_r(ix,iy) - alpha * s_v(ix,iy)
+            s_s(ix,iy) = rv
+            if (abs(rv).gt.rmax_l) then
+               rmax_l = abs(rv)
+               ixinf_l = ix
+               iyinf_l = iy
+            end if
+         end do
+      end do
+      solver_resm_s = rmax_l
+      solver_ixinf_s = ixinf_l
+      solver_iyinf_s = iyinf_l
+      solver_it_s = it
+      if (rmax_l .le. reps_kry) then
+         solver_done_s = .true.
+         if (iamout .eq. 2) then
+            write (PRINTF,'(A,I3,A,E12.6,A,I3,A,I3,A)') &
+               ' ++ SETUP2D: iter = ',it,'    res = ',real(rmax_l), &
+               ' in (IX,IY) = (',ixinf_l,',',iyinf_l,')'
+         end if
+         return
+      end if
+
+      call sgs_serial(s_s, s_z)
+      call spmv_serial(s_z, s_t)
+
+      tt = 0.0_real64
+      ts = 0.0_real64
+      do iy = 1, ny
+         dota_row = 0.0_real64
+         dotb_row = 0.0_real64
+         !$OMP SIMD REDUCTION(+:dota_row, dotb_row)
+         do ix = 1, nx
+            dota_row = dota_row + s_t(ix,iy) * s_t(ix,iy)
+            dotb_row = dotb_row + s_t(ix,iy) * s_s(ix,iy)
+         end do
+         tt = tt + dota_row
+         ts = ts + dotb_row
+      end do
+      if (.not.(tt.gt.1.0e-30_real64) .or. .not.(tt.lt.huge(1.0_real64))) then
+         solver_fallback_s = .true.
+         return
+      end if
+      omega = ts / tt
+      if (.not.(abs(omega).gt.1.0e-30_real64) .or. .not.(abs(omega).lt.huge(1.0_real64))) then
+         solver_fallback_s = .true.
+         return
+      end if
+
+      rmax_l = 0.0_real64
+      ixinf_l = 0
+      iyinf_l = 0
+      do iy = 1, ny
+         do ix = 1, nx
+            s_x(ix,iy) = s_x(ix,iy) + omega * s_z(ix,iy)
+            rv = s_s(ix,iy) - omega * s_t(ix,iy)
+            s_r(ix,iy) = rv
+            if (abs(rv).gt.rmax_l) then
+               rmax_l = abs(rv)
+               ixinf_l = ix
+               iyinf_l = iy
+            end if
+         end do
+      end do
+      rho_old = rho_d
+      solver_resm_s = rmax_l
+      solver_ixinf_s = ixinf_l
+      solver_iyinf_s = iyinf_l
+      solver_it_s = it
+      if (iamout .eq. 2) then
+         write (PRINTF,'(A,I3,A,E12.6,A,I3,A,I3,A)') &
+            ' ++ SETUP2D: iter = ',it,'    res = ',real(rmax_l), &
+            ' in (IX,IY) = (',ixinf_l,',',iyinf_l,')'
+      end if
+      if (rmax_l .le. reps_kry) then
+         solver_done_s = .true.
+         return
+      else if (.not.(rmax_l .le. 1.0e8_real64)) then
+         solver_fallback_s = .true.
+         return
+      end if
+   end do
+   if (solver_resm_s .le. reps_d) solver_done_s = .true.
+
+contains
+
+subroutine spmv_serial(x_in, y_out)
+   real(real64), intent(in) :: x_in(0:nx+1, 0:ny+1)
+   real(real64), intent(out) :: y_out(nx, ny)
+   if (five_pt) then
+      do iy = 1, ny
+         !$OMP SIMD
+         do ix = 1, nx
+            y_out(ix,iy) = x_in(ix,iy) &
+               + s_a8(1,ix,iy)*x_in(ix,iy-1) + s_a8(2,ix,iy)*x_in(ix-1,iy) &
+               + s_a8(3,ix,iy)*x_in(ix+1,iy) + s_a8(4,ix,iy)*x_in(ix,iy+1)
+         end do
+      end do
+   else
+      do iy = 1, ny
+         !$OMP SIMD
+         do ix = 1, nx
+            y_out(ix,iy) = x_in(ix,iy) &
+               + s_a8(1,ix,iy)*x_in(ix,iy-1)   + s_a8(2,ix,iy)*x_in(ix-1,iy) &
+               + s_a8(3,ix,iy)*x_in(ix+1,iy)   + s_a8(4,ix,iy)*x_in(ix,iy+1) &
+               + s_a8(5,ix,iy)*x_in(ix-1,iy-1) + s_a8(6,ix,iy)*x_in(ix+1,iy-1) &
+               + s_a8(7,ix,iy)*x_in(ix-1,iy+1) + s_a8(8,ix,iy)*x_in(ix+1,iy+1)
+         end do
+      end do
+   end if
+end subroutine spmv_serial
+
+subroutine sgs_serial(r_in, z_out)
+   real(real64), intent(in) :: r_in(nx, ny)
+   real(real64), intent(inout) :: z_out(0:nx+1, 0:ny+1)
+   if (five_pt) then
+      do iy = 1, ny
+         ix0 = 1 + mod(iy, 2)
+         !$OMP SIMD
+         do ix = ix0, nx, 2
+            z_out(ix,iy) = r_in(ix,iy)
+         end do
+      end do
+      do iy = 1, ny
+         ix0 = 1 + mod(iy + 1, 2)
+         !$OMP SIMD
+         do ix = ix0, nx, 2
+            z_out(ix,iy) = r_in(ix,iy) &
+               - s_a8(1,ix,iy)*z_out(ix,iy-1) - s_a8(2,ix,iy)*z_out(ix-1,iy) &
+               - s_a8(3,ix,iy)*z_out(ix+1,iy) - s_a8(4,ix,iy)*z_out(ix,iy+1)
+         end do
+      end do
+      do iy = 1, ny
+         ix0 = 1 + mod(iy, 2)
+         !$OMP SIMD
+         do ix = ix0, nx, 2
+            z_out(ix,iy) = z_out(ix,iy) &
+               - s_a8(1,ix,iy)*z_out(ix,iy-1) - s_a8(2,ix,iy)*z_out(ix-1,iy) &
+               - s_a8(3,ix,iy)*z_out(ix+1,iy) - s_a8(4,ix,iy)*z_out(ix,iy+1)
+         end do
+      end do
+   else
+      do iy = 1, ny
+         !$OMP SIMD
+         do ix = 1, nx
+            z_out(ix,iy) = 0.0_real64
+         end do
+      end do
+      do ic = 0, 3
+         iy_c = ic / 2
+         ix_c = mod(ic, 2)
+         iy0 = 1 + iy_c
+         ix0 = 1 + ix_c
+         do iy = iy0, ny, 2
+            !$OMP SIMD
+            do ix = ix0, nx, 2
+               z_out(ix,iy) = r_in(ix,iy) &
+                  - s_a8(1,ix,iy)*z_out(ix,iy-1)   - s_a8(2,ix,iy)*z_out(ix-1,iy) &
+                  - s_a8(3,ix,iy)*z_out(ix+1,iy)   - s_a8(4,ix,iy)*z_out(ix,iy+1) &
+                  - s_a8(5,ix,iy)*z_out(ix-1,iy-1) - s_a8(6,ix,iy)*z_out(ix+1,iy-1) &
+                  - s_a8(7,ix,iy)*z_out(ix-1,iy+1) - s_a8(8,ix,iy)*z_out(ix+1,iy+1)
+            end do
+         end do
+      end do
+      do ic = 2, 0, -1
+         iy_c = ic / 2
+         ix_c = mod(ic, 2)
+         iy0 = 1 + iy_c
+         ix0 = 1 + ix_c
+         do iy = iy0, ny, 2
+            !$OMP SIMD
+            do ix = ix0, nx, 2
+               z_out(ix,iy) = r_in(ix,iy) &
+                  - s_a8(1,ix,iy)*z_out(ix,iy-1)   - s_a8(2,ix,iy)*z_out(ix-1,iy) &
+                  - s_a8(3,ix,iy)*z_out(ix+1,iy)   - s_a8(4,ix,iy)*z_out(ix,iy+1) &
+                  - s_a8(5,ix,iy)*z_out(ix-1,iy-1) - s_a8(6,ix,iy)*z_out(ix+1,iy-1) &
+                  - s_a8(7,ix,iy)*z_out(ix-1,iy+1) - s_a8(8,ix,iy)*z_out(ix+1,iy+1)
+            end do
+         end do
+      end do
+   end if
+end subroutine sgs_serial
+end subroutine setup2d_bicgstab_serial
 
 end module swan_wave_setup

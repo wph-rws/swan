@@ -117,7 +117,8 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
    USE swan_mpi_backend, ONLY: mpi_backend_enabled
    !$ USE swan_mpi_backend, ONLY: mpi_backend_thread_multiple
    USE swan_parallel, ONLY: SWCOLLECT
-   USE swan_propagation, ONLY: DIFPAR, SWAPRE, SWP_CACHE_PREPARE
+   USE swan_propagation, ONLY: DIFPAR, SWAPRE, SWAPRE_REFRESH_IN_PARALLEL, &
+      SWP_CACHE_PREPARE, SWP_CACHE_REFRESH_IN_PARALLEL
    USE swan_sweep_exchange_backend, ONLY: complete_sweep, &
       complete_sweep_iteration, configure_sweep_layout, &
       configured_sweep_direction, exchange_swan_field, &
@@ -127,7 +128,7 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
    !$ USE swan_sweep_exchange_backend, ONLY: sweep_exchange_is_jacobi
    USE swan_nonlinear_interactions, ONLY: FAC3WW, FAC4WW, SWBIPM, SWPRE4W
    USE swan_dissipation, ONLY: PLTSRC
-   USE swan_wave_setup, ONLY: SETUPP
+   USE swan_wave_setup, ONLY: SETUPP, cleanup_setup_workspace
    USE swan_service_interfaces, ONLY: MSGERR, STRACE, TXPBLA, STPNOW
    USE swan_frequency_range, ONLY: check_frequency_range
    USE swan_stop_extrapolation, ONLY: hs_extrapolation_t
@@ -1114,17 +1115,15 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
    IF (timing_enabled) CALL SWTSTO(135)
 !     Wave number and group velocity depend only on the depth: cache them
 !     once before FAC3WW so both triads and the sweeps reuse the same tables.
+!     When LSETUP > 0, SETUPP updates DEP2 after each outer iteration and
+!     SWAPRE_REFRESH_IN_PARALLEL refreshes only the points whose depth changed.
    IF (timing_enabled) CALL SWTSTA(101)
-   IF ( LSETUP.EQ.0 ) THEN
-      IF ( PROPSC.EQ.3 .AND. NSTATC.GT.0 .AND. (DYNDEP .OR. IMUD.EQ.1) ) THEN
-         CALL SWAPRE ( COMPDA(1,JDP2), COMPDA(1,JMUDL2), SPCSIG, &
-            DEP_OLD=COMPDA(1,JDP1), MUDL_OLD=COMPDA(1,JMUDL1) )
-      ELSE
-         CALL SWAPRE ( COMPDA(1,JDP2), COMPDA(1,JMUDL2), SPCSIG )
-      END IF
+   IF ( PROPSC.EQ.3 .AND. NSTATC.GT.0 .AND. (DYNDEP .OR. IMUD.EQ.1) ) THEN
+      CALL SWAPRE ( COMPDA(1,JDP2), COMPDA(1,JMUDL2), SPCSIG, &
+         DEP_OLD=COMPDA(1,JDP1), MUDL_OLD=COMPDA(1,JMUDL1) )
    ELSE
-      CALL prop_cache_reset()
-   ENDIF
+      CALL SWAPRE ( COMPDA(1,JDP2), COMPDA(1,JMUDL2), SPCSIG )
+   END IF
    IF (timing_enabled) CALL SWTSTO(101)
 !
 !     --- store frequency- and space-dependent data for triads            42.01
@@ -2638,26 +2637,38 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
       END IF
       IF (timing_enabled) CALL SWTSTO(105)
 !
-!       *** compute wave-induced setup ***                                32.02
-!
-      IF (timing_enabled) CALL SWTSTA(106)
-      IF (LSETUP.GT.0) &
-         CALL SETUPP ( KGRPNT, MSTPDA, SETPDA, AC2, COMPDA(1,JDP2), &
-         COMPDA(1,JDPSAV), COMPDA(1,JSETUP), &
-         XCGRID, YCGRID, SPCSIG, SPCDIR, SETUP_CONVERGED )
-!                 the set-up has just been added to the water depth;
-!                 DEPTH_NAN is shared and read by all threads after the
-!                 barrier below
-      IF (LSETUP.GT.0) THEN
-         CALL SWDEPCHK ( COMPDA, DEPTH_NAN )
-         IF (DEPTH_NAN) SWCOMP_STOP_REQUESTED = .TRUE.
-      ENDIF
-      IF (timing_enabled) CALL SWTSTO(106)
-!
 !----------------------------------------------------------------------   40.31
-!     End master thread region.                                           40.31
+!     End master thread region before parallel set-up and accuracy.       40.31
 !----------------------------------------------------------------------   40.31
       !$OMP END MASTER
+!
+!       *** compute wave-induced setup (parallel across OpenMP team) ***  32.02
+!
+      IF (LSETUP.GT.0) THEN
+         !$OMP BARRIER
+         !$OMP MASTER
+         IF (timing_enabled) CALL SWTSTA(106)
+         !$OMP END MASTER
+         CALL SETUPP ( KGRPNT, MSTPDA, SETPDA, AC2, COMPDA(1,JDP2), &
+            COMPDA(1,JDPSAV), COMPDA(1,JSETUP), &
+            XCGRID, YCGRID, SPCSIG, SPCDIR, SETUP_CONVERGED, ITER )
+         !$OMP BARRIER
+!        the set-up has just been added to the water depth;
+!        DEPTH_NAN is shared and read by all threads after the barrier below
+         !$OMP MASTER
+         CALL SWDEPCHK ( COMPDA, DEPTH_NAN )
+         IF (DEPTH_NAN) SWCOMP_STOP_REQUESTED = .TRUE.
+         IF (timing_enabled) CALL SWTSTO(106)
+         !$OMP END MASTER
+         !$OMP BARRIER
+         IF (.NOT.SWCOMP_STOP_REQUESTED .AND. ITER.LT.ITERMX) THEN
+            CALL SWAPRE_REFRESH_IN_PARALLEL ( COMPDA(1,JDP2), COMPDA(1,JMUDL2), SPCSIG )
+            !$OMP BARRIER
+            CALL SWP_CACHE_REFRESH_IN_PARALLEL ( KGRPNT, XCGRID, YCGRID, &
+               COMPDA(1,JDP1), COMPDA(1,JDP2), CROSS, SPCSIG, SPCDIR )
+            !$OMP BARRIER
+         END IF
+      END IF
 !
 !       *** check if numerical accuracy has been reached       ***
 !       *** this is done in parallel within OpenMP environment ***        40.31
@@ -2890,6 +2901,7 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
 
    IF (SWCOMP_STOP_REQUESTED) THEN
       CALL swp_cache_reset()
+      IF (LSETUP.GT.0) CALL cleanup_setup_workspace()
       RETURN
    END IF
 
@@ -2962,7 +2974,8 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
    !$ DEALLOCATE(READY_TX)
    !$ DEALLOCATE(READY_TY)
    DEALLOCATE(SWTSDA)
-   IF (NSTATC.EQ.0 .OR. DYNDEP .OR. IT.GE.MTC) CALL swp_cache_reset()
+   IF (NSTATC.EQ.0 .OR. DYNDEP .OR. LSETUP.GT.0 .OR. IT.GE.MTC) CALL swp_cache_reset()
+   IF (LSETUP.GT.0) CALL cleanup_setup_workspace()
    IF (timing_enabled) CALL SWTSTO(101)
 !----------------------------------------------------------------------   40.22
 !     End deallocate shared arrays.                                       40.22

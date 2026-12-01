@@ -37,8 +37,8 @@ module swan_propagation
    implicit none(type, external)
    private
    public :: SWGEOM, SWPSEL, SPROXY, SPROSD, DSPHER, STRSXY, SORDUP, SANDL
-   public :: STRSSI, STRSSB, STRSD, STRSD_CACHED, STRSD_RANK1, SPREDT, SWAPAR, SWAPRE
-   public :: SWP_CACHE_PREPARE, ADDDIS, SWFLXD, DIFPAR
+   public :: STRSSI, STRSSB, STRSD, STRSD_CACHED, STRSD_RANK1, SPREDT, SWAPAR, SWAPRE, SWAPRE_REFRESH_IN_PARALLEL
+   public :: SWP_CACHE_PREPARE, SWP_CACHE_REFRESH_IN_PARALLEL, ADDDIS, SWFLXD, DIFPAR
    public :: BUDGET_USE
    public :: RESET_PROPAGATION_STATE
 !  SANDL gives its CFL error once per run: the flag must survive successive
@@ -7885,6 +7885,87 @@ end subroutine SWAPRE
 
 !*******************************************************************
 
+SUBROUTINE SWAPRE_REFRESH_IN_PARALLEL ( DEP, MUDL, SPCSIG )
+
+!*******************************************************************
+!
+!     Refresh the precomputed dispersion cache inside an active OpenMP
+!     parallel region (used after SETUPP updates DEP2 between outer
+!     iterations of SWCOMP). Only grid points whose depth (or mud layer)
+!     changed since the previous iteration are recomputed.
+
+   USE swan_wave_physics, ONLY: KSCIP1, KSCIP2
+   USE swan_input_grids, ONLY: VARMUD
+   USE swan_physics_selection, ONLY: IMUD, PMUD
+   USE swan_physical_settings, ONLY: DEPMIN
+   USE swan_computational_grid, ONLY: MCGRD
+   USE swan_spectral_grid, ONLY: MSC
+   USE m_propcache, ONLY: prop_cache_valid, prop_kwave, prop_cgo, prop_dmw, &
+      prop_sinh2, prop_tanh2, prop_sinh2kd, prop_dep, prop_mud, &
+      bottom_motion_factors, bottom_sinh2
+
+   IMPLICIT NONE(TYPE, EXTERNAL)
+
+   REAL, INTENT(IN) :: DEP(MCGRD), MUDL(MCGRD), SPCSIG(MSC)
+   INTEGER :: IP, IS_P
+   REAL :: DEPLOC, DM, KD_P
+   LOGICAL :: NEED_MUD, MATCH
+   REAL :: REFR_IDX(MSC), REFR_DER(MSC)
+
+   IF (.NOT.prop_cache_valid) RETURN
+   NEED_MUD = IMUD.EQ.1
+
+   !$OMP DO SCHEDULE(STATIC)
+   DO IP = 1, MCGRD
+      DEPLOC = DEP(IP)
+      IF (NEED_MUD) THEN
+         IF (VARMUD) THEN
+            DM = MUDL(IP)
+         ELSE
+            DM = PMUD(1)
+         END IF
+      ELSE
+         DM = 0.
+      END IF
+      MATCH = prop_dep(IP).EQ.DEPLOC
+      IF (MATCH .AND. NEED_MUD) MATCH = prop_mud(IP).EQ.DM
+      IF (MATCH) CYCLE
+      IF (prop_dep(IP).LE.DEPMIN .AND. DEPLOC.LE.DEPMIN) THEN
+         prop_dep(IP) = DEPLOC
+         CYCLE
+      END IF
+      IF (DEPLOC.LE.DEPMIN) THEN
+         prop_kwave(:,IP) = -1.
+         prop_cgo(:,IP)   = 0.
+         IF (NEED_MUD) prop_dmw(:,IP) = 0.
+      ELSE
+         CALL KSCIP1 (MSC, SPCSIG, DEPLOC, prop_kwave(1,IP), &
+            prop_cgo(1,IP), REFR_IDX, REFR_DER)
+         IF (NEED_MUD) THEN
+            CALL KSCIP2 (MSC, SPCSIG, DEPLOC, prop_kwave(1,IP), &
+               prop_cgo(1,IP), REFR_IDX, REFR_DER, prop_dmw(1,IP), DM)
+         END IF
+         IF (ALLOCATED(prop_tanh2)) THEN
+            CALL bottom_motion_factors(MSC, prop_kwave(:,IP), DEPLOC, prop_sinh2(:,IP), prop_tanh2(:,IP))
+         ELSE IF (ALLOCATED(prop_sinh2)) THEN
+            CALL bottom_sinh2(MSC, prop_kwave(:,IP), DEPLOC, prop_sinh2(:,IP))
+         END IF
+         IF (ALLOCATED(prop_sinh2kd)) THEN
+            DO IS_P = 1, MSC
+               KD_P = MIN(30., prop_kwave(IS_P, IP) * DEPLOC)
+               prop_sinh2kd(IS_P, IP) = SINH(2. * KD_P)
+            END DO
+         END IF
+      END IF
+      prop_dep(IP) = DEPLOC
+      IF (NEED_MUD) prop_mud(IP) = DM
+   END DO
+   !$OMP END DO NOWAIT
+
+end subroutine SWAPRE_REFRESH_IN_PARALLEL
+
+!*******************************************************************
+
 SUBROUTINE SWP_CACHE_PREPARE ( KGRPNT, XCGRID, YCGRID, DEP1, DEP2, CROSS, &
    SPCSIG, SPCDIR, SPHER_COS, SPHER_TANR, DYNDEP, IT )
 
@@ -7909,7 +7990,7 @@ SUBROUTINE SWP_CACHE_PREPARE ( KGRPNT, XCGRID, YCGRID, DEP1, DEP2, CROSS, &
    USE m_propcache, ONLY: prop_cache_valid, prop_cache_old_valid, prop_kwave, prop_cgo, prop_sinh2kd, &
       swp_cache_valid, swp_refr_valid, swp_r, swp_kc, swp_win, &
       swp_cos_lat, swp_tan_lat_r, swp_refr, swp_is_refr_max, &
-      SWP_FLAG_FAST_OK, SWP_FLAG_SKIP, SWP_FLAG_ALL5_WET, swp_cache_reset, &
+      SWP_FLAG_FAST_OK, SWP_FLAG_SKIP, SWP_FLAG_ALL5_WET, SWP_FLAG_GEOM_OK, swp_cache_reset, &
       swp_cache_last_it, swp_cache_mxc, swp_cache_myc, swp_cache_mcgrd, &
       swp_cache_msc, swp_cache_mdc, swp_cache_propsc, swp_cache_kspher, &
       swp_cache_irefr, swp_cache_igradk, swp_cache_numobs, &
@@ -7954,10 +8035,11 @@ SUBROUTINE SWP_CACHE_PREPARE ( KGRPNT, XCGRID, YCGRID, DEP1, DEP2, CROSS, &
    IGRADK = INT(PNUMS(PNUMS_GRADK))
    USE_LCTON = INT(PNUMS(PNUMS_LCTON)).EQ.1
 
-!     In a fixed-depth nonstationary COMPUTE, reuse the existing cache across
-!     consecutive time steps (IT = 2..MTC) without rebuilding it.
-   IF (swp_cache_valid .AND. prop_cache_valid .AND. NSTATC.GT.0 .AND. .NOT.DYNDEP .AND. &
-      IMUD.EQ.0 .AND. IT.GT.1 .AND. IT.EQ.swp_cache_last_it + 1 .AND. &
+!     In a fixed-depth nonstationary COMPUTE without setup, reuse the
+!     existing cache across consecutive time steps (IT = 2..MTC).
+   IF (swp_cache_valid .AND. prop_cache_valid .AND. NSTATC.GT.0 .AND. &
+      .NOT.DYNDEP .AND. IMUD.EQ.0 .AND. LSETUP.EQ.0 .AND. &
+      IT.GT.1 .AND. IT.EQ.swp_cache_last_it + 1 .AND. &
       swp_cache_mxc.EQ.MXC .AND. swp_cache_myc.EQ.MYC .AND. swp_cache_mcgrd.EQ.MCGRD .AND. &
       swp_cache_msc.EQ.MSC .AND. swp_cache_mdc.EQ.MDC .AND. &
       swp_cache_propsc.EQ.PROPSC .AND. swp_cache_kspher.EQ.KSPHER .AND. &
@@ -7971,8 +8053,8 @@ SUBROUTINE SWP_CACHE_PREPARE ( KGRPNT, XCGRID, YCGRID, DEP1, DEP2, CROSS, &
    CALL swp_cache_reset()
 
 !     Eligibility checks:
-!     - prop_cache_valid and LSETUP=0 ensure depth, k and Cg are fixed across
-!       all iterations of this time step.
+!     - prop_cache_valid ensures depth, k and Cg are cached across all four
+!       sweeps of each iteration (refreshed after SETUPP when LSETUP > 0).
 !     - ICUR=0 ensures the sweep sector is identical across frequencies and
 !       CAS (when DYNDEP is on) is independent of direction.
 !     - IDIFFR=0 excludes diffraction, whose parameter updates every iteration.
@@ -7984,7 +8066,7 @@ SUBROUTINE SWP_CACHE_PREPARE ( KGRPNT, XCGRID, YCGRID, DEP1, DEP2, CROSS, &
 !     - Skip single-iteration stationary or DYNDEP steps where the cache
 !       would be built for only one iteration.
    IF (.NOT.prop_cache_valid) RETURN
-   IF (LSETUP.NE.0 .OR. ICUR.NE.0 .OR. IDIFFR.NE.0) RETURN
+   IF (ICUR.NE.0 .OR. IDIFFR.NE.0) RETURN
    IF (IQCM.NE.0 .OR. IGEN.EQ.4 .OR. NPTST.NE.0 .OR. PROPSC.LT.1 .OR. PROPSC.GT.3) RETURN
    IF (.NOT.FULCIR .OR. ONED .OR. KREPTX.NE.0 .OR. MDC.GT.256) RETURN
    IF ((NSTATC.EQ.0 .OR. DYNDEP) .AND. ITERMX.LT.2) RETURN
@@ -8023,6 +8105,7 @@ SUBROUTINE SWP_CACHE_PREPARE ( KGRPNT, XCGRID, YCGRID, DEP1, DEP2, CROSS, &
       RETURN
    END IF
 
+   swp_win(3, :, :) = 0_INT16
    swp_win(4, :, :) = 0_INT16
    swp_win(4, 1, :) = SWP_FLAG_SKIP
    swp_is_refr_max(:) = 0_INT16
@@ -8387,9 +8470,12 @@ SUBROUTINE SWP_CACHE_PREPARE ( KGRPNT, XCGRID, YCGRID, DEP1, DEP2, CROSS, &
             swp_win(3, IP, SWPDIR) = INT(PROPSL_L, INT16)
             FLAGS = 0_INT16
             IF (IDSUM.GT.0 .AND. .NOT.IRREGULAR .AND. EXACT_SECT .AND. &
-               .NOT.HAS_OBS .AND. .NOT.POINT_BUDGET .AND. .NOT.ALL5_MISMATCH) THEN
-               FLAGS = SWP_FLAG_FAST_OK
-               IF (ALL5_WET) FLAGS = IOR(FLAGS, SWP_FLAG_ALL5_WET)
+               .NOT.HAS_OBS .AND. .NOT.POINT_BUDGET) THEN
+               FLAGS = SWP_FLAG_GEOM_OK
+               IF (.NOT.ALL5_MISMATCH) THEN
+                  FLAGS = IOR(FLAGS, SWP_FLAG_FAST_OK)
+                  IF (ALL5_WET) FLAGS = IOR(FLAGS, SWP_FLAG_ALL5_WET)
+               END IF
             END IF
             swp_win(4, IP, SWPDIR) = FLAGS
          END DO
@@ -8415,6 +8501,431 @@ SUBROUTINE SWP_CACHE_PREPARE ( KGRPNT, XCGRID, YCGRID, DEP1, DEP2, CROSS, &
    swp_cache_use_lcton = USE_LCTON
 
 end subroutine SWP_CACHE_PREPARE
+
+!*******************************************************************
+
+SUBROUTINE SWP_CACHE_REFRESH_IN_PARALLEL ( KGRPNT, XCGRID, YCGRID, DEP1, DEP2, &
+   CROSS, SPCSIG, SPCDIR )
+
+!*******************************************************************
+!
+!     Refresh depth-dependent entries of the sweep cache (swp_refr,
+!     swp_is_refr_max, dry-stencil PROPSL fallbacks, and FAST_OK/ALL5_WET
+!     flags) inside an active OpenMP parallel region after SETUPP updates
+!     DEP2. Grid geometry (swp_r, swp_cos_lat, swp_tan_lat_r) and sectors
+!     (swp_win(1:2)) are reused for previously wet points and populated
+!     on demand for points newly inundated by wave set-up.
+
+   USE, INTRINSIC :: ISO_FORTRAN_ENV, ONLY: INT16, INT32
+   USE m_propcache, ONLY: prop_cache_valid, prop_kwave, prop_cgo, prop_sinh2kd, &
+      swp_cache_valid, swp_r, swp_kc, swp_win, swp_cos_lat, swp_refr, &
+      swp_is_refr_max, swp_cache_dyndep, SWP_FLAG_FAST_OK, SWP_FLAG_SKIP, SWP_FLAG_ALL5_WET, SWP_FLAG_GEOM_OK
+   USE swan_budget_points, ONLY: BUDGET_AT
+   USE swan_numerics, ONLY: NSTATC, NUMOBS, PNUMS, PNUMS_GRADK, PNUMS_LCTON, PNUMS_LCTFRQ, PNUMS_LCTPP
+   USE swan_propagation_scheme, ONLY: PROPSC
+   USE swan_physics_selection, ONLY: IREFR, ITFRE
+   USE swan_physical_settings, ONLY: DEPMIN
+   USE swan_computational_grid, ONLY: MXC, MYC, MCGRD
+   USE swan_spectral_grid, ONLY: MSC, MDC
+   USE swan_spherical_geometry, ONLY: KSPHER, LENDEG
+   USE swan_math_constants, ONLY: PI2
+
+   IMPLICIT NONE(TYPE, EXTERNAL)
+
+   INTEGER, INTENT(IN) :: KGRPNT(MXC,MYC), CROSS(2,MCGRD)
+   REAL, INTENT(IN) :: XCGRID(MXC,MYC), YCGRID(MXC,MYC)
+   REAL, INTENT(IN) :: DEP1(MCGRD), DEP2(MCGRD), SPCSIG(MSC), SPCDIR(MDC,6)
+
+   LOGICAL :: NEED_REFR_TABLE, NEED_ALL5_CHECK, USE_SINH_CACHE, USE_LCTON
+   INTEGER :: IGRADK, IX, IY, IP, SWPDIR, KSX, KSY, IC, ID, IS, NKC_STOR
+   INTEGER :: PROPSL_L, ST_NM_L, ST_IX_L(13), ST_IY_L(13), ST_KC_L(13), LINK_L(10)
+   INTEGER :: IP_XP, IP_XM, IP_YP, IP_YM, IS_MAX_L
+   INTEGER :: IDSUM, IDCLOW, IDCHGH, SECTOR_IS
+   LOGICAL :: INSIDE, HAS_OBS, IRREGULAR, EXACT_SECT, PREV, CUR, IN_BIN(256)
+   LOGICAL :: ALL5_WET_D1, ALL5_WET_D2, ALL5_WET, ALL5_MISMATCH, POINT_BUDGET, NEED_GEOM
+   INTEGER(INT16) :: FLAGS, OLD_FLAGS
+   REAL :: DX1, DY1, DX2, DY2, DET, RDX1, RDX2, RDY1, RDY2
+   REAL :: CG1, CAX1, CAY1, CAXMID, CAYMID
+   REAL :: CLOC1, CLOC_XP, CLOC_XM, CLOC_YP, CLOC_YM, FAC, KD1, VLSINH
+   REAL :: DXI_D, DETA_D, FRLIM, PP
+   REAL :: LCTON_FAC(MSC)
+
+   IF (.NOT.swp_cache_valid .OR. .NOT.prop_cache_valid) RETURN
+
+   IGRADK = INT(PNUMS(PNUMS_GRADK))
+   NEED_REFR_TABLE = IREFR.NE.0 .AND. ALLOCATED(swp_refr)
+   NEED_ALL5_CHECK = NEED_REFR_TABLE .OR. (NSTATC.GT.0 .AND. swp_cache_dyndep .AND. ITFRE.NE.0)
+   USE_SINH_CACHE = ALLOCATED(prop_sinh2kd)
+   USE_LCTON = INT(PNUMS(PNUMS_LCTON)).EQ.1
+   IF (USE_LCTON) THEN
+      FRLIM = PI2 * PNUMS(PNUMS_LCTFRQ)
+      PP = PNUMS(PNUMS_LCTPP)
+      DO IS = 1, MSC
+         LCTON_FAC(IS) = MIN(1., (SPCSIG(IS) / FRLIM)**PP)
+      END DO
+   END IF
+   NKC_STOR = SIZE(swp_kc, 1)
+
+   !$OMP DO SCHEDULE(STATIC)
+   DO IY = 1, MYC
+      DO IX = 1, MXC
+         IP = KGRPNT(IX, IY)
+         IF (IP.LE.1) CYCLE
+
+         IF (DEP2(IP).LE.DEPMIN) THEN
+            swp_is_refr_max(IP) = 0_INT16
+            DO SWPDIR = 1, 4
+               OLD_FLAGS = swp_win(4, IP, SWPDIR)
+               swp_win(4, IP, SWPDIR) = IAND(OLD_FLAGS, IOR(SWP_FLAG_SKIP, SWP_FLAG_GEOM_OK))
+            END DO
+            CYCLE
+         END IF
+
+         ALL5_WET = .FALSE.
+         ALL5_MISMATCH = .FALSE.
+         IF (NEED_ALL5_CHECK) THEN
+            ALL5_WET_D1 = IX.GT.1 .AND. IX.LT.MXC .AND. IY.GT.1 .AND. IY.LT.MYC
+            IP_XP = 1
+            IP_XM = 1
+            IP_YP = 1
+            IP_YM = 1
+            IF (ALL5_WET_D1) THEN
+               IP_XP = KGRPNT(MIN(MXC, IX+1), IY)
+               IP_XM = KGRPNT(MAX(1, IX-1), IY)
+               IP_YP = KGRPNT(IX, MIN(MYC, IY+1))
+               IP_YM = KGRPNT(IX, MAX(1, IY-1))
+               ALL5_WET_D1 = IP_XP.GT.1 .AND. IP_XM.GT.1 .AND. IP_YP.GT.1 .AND. IP_YM.GT.1
+            END IF
+            ALL5_WET_D2 = .FALSE.
+            IF (ALL5_WET_D1) THEN
+               ALL5_WET_D1 = DEP1(IP).GT.DEPMIN .AND. DEP1(IP_XP).GT.DEPMIN .AND. &
+                  DEP1(IP_XM).GT.DEPMIN .AND. DEP1(IP_YP).GT.DEPMIN .AND. &
+                  DEP1(IP_YM).GT.DEPMIN
+               ALL5_WET_D2 = DEP2(IP_XP).GT.DEPMIN .AND. DEP2(IP_XM).GT.DEPMIN .AND. &
+                  DEP2(IP_YP).GT.DEPMIN .AND. DEP2(IP_YM).GT.DEPMIN
+            END IF
+            ALL5_WET = ALL5_WET_D1 .AND. ALL5_WET_D2
+            ALL5_MISMATCH = ALL5_WET_D1 .AND. .NOT.ALL5_WET_D2
+            IF (NEED_REFR_TABLE .AND. ALL5_WET) THEN
+               IF (IGRADK.EQ.1) THEN
+                  DO IS = 1, MSC
+                     CLOC1 = SPCSIG(IS) / prop_kwave(IS, IP)
+                     CLOC_XP = SPCSIG(IS) / prop_kwave(IS, IP_XP)
+                     CLOC_XM = SPCSIG(IS) / prop_kwave(IS, IP_XM)
+                     CLOC_YP = SPCSIG(IS) / prop_kwave(IS, IP_YP)
+                     CLOC_YM = SPCSIG(IS) / prop_kwave(IS, IP_YM)
+                     FAC = prop_cgo(IS, IP) / CLOC1
+                     IF (USE_LCTON) FAC = FAC * LCTON_FAC(IS)
+                     swp_refr(1, IS, IP) = CLOC_XP - CLOC_XM
+                     swp_refr(2, IS, IP) = CLOC_YP - CLOC_YM
+                     swp_refr(3, IS, IP) = FAC
+                  END DO
+               ELSE
+                  DXI_D = DEP2(IP_XP) - DEP2(IP_XM)
+                  DETA_D = DEP2(IP_YP) - DEP2(IP_YM)
+                  DO IS = 1, MSC
+                     IF (USE_SINH_CACHE) THEN
+                        VLSINH = prop_sinh2kd(IS, IP)
+                     ELSE
+                        KD1 = MIN(30., prop_kwave(IS, IP) * DEP2(IP))
+                        VLSINH = SINH(2. * KD1)
+                     END IF
+                     FAC = SPCSIG(IS) / VLSINH
+                     IF (USE_LCTON) FAC = FAC * LCTON_FAC(IS)
+                     swp_refr(1, IS, IP) = DXI_D
+                     swp_refr(2, IS, IP) = DETA_D
+                     swp_refr(3, IS, IP) = FAC
+                  END DO
+               END IF
+               IF (KSPHER.GT.0) THEN
+                  IS_MAX_L = MSC
+               ELSE
+                  IS_MAX_L = 0
+                  DO IS = MSC, 1, -1
+                     IF (swp_refr(3, IS, IP).NE.0. .AND. &
+                        (swp_refr(1, IS, IP).NE.0. .OR. swp_refr(2, IS, IP).NE.0.)) THEN
+                        IS_MAX_L = IS
+                        EXIT
+                     END IF
+                  END DO
+               END IF
+               swp_is_refr_max(IP) = INT(IS_MAX_L, INT16)
+            ELSE IF (NEED_REFR_TABLE) THEN
+               swp_refr(:, :, IP) = 0.
+               swp_is_refr_max(IP) = MERGE(INT(MSC, INT16), 0_INT16, KSPHER.GT.0)
+            END IF
+         END IF
+
+         NEED_GEOM = swp_win(3, IP, 1).EQ.0_INT16 .AND. &
+            IAND(swp_win(4, IP, 1), SWP_FLAG_SKIP).EQ.0_INT16 .AND. &
+            swp_win(3, IP, 2).EQ.0_INT16 .AND. &
+            swp_win(3, IP, 3).EQ.0_INT16 .AND. &
+            swp_win(3, IP, 4).EQ.0_INT16
+
+         IF (NEED_GEOM) THEN
+            POINT_BUDGET = BUDGET_AT(IP)
+            CG1 = prop_cgo(1, IP)
+            DO SWPDIR = 1, 4
+               IF (SWPDIR.EQ.1) THEN
+                  KSX = -1; KSY = -1
+               ELSE IF (SWPDIR.EQ.2) THEN
+                  KSX = 1; KSY = -1
+               ELSE IF (SWPDIR.EQ.3) THEN
+                  KSX = 1; KSY = 1
+               ELSE
+                  KSX = -1; KSY = 1
+               END IF
+               ST_IX_L(1) = IX;       ST_IY_L(1) = IY;       ST_KC_L(1) = IP
+               ST_IX_L(2) = IX + KSX; ST_IY_L(2) = IY
+               ST_IX_L(3) = IX;       ST_IY_L(3) = IY + KSY
+               ST_IX_L(4) = IX;       ST_IY_L(4) = IY - KSY
+               ST_IX_L(5) = IX - KSX; ST_IY_L(5) = IY
+               PROPSL_L = PROPSC
+               IF (PROPSC.EQ.1) THEN
+                  ST_NM_L = 5
+               ELSE
+                  ST_NM_L = 7
+                  ST_IX_L(6) = IX + 2*KSX; ST_IY_L(6) = IY
+                  ST_IX_L(7) = IX;         ST_IY_L(7) = IY + 2*KSY
+               END IF
+               IF (PROPSC.EQ.3) THEN
+                  ST_NM_L = 13
+                  ST_IX_L(8)  = IX + 3*KSX; ST_IY_L(8)  = IY
+                  ST_IX_L(9)  = IX;         ST_IY_L(9)  = IY + 3*KSY
+                  ST_IX_L(10) = IX + KSX;   ST_IY_L(10) = IY + KSY
+                  ST_IX_L(11) = IX + KSX;   ST_IY_L(11) = IY - KSY
+                  ST_IX_L(12) = IX - KSX;   ST_IY_L(12) = IY - KSY
+                  ST_IX_L(13) = IX - KSX;   ST_IY_L(13) = IY + KSY
+               END IF
+               ST_KC_L(6:13) = 1
+               DO IC = 2, ST_NM_L
+                  INSIDE = ST_IX_L(IC).GE.1 .AND. ST_IX_L(IC).LE.MXC .AND. &
+                     ST_IY_L(IC).GE.1 .AND. ST_IY_L(IC).LE.MYC
+                  IF (INSIDE) THEN
+                     ST_KC_L(IC) = KGRPNT(ST_IX_L(IC), ST_IY_L(IC))
+                  ELSE
+                     ST_KC_L(IC) = 1
+                     IF (IC.LE.3) THEN
+                        PROPSL_L = 0
+                     ELSE IF (PROPSC.GT.1) THEN
+                        PROPSL_L = 1
+                     END IF
+                  END IF
+                  IF (PROPSC.GT.1) THEN
+                     IF (DEP2(ST_KC_L(IC)).LE.DEPMIN) PROPSL_L = 1
+                     IF (NSTATC.GT.0) THEN
+                        IF (DEP1(ST_KC_L(IC)).LE.DEPMIN) PROPSL_L = 1
+                     END IF
+                  END IF
+               END DO
+               IF (ST_KC_L(2).LE.1 .OR. ST_KC_L(3).LE.1) THEN
+                  swp_win(4, IP, SWPDIR) = SWP_FLAG_SKIP
+                  CYCLE
+               END IF
+               IF (NUMOBS.NE.0 .AND. PROPSL_L.EQ.3) THEN
+                  IF (SWPDIR.EQ.1) THEN
+                     LINK_L(1)=CROSS(1,ST_KC_L(1)); LINK_L(2)=CROSS(2,ST_KC_L(1))
+                     LINK_L(3)=CROSS(1,ST_KC_L(2)); LINK_L(4)=CROSS(2,ST_KC_L(2))
+                     LINK_L(5)=CROSS(1,ST_KC_L(3)); LINK_L(6)=CROSS(2,ST_KC_L(3))
+                     LINK_L(7)=CROSS(2,ST_KC_L(4)); LINK_L(8)=CROSS(1,ST_KC_L(5))
+                     LINK_L(9)=CROSS(1,ST_KC_L(6)); LINK_L(10)=CROSS(2,ST_KC_L(7))
+                  ELSE IF (SWPDIR.EQ.2) THEN
+                     LINK_L(1)=CROSS(1,ST_KC_L(2)); LINK_L(2)=CROSS(2,ST_KC_L(1))
+                     LINK_L(3)=CROSS(1,ST_KC_L(6)); LINK_L(4)=CROSS(2,ST_KC_L(2))
+                     LINK_L(5)=CROSS(1,ST_KC_L(10)); LINK_L(6)=CROSS(2,ST_KC_L(3))
+                     LINK_L(7)=CROSS(2,ST_KC_L(4)); LINK_L(8)=CROSS(1,ST_KC_L(1))
+                     LINK_L(9)=CROSS(1,ST_KC_L(8)); LINK_L(10)=CROSS(2,ST_KC_L(7))
+                  ELSE IF (SWPDIR.EQ.3) THEN
+                     LINK_L(1)=CROSS(1,ST_KC_L(2)); LINK_L(2)=CROSS(2,ST_KC_L(3))
+                     LINK_L(3)=CROSS(1,ST_KC_L(6)); LINK_L(4)=CROSS(2,ST_KC_L(10))
+                     LINK_L(5)=CROSS(1,ST_KC_L(10)); LINK_L(6)=CROSS(2,ST_KC_L(7))
+                     LINK_L(7)=CROSS(2,ST_KC_L(1)); LINK_L(8)=CROSS(1,ST_KC_L(1))
+                     LINK_L(9)=CROSS(1,ST_KC_L(8)); LINK_L(10)=CROSS(2,ST_KC_L(9))
+                  ELSE
+                     LINK_L(1)=CROSS(1,ST_KC_L(1)); LINK_L(2)=CROSS(2,ST_KC_L(3))
+                     LINK_L(3)=CROSS(1,ST_KC_L(2)); LINK_L(4)=CROSS(2,ST_KC_L(10))
+                     LINK_L(5)=CROSS(1,ST_KC_L(3)); LINK_L(6)=CROSS(2,ST_KC_L(7))
+                     LINK_L(7)=CROSS(2,ST_KC_L(1)); LINK_L(8)=CROSS(1,ST_KC_L(5))
+                     LINK_L(9)=CROSS(1,ST_KC_L(6)); LINK_L(10)=CROSS(2,ST_KC_L(9))
+                  END IF
+                  IF (ANY(LINK_L(1:10).GT.0)) PROPSL_L = 1
+               ELSE IF (NUMOBS.NE.0 .AND. PROPSL_L.EQ.2) THEN
+                  IF (SWPDIR.EQ.1) THEN
+                     LINK_L(1)=CROSS(1,ST_KC_L(1)); LINK_L(2)=CROSS(2,ST_KC_L(1))
+                     LINK_L(3)=CROSS(1,ST_KC_L(2)); LINK_L(4)=CROSS(2,ST_KC_L(3))
+                  ELSE IF (SWPDIR.EQ.2) THEN
+                     LINK_L(1)=CROSS(1,ST_KC_L(2)); LINK_L(2)=CROSS(2,ST_KC_L(1))
+                     LINK_L(3)=CROSS(1,ST_KC_L(6)); LINK_L(4)=CROSS(2,ST_KC_L(3))
+                  ELSE IF (SWPDIR.EQ.3) THEN
+                     LINK_L(1)=CROSS(1,ST_KC_L(2)); LINK_L(2)=CROSS(2,ST_KC_L(3))
+                     LINK_L(3)=CROSS(1,ST_KC_L(6)); LINK_L(4)=CROSS(2,ST_KC_L(7))
+                  ELSE
+                     LINK_L(1)=CROSS(1,ST_KC_L(1)); LINK_L(2)=CROSS(2,ST_KC_L(3))
+                     LINK_L(3)=CROSS(1,ST_KC_L(2)); LINK_L(4)=CROSS(2,ST_KC_L(7))
+                  END IF
+                  IF (ANY(LINK_L(1:4).GT.0)) PROPSL_L = 1
+               END IF
+               HAS_OBS = .FALSE.
+               IF (NUMOBS.NE.0) THEN
+                  IF (SWPDIR.EQ.1) THEN
+                     HAS_OBS = CROSS(1, ST_KC_L(1)).NE.0 .OR. CROSS(2, ST_KC_L(1)).NE.0
+                  ELSE IF (SWPDIR.EQ.2) THEN
+                     HAS_OBS = CROSS(1, ST_KC_L(2)).NE.0 .OR. CROSS(2, ST_KC_L(1)).NE.0
+                  ELSE IF (SWPDIR.EQ.3) THEN
+                     HAS_OBS = CROSS(1, ST_KC_L(2)).NE.0 .OR. CROSS(2, ST_KC_L(3)).NE.0
+                  ELSE
+                     HAS_OBS = CROSS(1, ST_KC_L(1)).NE.0 .OR. CROSS(2, ST_KC_L(3)).NE.0
+                  END IF
+               END IF
+               DX1 = XCGRID(IX, IY) - XCGRID(ST_IX_L(2), ST_IY_L(2))
+               DY1 = YCGRID(IX, IY) - YCGRID(ST_IX_L(2), ST_IY_L(2))
+               DX2 = XCGRID(IX, IY) - XCGRID(ST_IX_L(3), ST_IY_L(3))
+               DY2 = YCGRID(IX, IY) - YCGRID(ST_IX_L(3), ST_IY_L(3))
+               DET = DY2*DX1 - DY1*DX2
+               RDX1 =  DY2 / DET
+               RDY1 = -DX2 / DET
+               RDX2 = -DY1 / DET
+               RDY2 =  DX1 / DET
+               IF (KSPHER.GT.0) THEN
+                  RDY1 = RDY1 / LENDEG
+                  RDY2 = RDY2 / LENDEG
+                  RDX1 = RDX1 / (swp_cos_lat(IP) * LENDEG)
+                  RDX2 = RDX2 / (swp_cos_lat(IP) * LENDEG)
+               END IF
+               IDSUM = 0
+               DO ID = 1, MDC
+                  CAX1 = CG1 * SPCDIR(ID, 2)
+                  CAY1 = CG1 * SPCDIR(ID, 3)
+                  CAXMID = CAX1 * RDX1 + CAY1 * RDY1
+                  CAYMID = CAX1 * RDX2 + CAY1 * RDY2
+                  IN_BIN(ID) = (CAXMID.GE.0. .AND. CAYMID.GE.0.)
+                  IF (IN_BIN(ID)) IDSUM = IDSUM + 1
+               END DO
+               SECTOR_IS = 0; IDCLOW = 0; IDCHGH = 0
+               PREV = IN_BIN(MDC)
+               DO ID = 1, MDC
+                  CUR = IN_BIN(ID)
+                  IF (CUR .NEQV. PREV) THEN
+                     SECTOR_IS = SECTOR_IS + 1
+                     IF (CUR) THEN
+                        IDCLOW = ID
+                     ELSE IF (ID.EQ.1) THEN
+                        IDCHGH = MDC
+                     ELSE
+                        IDCHGH = ID - 1
+                     END IF
+                     PREV = CUR
+                  END IF
+               END DO
+               IRREGULAR = SECTOR_IS.EQ.1 .OR. SECTOR_IS.EQ.3 .OR. &
+                  (IDSUM.EQ.MDC .AND. SECTOR_IS.NE.0) .OR. (IDSUM.EQ.0 .AND. SECTOR_IS.NE.0)
+               EXACT_SECT = .TRUE.
+               IF (IDSUM.EQ.MDC) THEN
+                  IDCLOW = 1; IDCHGH = MDC; SECTOR_IS = 1
+               ELSE IF (IDSUM.EQ.0) THEN
+                  IDCLOW = 9; IDCHGH = -9; SECTOR_IS = 0; EXACT_SECT = .FALSE.
+               ELSE
+                  IF (IDCLOW.GT.IDCHGH) IDCLOW = IDCLOW - MDC
+                  IF (SECTOR_IS.NE.2) EXACT_SECT = .FALSE.
+               END IF
+               swp_r(1, IP, SWPDIR) = RDX1
+               swp_r(2, IP, SWPDIR) = RDX2
+               swp_r(3, IP, SWPDIR) = RDY1
+               swp_r(4, IP, SWPDIR) = RDY2
+               swp_kc(1:NKC_STOR, IP, SWPDIR) = ST_KC_L(2:NKC_STOR+1)
+               swp_win(1, IP, SWPDIR) = INT(IDCLOW, INT16)
+               swp_win(2, IP, SWPDIR) = INT(IDCHGH, INT16)
+               swp_win(3, IP, SWPDIR) = INT(PROPSL_L, INT16)
+               FLAGS = 0_INT16
+               IF (IDSUM.GT.0 .AND. .NOT.IRREGULAR .AND. EXACT_SECT .AND. &
+                  .NOT.HAS_OBS .AND. .NOT.POINT_BUDGET) THEN
+                  FLAGS = SWP_FLAG_GEOM_OK
+                  IF (.NOT.ALL5_MISMATCH) THEN
+                     FLAGS = IOR(FLAGS, SWP_FLAG_FAST_OK)
+                     IF (ALL5_WET) FLAGS = IOR(FLAGS, SWP_FLAG_ALL5_WET)
+                  END IF
+               END IF
+               swp_win(4, IP, SWPDIR) = FLAGS
+            END DO
+         ELSE
+            ST_NM_L = MERGE(13, MERGE(7, 5, PROPSC.EQ.2), PROPSC.EQ.3)
+            DO SWPDIR = 1, 4
+               OLD_FLAGS = swp_win(4, IP, SWPDIR)
+               IF (IAND(OLD_FLAGS, SWP_FLAG_SKIP).NE.0_INT16) CYCLE
+               ST_KC_L(1) = IP
+               ST_KC_L(2:ST_NM_L) = swp_kc(1:ST_NM_L-1, IP, SWPDIR)
+               PROPSL_L = PROPSC
+               IF (PROPSC.GT.1) THEN
+                  DO IC = 2, ST_NM_L
+                     IF (ST_KC_L(IC).LE.1 .OR. DEP2(ST_KC_L(IC)).LE.DEPMIN) THEN
+                        PROPSL_L = 1
+                        EXIT
+                     END IF
+                     IF (NSTATC.GT.0) THEN
+                        IF (DEP1(ST_KC_L(IC)).LE.DEPMIN) THEN
+                           PROPSL_L = 1
+                           EXIT
+                        END IF
+                     END IF
+                  END DO
+                  IF (NUMOBS.NE.0 .AND. PROPSL_L.EQ.3) THEN
+                     IF (SWPDIR.EQ.1) THEN
+                        LINK_L(1)=CROSS(1,ST_KC_L(1)); LINK_L(2)=CROSS(2,ST_KC_L(1))
+                        LINK_L(3)=CROSS(1,ST_KC_L(2)); LINK_L(4)=CROSS(2,ST_KC_L(2))
+                        LINK_L(5)=CROSS(1,ST_KC_L(3)); LINK_L(6)=CROSS(2,ST_KC_L(3))
+                        LINK_L(7)=CROSS(2,ST_KC_L(4)); LINK_L(8)=CROSS(1,ST_KC_L(5))
+                        LINK_L(9)=CROSS(1,ST_KC_L(6)); LINK_L(10)=CROSS(2,ST_KC_L(7))
+                     ELSE IF (SWPDIR.EQ.2) THEN
+                        LINK_L(1)=CROSS(1,ST_KC_L(2)); LINK_L(2)=CROSS(2,ST_KC_L(1))
+                        LINK_L(3)=CROSS(1,ST_KC_L(6)); LINK_L(4)=CROSS(2,ST_KC_L(2))
+                        LINK_L(5)=CROSS(1,ST_KC_L(10)); LINK_L(6)=CROSS(2,ST_KC_L(3))
+                        LINK_L(7)=CROSS(2,ST_KC_L(4)); LINK_L(8)=CROSS(1,ST_KC_L(1))
+                        LINK_L(9)=CROSS(1,ST_KC_L(8)); LINK_L(10)=CROSS(2,ST_KC_L(7))
+                     ELSE IF (SWPDIR.EQ.3) THEN
+                        LINK_L(1)=CROSS(1,ST_KC_L(2)); LINK_L(2)=CROSS(2,ST_KC_L(3))
+                        LINK_L(3)=CROSS(1,ST_KC_L(6)); LINK_L(4)=CROSS(2,ST_KC_L(10))
+                        LINK_L(5)=CROSS(1,ST_KC_L(10)); LINK_L(6)=CROSS(2,ST_KC_L(7))
+                        LINK_L(7)=CROSS(2,ST_KC_L(1)); LINK_L(8)=CROSS(1,ST_KC_L(1))
+                        LINK_L(9)=CROSS(1,ST_KC_L(8)); LINK_L(10)=CROSS(2,ST_KC_L(9))
+                     ELSE
+                        LINK_L(1)=CROSS(1,ST_KC_L(1)); LINK_L(2)=CROSS(2,ST_KC_L(3))
+                        LINK_L(3)=CROSS(1,ST_KC_L(2)); LINK_L(4)=CROSS(2,ST_KC_L(10))
+                        LINK_L(5)=CROSS(1,ST_KC_L(3)); LINK_L(6)=CROSS(2,ST_KC_L(7))
+                        LINK_L(7)=CROSS(2,ST_KC_L(1)); LINK_L(8)=CROSS(1,ST_KC_L(5))
+                        LINK_L(9)=CROSS(1,ST_KC_L(6)); LINK_L(10)=CROSS(2,ST_KC_L(9))
+                     END IF
+                     IF (ANY(LINK_L(1:10).GT.0)) PROPSL_L = 1
+                  ELSE IF (NUMOBS.NE.0 .AND. PROPSL_L.EQ.2) THEN
+                     IF (SWPDIR.EQ.1) THEN
+                        LINK_L(1)=CROSS(1,ST_KC_L(1)); LINK_L(2)=CROSS(2,ST_KC_L(1))
+                        LINK_L(3)=CROSS(1,ST_KC_L(2)); LINK_L(4)=CROSS(2,ST_KC_L(3))
+                     ELSE IF (SWPDIR.EQ.2) THEN
+                        LINK_L(1)=CROSS(1,ST_KC_L(2)); LINK_L(2)=CROSS(2,ST_KC_L(1))
+                        LINK_L(3)=CROSS(1,ST_KC_L(6)); LINK_L(4)=CROSS(2,ST_KC_L(3))
+                     ELSE IF (SWPDIR.EQ.3) THEN
+                        LINK_L(1)=CROSS(1,ST_KC_L(2)); LINK_L(2)=CROSS(2,ST_KC_L(3))
+                        LINK_L(3)=CROSS(1,ST_KC_L(6)); LINK_L(4)=CROSS(2,ST_KC_L(7))
+                     ELSE
+                        LINK_L(1)=CROSS(1,ST_KC_L(1)); LINK_L(2)=CROSS(2,ST_KC_L(3))
+                        LINK_L(3)=CROSS(1,ST_KC_L(2)); LINK_L(4)=CROSS(2,ST_KC_L(7))
+                     END IF
+                     IF (ANY(LINK_L(1:4).GT.0)) PROPSL_L = 1
+                  END IF
+               END IF
+               swp_win(3, IP, SWPDIR) = INT(PROPSL_L, INT16)
+               FLAGS = IAND(OLD_FLAGS, SWP_FLAG_GEOM_OK)
+               IF (FLAGS.NE.0_INT16 .AND. .NOT.ALL5_MISMATCH) THEN
+                  FLAGS = IOR(FLAGS, SWP_FLAG_FAST_OK)
+                  IF (ALL5_WET) FLAGS = IOR(FLAGS, SWP_FLAG_ALL5_WET)
+               END IF
+               swp_win(4, IP, SWPDIR) = FLAGS
+            END DO
+         END IF
+      END DO
+   END DO
+   !$OMP END DO NOWAIT
+
+end subroutine SWP_CACHE_REFRESH_IN_PARALLEL
 
 !*******************************************************************
 
