@@ -1828,6 +1828,239 @@ found again; there the median of `2e31f61` was 32.5 s, now 31.1 s. Each
 program again gave the same output in all its runs and at every number of
 workers.
 
+## The speed suite, night of 1 to 2 December 2026
+
+The first round of the speed suite
+([speed-test-plan.md](speed-test-plan.md), decks by
+[speed_decks.py](speed_decks.py) at `335a764`, with the option decks of
+series E as they are now). It answers three questions: what the branch of
+30 November and 1 December (`c04cb8d` to `6cfde02`) gained on each route,
+what each commit of it gained on its own routes, and where the fork now
+stands against upstream and against itself before the speed work.
+
+### How it was measured
+
+- Native Windows, Intel Core Ultra 9 185H, performance cores only (logical
+  CPUs 12, 14, 16, 18, 10 and 0, one per core), on mains power, between
+  23:05 and 04:57. Script
+  [windows/round_suite_2026_12_01.ps1](windows/round_suite_2026_12_01.ps1)
+  through [windows/speed_suite.ps1](windows/speed_suite.ps1).
+- The fork: OpenMP, Release, default options (with LTO), MSYS2 gfortran
+  16.2, built by [windows/build_suite.cmd](windows/build_suite.cmd) from
+  `git archive` of each commit. Upstream `43e9bbb` at `-O3` with
+  `-fno-ivopts -fno-ipa-cp-clone` (the build of November, see "Repeating
+  the measurement"); `e68e9be` the OpenMP Release build of November.
+- The two programs of a series ran in turn on the same CPUs, which one
+  went first alternating; every table gives the median of three runs.
+  Upstream and `e68e9be` take 3 to 19 times as long as the fork, so
+  against upstream all decks ran on 6 workers and ten decks also on 1;
+  against `e68e9be` on 1 and 6.
+- The machine was not otherwise in use, but not empty: in the median run
+  1.7 to 2.0 other logical CPUs were busy (other programs, among them
+  editors and idle agents), the other halves of the measured cores
+  0.0 to 0.1. Within one program and number of workers the three runs lay
+  within 13% of each other for the median deck, within 47% at worst
+  (upstream on `n_mud`, 6 workers).
+- Several decks take less than the 5 s on one core that the plan asks
+  for (Windows runs them faster than WSL, where they were sized); the
+  shortest take about a second on 6 workers. They will be made longer in
+  the next version of the suite; the factors here hold, because the two
+  programs ran in turn, but a difference of a few percent on such a deck
+  says little.
+- Every run recorded a checksum of its output. Every program gave the same
+  output in all its runs, at every number of workers, on every deck,
+  except upstream on the three unstructured decks, whose output changes
+  from run to run (the known upstream fault BF-17). The size of the
+  difference between `e399889` and `6cfde02` was judged with
+  `scripts/quick_check.py` on 1 December 2026: Hs differs by at most
+  2.5 mm (rms at most 0.4 mm) on its eight decks, with the same number of
+  iterations; that is well within the convergence error of those decks
+  (at `2e31f61`, doubling the iterations moved Hs by 5 to 36 mm).
+
+A cell gives the factor (time of the other program divided by that of the
+fork under test; above 1 the fork is faster) and, in brackets, the time of
+the fork under test.
+
+### The branch of 30 November and 1 December: `6cfde02` against `e399889`
+
+| Deck | Route | 1 w | 2 w | 4 w | 6 w |
+|---|---:|---:|---:|---:|---:|
+| `s_komen` | 15 | 1.37 (3.80 s) | 1.27 (2.17 s) | 1.31 (1.24 s) | 1.32 (0.97 s) |
+| `s_westhuysen` | 20 | 1.32 (5.12 s) | 1.32 (2.92 s) | 1.33 (1.62 s) | 1.26 (1.37 s) |
+| `s_janssen` | 20 | 1.68 (5.09 s) | 1.64 (2.96 s) | 1.66 (1.66 s) | 1.71 (1.27 s) |
+| `s_swelldrag` | 20 | 1.41 (5.18 s) | 1.37 (2.91 s) | 1.41 (1.60 s) | 1.40 (1.29 s) |
+| `s_st6` | 17 | 1.91 (8.66 s) | 1.84 (5.02 s) | 1.96 (2.81 s) | 1.97 (2.18 s) |
+| `s_current` | 9 | 1.03 (8.62 s) | 1.02 (4.92 s) | 1.04 (2.76 s) | 1.01 (2.22 s) |
+| `s_obstacles` | 15 | 1.29 (3.92 s) | 1.28 (2.28 s) | 1.30 (1.27 s) | 1.28 (1.02 s) |
+| `s_setup` | 21 | 1.86 (6.51 s) | 1.72 (4.39 s) | 1.52 (3.23 s) | 1.30 (3.24 s) |
+| `s_spherical` | 5 | 1.21 (4.15 s) | 1.20 (2.35 s) | 1.25 (1.31 s) | 1.29 (1.01 s) |
+| `s_triad_spb` | 12 | 1.23 (15.39 s) | 1.14 (9.17 s) | 1.20 (5.09 s) | 1.21 (4.22 s) |
+| `s_quad3_ftim` | 12 | 1.17 (7.90 s) | 1.14 (4.46 s) | 1.12 (2.67 s) | 1.18 (2.04 s) |
+| `s_mdia` | 12 | 1.16 (10.02 s) | 1.16 (5.62 s) | 1.18 (3.09 s) | 1.20 (2.45 s) |
+| `s_fric_madsen` | 12 | 1.25 (3.95 s) | 1.29 (2.14 s) | 1.25 (1.27 s) | 1.26 (1.01 s) |
+| `s_fric_ripples` | 12 | 1.28 (3.97 s) | 1.33 (2.20 s) | 1.32 (1.23 s) | 1.34 (0.99 s) |
+| `s_diffraction` | 12 | 1.09 (5.52 s) | 1.08 (3.18 s) | 1.15 (1.83 s) | 1.09 (1.49 s) |
+| `n_sl` | 3 | 1.29 (5.29 s) | 1.35 (3.00 s) | 1.30 (1.73 s) | 1.34 (1.39 s) |
+| `n_sl_current` | 10 | 1.03 (10.97 s) | 1.10 (6.06 s) | 1.06 (3.44 s) | 0.99 (2.77 s) |
+| `n_sl_wlev_obst` | 10 | 1.21 (17.14 s) | 1.36 (9.40 s) | 1.28 (5.29 s) | 1.22 (4.21 s) |
+| `n_bsbt` | 4 | 1.34 (4.15 s) | 1.34 (2.35 s) | 1.32 (1.35 s) | 1.27 (1.11 s) |
+| `n_bsbt_wlev` | 4 | 1.23 (14.85 s) | 1.22 (8.32 s) | 1.24 (4.56 s) | 1.24 (3.69 s) |
+| `n_mud` | 11 | 1.22 (17.12 s) | 1.31 (9.83 s) | 1.27 (5.91 s) | 1.19 (4.32 s) |
+| `n_calm` | 7 | 1.36 (12.46 s) | 1.46 (7.72 s) | 1.40 (4.14 s) | 1.23 (3.72 s) |
+| `n_calm_freeze0` | 7 | 1.39 (17.96 s) | 1.52 (10.19 s) | 1.50 (5.51 s) | 1.46 (4.46 s) |
+| `n_spherical` | 5 | 1.25 (5.62 s) | 1.32 (3.25 s) | 1.27 (1.81 s) | 1.26 (1.47 s) |
+| `n_out_fields` | 1 | 1.19 (7.21 s) | 1.23 (4.45 s) | 1.26 (2.99 s) | 1.16 (2.67 s) |
+| `n_out_partitions` | 1 | 1.12 (10.12 s) | 1.17 (6.50 s) | 1.24 (4.54 s) | 1.33 (3.96 s) |
+| `n_out_points` | 2 | 1.28 (5.54 s) | 1.29 (3.17 s) | 1.32 (1.82 s) | 1.08 (1.69 s) |
+| `u_500` | 16 | 1.50 (5.19 s) | 2.20 (3.11 s) | 2.40 (1.73 s) | 2.48 (1.34 s) |
+| `u_200` | 16 | 1.42 (32.19 s) | 2.16 (19.23 s) | 2.27 (11.07 s) | 2.22 (8.62 s) |
+| `un_500` | 13 | 1.40 (4.17 s) | 2.19 (2.51 s) | 2.16 (1.55 s) | 2.22 (1.23 s) |
+
+The branch is faster on every route except those with a current. The largest gains are on the
+unstructured meshes (2.2 to 2.5 times on 2 to 6 workers, from the ready
+queue of `ea1111f`), ST6 (1.8 to 2.0), set-up (1.9 on one worker, falling to 1.3 on
+six), Janssen (1.6 to 1.7) and the calm sea (1.2 to 1.5). A run with a current
+gains little or nothing (`s_current` 1.01 to 1.04, `n_sl_current` 0.99 to 1.10):
+the sweep cache of `f83ab3a` is not used there, as its commit says.
+
+### Each commit against its parent
+
+| Commit | Deck | Route | 1 w | 2 w | 4 w | 6 w |
+|---|---|---:|---:|---:|---:|---:|
+| `c04cb8d` | `s_komen` | 15 | 1.13 (4.55 s) | 1.11 (2.58 s) | 1.12 (1.42 s) | 1.11 (1.17 s) |
+| `c04cb8d` | `s_westhuysen` | 20 | 1.08 (6.52 s) | 1.10 (3.64 s) | 1.09 (2.07 s) | 1.08 (1.64 s) |
+| `c04cb8d` | `s_obstacles` | 15 | 1.13 (4.67 s) | 1.08 (2.72 s) | 1.05 (1.57 s) | 1.12 (1.19 s) |
+| `c04cb8d` | `n_sl` | 3 | 1.12 (6.07 s) | 1.11 (3.79 s) | 1.11 (2.03 s) | 1.06 (1.65 s) |
+| `f83ab3a` | `s_komen` | 15 | 1.15 (3.93 s) | 1.20 (2.17 s) | 1.22 (1.26 s) | 1.16 (0.97 s) |
+| `f83ab3a` | `s_current` | 9 | 0.99 (9.01 s) | 1.00 (5.08 s) | 1.03 (3.05 s) | 1.00 (2.27 s) |
+| `f83ab3a` | `s_obstacles` | 15 | 1.18 (4.05 s) | 1.16 (2.23 s) | 1.17 (1.35 s) | 1.14 (1.05 s) |
+| `f83ab3a` | `s_spherical` | 5 | 1.13 (4.09 s) | 1.14 (2.29 s) | 1.16 (1.27 s) | 1.14 (1.04 s) |
+| `1d6976d` | `s_komen` | 15 | 1.01 (3.80 s) | 0.98 (2.17 s) | 0.97 (1.26 s) | 1.07 (0.98 s) |
+| `1d6976d` | `s_westhuysen` | 20 | 1.13 (5.20 s) | 1.13 (2.87 s) | 1.13 (1.65 s) | 1.08 (1.34 s) |
+| `1d6976d` | `s_janssen` | 20 | 1.53 (5.20 s) | 1.49 (2.94 s) | 1.40 (1.78 s) | 1.51 (1.30 s) |
+| `1d6976d` | `s_swelldrag` | 20 | 1.17 (5.23 s) | 1.15 (2.91 s) | 1.13 (1.67 s) | 1.15 (1.30 s) |
+| `d1db809` | `s_st6` | 17 | 1.74 (8.94 s) | 1.76 (5.06 s) | 1.79 (2.85 s) | 1.83 (2.24 s) |
+| `ea1111f` | `u_500` | 16 | 1.30 (5.28 s) | 2.23 (3.01 s) | 2.19 (1.71 s) | 2.23 (1.34 s) |
+| `ea1111f` | `u_200` | 16 | 1.31 (32.00 s) | 2.02 (18.88 s) | 1.98 (11.17 s) | 2.05 (8.64 s) |
+| `ea1111f` | `un_500` | 13 | 1.32 (4.02 s) | 1.92 (2.51 s) | 1.95 (1.57 s) | 2.06 (1.21 s) |
+| `36d71f7` | `n_sl` | 3 | 1.09 (5.57 s) | 1.22 (3.04 s) | 1.18 (1.71 s) | 1.18 (1.39 s) |
+| `36d71f7` | `n_sl_current` | 10 | 1.06 (10.91 s) | 1.12 (6.28 s) | 1.03 (3.50 s) | 1.02 (2.77 s) |
+| `36d71f7` | `n_sl_wlev_obst` | 10 | 1.11 (17.05 s) | 1.19 (9.68 s) | 1.18 (5.21 s) | 1.11 (4.23 s) |
+| `36d71f7` | `n_bsbt` | 4 | 1.18 (4.27 s) | 1.19 (2.44 s) | 1.17 (1.39 s) | 1.16 (1.10 s) |
+| `36d71f7` | `n_bsbt_wlev` | 4 | 1.12 (15.04 s) | 1.14 (8.36 s) | 1.10 (4.83 s) | 1.15 (3.61 s) |
+| `36d71f7` | `n_mud` | 11 | 1.10 (17.37 s) | 1.26 (9.59 s) | 1.11 (5.69 s) | 1.11 (4.29 s) |
+| `6cfde02` | `s_setup` | 21 | 1.64 (6.91 s) | 1.57 (4.54 s) | 1.46 (3.23 s) | 1.17 (3.34 s) |
+
+Each commit gains on its own routes and costs nothing elsewhere that was
+measured: `1d6976d` leaves Komen as it was (0.97 to 1.07 on `s_komen`),
+`f83ab3a` leaves a run with a current as it was (0.99 to 1.03). The share
+of set-up falls from 1.64 on one worker to 1.17 on six, because the
+Gauss-Seidel part of SETUP2D stays serial.
+
+### The fork against upstream and against itself before the speed work
+
+`6cfde02` against upstream `43e9bbb` (`-O3`) and against the fork of
+`e68e9be`. The option decks are left out here: in series A to D they ran
+with `NPNTS=101`, so that every run made all 40 iterations (see below).
+`s_mdia` has no upstream time: upstream aborts on it with more than one
+thread.
+
+| Deck | Route | 6cfde02, 1 w | ×upstream, 1 w | ×upstream, 6 w | ×e68e9be, 1 w | ×e68e9be, 6 w |
+|---|---:|---:|---:|---:|---:|---:|
+| `s_komen` | 15 | 3.87 s | 7.7 | 7.5 | 6.0 | 5.5 |
+| `s_westhuysen` | 20 | 5.31 s | 6.4 | 6.0 | 5.0 | 4.7 |
+| `s_janssen` | 20 | 5.24 s | — | 6.1 | 4.8 | 4.4 |
+| `s_swelldrag` | 20 | 5.22 s | — | 6.1 | 4.9 | 5.3 |
+| `s_st6` | 17 | 8.88 s | 6.9 | 6.6 | 5.7 | 5.1 |
+| `s_current` | 9 | 8.86 s | 4.3 | 4.3 | 3.7 | 3.5 |
+| `s_obstacles` | 15 | 4.01 s | — | 7.4 | 6.0 | 5.4 |
+| `s_setup` | 21 | 6.94 s | 7.3 | 4.2 | 5.9 | 3.6 |
+| `s_spherical` | 5 | 4.14 s | — | 7.1 | 5.8 | 5.4 |
+| `s_triad_spb` | 12 | 15.81 s | — | 3.4 | 2.9 | 2.8 |
+| `s_quad3_ftim` | 12 | 7.66 s | — | 3.1 | 2.8 | 2.7 |
+| `s_mdia` | 12 | 9.88 s | — | — | — | — |
+| `s_fric_madsen` | 12 | 3.96 s | — | 7.4 | 6.1 | 6.2 |
+| `s_fric_ripples` | 12 | 3.95 s | — | 7.7 | 5.9 | 5.3 |
+| `s_diffraction` | 12 | 5.47 s | — | 5.1 | 4.1 | 3.5 |
+| `n_sl` | 3 | 5.35 s | 10.1 | 9.2 | 8.5 | 8.0 |
+| `n_sl_current` | 10 | 10.87 s | — | 5.8 | 5.4 | 5.1 |
+| `n_sl_wlev_obst` | 10 | 16.91 s | 9.1 | 8.9 | 8.0 | 7.7 |
+| `n_bsbt` | 4 | 4.23 s | 10.5 | 9.8 | 8.4 | 7.8 |
+| `n_bsbt_wlev` | 4 | 14.73 s | — | 8.1 | 7.1 | 7.0 |
+| `n_mud` | 11 | 16.91 s | — | 11.6 | 11.4 | 10.7 |
+| `n_calm` | 7 | 12.24 s | — | 10.2 | 11.8 | 10.3 |
+| `n_calm_freeze0` | 7 | 17.81 s | — | — | — | — |
+| `n_spherical` | 5 | 5.60 s | — | 8.6 | 8.6 | 7.3 |
+| `n_out_fields` | 1 | 7.09 s | — | 6.7 | 7.0 | 5.6 |
+| `n_out_partitions` | 1 | 9.93 s | 6.0 | 4.7 | 5.2 | 3.8 |
+| `n_out_points` | 2 | 5.52 s | — | 8.7 | 8.4 | 7.9 |
+| `u_500` | 16 | 5.29 s | 8.4 | 12.9 | 6.0 | 9.0 |
+| `u_200` | 16 | 32.53 s | — | 16.7 | 6.0 | 8.3 |
+| `un_500` | 13 | 4.14 s | — | 19.4 | 8.3 | 10.9 |
+
+On one worker the fork is 4.3 to 10.5 times as fast as upstream (ten
+decks), on six 3.1 to 19.4 times; against `e68e9be` 2.8 to 11.8 times.
+Against upstream on six workers the smallest factors are those of the
+triads SPB and FTIM with QUADRUPLET 3 (3.4 and 3.1), set-up (4.2), a
+stationary current (4.3), the partitioned output (4.7) and diffraction
+(5.1). Against `e68e9be` the same routes are lowest: the triads (2.8 to
+2.9), a stationary current (3.5 to 3.7), diffraction (3.5 to 4.1), set-up
+(3.6 on six workers) and the partitioned output (3.8 on six workers). The
+largest factors are those of the unstructured meshes on six workers and of
+nonstationary runs with a changing water level, mud or a calm sea (8 to
+19).
+
+### The options of the fork
+
+In series A to D the option decks used `NPNTS=101`, which a run never
+reaches, so all made 40 iterations and an option could not save any; those
+times are left out. Series E ran them again with `NPNTS=99.5` and at most
+100 iterations, `6cfde02` against `e399889`. The ratio of the plain deck
+to the option, both with `6cfde02`:
+
+| Deck | Iterations | Plain / option, 1 w | 2 w | 4 w | 6 w |
+|---|---:|---:|---:|---:|---:|
+| `s_stopc` (FREEZE on, the default) | 25 | 1 | 1 | 1 | 1 |
+| `s_stopc_freeze0` | 25 | 1.02 | 1.02 | 1.03 | 0.98 |
+| `s_anderson` | 18 | 1.01 | 0.99 | 0.96 | 0.91 |
+| `s_coarse` | 51 (coarse and fine) | 0.86 | 0.79 | 0.82 | 0.78 |
+
+On stationary Voordelta FREEZE leaves out at most 200 of the 18,471
+points and so changes nothing; Anderson saves seven of 25 iterations, but
+its iterations cost more, so the run takes as long; the coarse start
+costs 14 to 22%. This is one deck, which converges in 25 iterations; it
+says nothing about decks that converge slowly, where these options were
+meant to help (`d596a10`, `d3c9260`, `ceb9d7a`). On the calm nonstationary
+deck the calm-point test of FREEZE (`CALM_STENCIL`) does help: `n_calm`
+takes 0.69 times as long as with `FREEZE 0` on one worker and 0.83 on six.
+
+The branch against `e399889` on these decks:
+
+| Deck | Route | 1 w | 2 w | 4 w | 6 w |
+|---|---:|---:|---:|---:|---:|
+| `s_stopc` | 14 | 1.31 (4.07 s) | 1.28 (2.17 s) | 1.30 (1.26 s) | 1.33 (0.99 s) |
+| `s_stopc_freeze0` | 14 | 1.29 (3.98 s) | 1.31 (2.13 s) | 1.33 (1.22 s) | 1.29 (1.01 s) |
+| `s_anderson` | 14 | 1.20 (4.04 s) | 1.20 (2.19 s) | 1.20 (1.32 s) | 1.19 (1.09 s) |
+| `s_coarse` | 14 | 1.30 (4.74 s) | 1.27 (2.76 s) | 1.31 (1.53 s) | 1.31 (1.26 s) |
+
+### Found on the way
+
+- Upstream `43e9bbb` (OpenMP, `-O3`) aborts on `QUADRUPLET 4` (MDIA) with
+  more than one thread and runs it on one. Reading the source: with MDIA,
+  `SWCOMP` calls `FAC4WW` inside the parallel sweep, at every point and for
+  every lambda, and `FAC4WW` writes the shared `PQUAD(1)` and
+  `MSC4MI`…`MDC4MA` that the other threads use to size and index their
+  arrays in `SWSNL4`. The fork computes these once before the sweep
+  (`SNL4%cached_*`, since `0f9877e`) and runs the deck. Not yet a row in
+  the bug-fix table.
+- On `n_sl` the runs of one program lay within 8% of each other on every
+  number of workers, in `e399889` (row pipeline) as in `6cfde02` (tile
+  queue). The spread by a factor of two to four of the short deck
+  `nonstat_sandl` (21 November) did not show on this longer deck.
+
+The runs and summaries of every series are in
+[windows/results/suite-2026-12-01/](windows/results/suite-2026-12-01/).
+
 ## Windows against Linux
 
 The Windows build does not give the output of the Linux build bit for bit.

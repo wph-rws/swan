@@ -1,0 +1,195 @@
+{
+    "series":  "s_triad_spb",
+    "fork":  "C:\\temp\\swan-suite-1201\\6cfde02\\build-omp\\bin\\swan.exe",
+    "upstream":  "C:\\temp\\swan-suite-1201\\e399889\\build-omp\\bin\\swan.exe",
+    "deck":  "C:\\temp\\swan-suite-1201\\decks\\s_triad_spb\\INPUT",
+    "logical_cpus":  [
+                         {
+                             "logical_cpu":  12,
+                             "physical_core":  12,
+                             "efficiency_class":  1,
+                             "performance_core":  true
+                         },
+                         {
+                             "logical_cpu":  14,
+                             "physical_core":  14,
+                             "efficiency_class":  1,
+                             "performance_core":  true
+                         },
+                         {
+                             "logical_cpu":  16,
+                             "physical_core":  16,
+                             "efficiency_class":  1,
+                             "performance_core":  true
+                         },
+                         {
+                             "logical_cpu":  18,
+                             "physical_core":  18,
+                             "efficiency_class":  1,
+                             "performance_core":  true
+                         },
+                         {
+                             "logical_cpu":  10,
+                             "physical_core":  10,
+                             "efficiency_class":  1,
+                             "performance_core":  true
+                         },
+                         {
+                             "logical_cpu":  0,
+                             "physical_core":  0,
+                             "efficiency_class":  1,
+                             "performance_core":  true
+                         }
+                     ],
+    "machine":  [
+                    {
+                        "when":  "before",
+                        "time":  "2026-12-01T23:22:11",
+                        "battery_status":  2,
+                        "on_mains":  true,
+                        "load_percent":  [
+                                             0,
+                                             10,
+                                             0,
+                                             2,
+                                             8
+                                         ],
+                        "busiest":  [
+                                        {
+                                            "name":  "Taskmgr",
+                                            "cpu_seconds":  0.61
+                                        },
+                                        {
+                                            "name":  "brave",
+                                            "cpu_seconds":  0.47
+                                        },
+                                        {
+                                            "name":  "RFEM64",
+                                            "cpu_seconds":  0.22
+                                        },
+                                        {
+                                            "name":  "logioptionsplus_agent",
+                                            "cpu_seconds":  0.11
+                                        },
+                                        {
+                                            "name":  "explorer",
+                                            "cpu_seconds":  0.09
+                                        }
+                                    ]
+                    },
+                    {
+                        "when":  "after",
+                        "time":  "2026-12-01T23:26:03",
+                        "battery_status":  2,
+                        "on_mains":  true,
+                        "load_percent":  [
+                                             10,
+                                             5,
+                                             6,
+                                             7,
+                                             0
+                                         ],
+                        "busiest":  [
+                                        {
+                                            "name":  "Code",
+                                            "cpu_seconds":  0.28
+                                        },
+                                        {
+                                            "name":  "RFEM64",
+                                            "cpu_seconds":  0.27
+                                        },
+                                        {
+                                            "name":  "Taskmgr",
+                                            "cpu_seconds":  0.17
+                                        },
+                                        {
+                                            "name":  "FoxitPDFReader",
+                                            "cpu_seconds":  0.11
+                                        },
+                                        {
+                                            "name":  "explorer",
+                                            "cpu_seconds":  0.09
+                                        }
+                                    ]
+                    }
+                ],
+    "speed":  [
+                  {
+                      "workers":  1,
+                      "cpus":  "12",
+                      "upstream_median_s":  18.92,
+                      "fork_median_s":  15.39,
+                      "factor":  1.23,
+                      "upstream_s":  [
+                                         18.479,
+                                         18.937,
+                                         18.92
+                                     ],
+                      "fork_s":  [
+                                     15.392,
+                                     15.297,
+                                     15.677
+                                 ]
+                  },
+                  {
+                      "workers":  2,
+                      "cpus":  "12 14",
+                      "upstream_median_s":  10.48,
+                      "fork_median_s":  9.17,
+                      "factor":  1.14,
+                      "upstream_s":  [
+                                         10.484,
+                                         10.767,
+                                         10.451
+                                     ],
+                      "fork_s":  [
+                                     8.753,
+                                     10.006,
+                                     9.174
+                                 ]
+                  },
+                  {
+                      "workers":  4,
+                      "cpus":  "12 14 16 18",
+                      "upstream_median_s":  6.1,
+                      "fork_median_s":  5.09,
+                      "factor":  1.2,
+                      "upstream_s":  [
+                                         6.244,
+                                         6.1,
+                                         6.048
+                                     ],
+                      "fork_s":  [
+                                     5.181,
+                                     5.093,
+                                     5.068
+                                 ]
+                  },
+                  {
+                      "workers":  6,
+                      "cpus":  "12 14 16 18 10 0",
+                      "upstream_median_s":  5.11,
+                      "fork_median_s":  4.22,
+                      "factor":  1.21,
+                      "upstream_s":  [
+                                         5.049,
+                                         5.144,
+                                         5.106
+                                     ],
+                      "fork_s":  [
+                                     4.12,
+                                     4.227,
+                                     4.224
+                                 ]
+                  }
+              ],
+    "speed_all_runs_same_answer":  false,
+    "speed_distinct_answers":  [
+                                   "2C8F8384BDDD142B/AD4E5CA6B6B18361",
+                                   "37B643FA8A56EA89/8AD77086BEEC12DB"
+                               ],
+    "residual":  [
+
+                 ],
+    "failed_runs":  0
+}

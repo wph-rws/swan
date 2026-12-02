@@ -10,6 +10,7 @@
 #      routes, on 1, 2, 4 and 6 workers.
 #   C. 6cfde02 against upstream, on 6 workers, and on 1 worker for ten decks.
 #   D. 6cfde02 against e68e9be, on 1 and 6 workers.
+#   E. The option decks again, on a stop the run reaches (decks-e).
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -Command "& 'C:\temp\swan-suite-1201\round_suite_2026_12_01.ps1'"
 #   (-From B skips series A, and so on)
@@ -65,6 +66,14 @@ try {
         Write-Output "##### D $(Get-Date -Format 'HH:mm:ss')"
         & $suite -DeckRoot $decks -ForkExe (Exe '6cfde02') -OtherExe $e68 `
             -OutDir (Join-Path $results 'D-e68e9be') -Workers @(1, 6)
+    }
+    if ('E' -ge $From) {
+        #  The option decks again, on a stop that the run reaches (decks-e);
+        #  in series A they used NPNTS=101 and made all 40 iterations, so an
+        #  option could not save any.
+        Write-Output "##### E $(Get-Date -Format 'HH:mm:ss')"
+        & $suite -DeckRoot (Join-Path $root 'decks-e') -ForkExe (Exe '6cfde02') -OtherExe (Exe 'e399889') `
+            -OtherIsFork -OutDir (Join-Path $results 'E-options') -Workers @(1, 2, 4, 6)
     }
 }
 finally {

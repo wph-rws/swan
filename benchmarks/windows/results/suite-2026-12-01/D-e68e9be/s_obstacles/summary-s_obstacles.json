@@ -1,0 +1,161 @@
+{
+    "series":  "s_obstacles",
+    "fork":  "C:\\temp\\swan-suite-1201\\6cfde02\\build-omp\\bin\\swan.exe",
+    "upstream":  "C:\\temp\\swan-speed-1117\\e68\\build-omp\\bin\\swan.exe",
+    "deck":  "C:\\temp\\swan-suite-1201\\decks\\s_obstacles\\INPUT",
+    "logical_cpus":  [
+                         {
+                             "logical_cpu":  12,
+                             "physical_core":  12,
+                             "efficiency_class":  1,
+                             "performance_core":  true
+                         },
+                         {
+                             "logical_cpu":  14,
+                             "physical_core":  14,
+                             "efficiency_class":  1,
+                             "performance_core":  true
+                         },
+                         {
+                             "logical_cpu":  16,
+                             "physical_core":  16,
+                             "efficiency_class":  1,
+                             "performance_core":  true
+                         },
+                         {
+                             "logical_cpu":  18,
+                             "physical_core":  18,
+                             "efficiency_class":  1,
+                             "performance_core":  true
+                         },
+                         {
+                             "logical_cpu":  10,
+                             "physical_core":  10,
+                             "efficiency_class":  1,
+                             "performance_core":  true
+                         },
+                         {
+                             "logical_cpu":  0,
+                             "physical_core":  0,
+                             "efficiency_class":  1,
+                             "performance_core":  true
+                         }
+                     ],
+    "machine":  [
+                    {
+                        "when":  "before",
+                        "time":  "2026-12-02T02:56:20",
+                        "battery_status":  2,
+                        "on_mains":  true,
+                        "load_percent":  [
+                                             6,
+                                             11,
+                                             13,
+                                             5,
+                                             8
+                                         ],
+                        "busiest":  [
+                                        {
+                                            "name":  "RFEM64",
+                                            "cpu_seconds":  0.36
+                                        },
+                                        {
+                                            "name":  "Taskmgr",
+                                            "cpu_seconds":  0.17
+                                        },
+                                        {
+                                            "name":  "logioptionsplus_agent",
+                                            "cpu_seconds":  0.09
+                                        },
+                                        {
+                                            "name":  "powershell",
+                                            "cpu_seconds":  0.08
+                                        },
+                                        {
+                                            "name":  "explorer",
+                                            "cpu_seconds":  0.05
+                                        }
+                                    ]
+                    },
+                    {
+                        "when":  "after",
+                        "time":  "2026-12-02T02:58:12",
+                        "battery_status":  2,
+                        "on_mains":  true,
+                        "load_percent":  [
+                                             24,
+                                             0,
+                                             11,
+                                             13,
+                                             8
+                                         ],
+                        "busiest":  [
+                                        {
+                                            "name":  "brave",
+                                            "cpu_seconds":  0.34
+                                        },
+                                        {
+                                            "name":  "brave",
+                                            "cpu_seconds":  0.31
+                                        },
+                                        {
+                                            "name":  "RFEM64",
+                                            "cpu_seconds":  0.28
+                                        },
+                                        {
+                                            "name":  "Taskmgr",
+                                            "cpu_seconds":  0.16
+                                        },
+                                        {
+                                            "name":  "explorer",
+                                            "cpu_seconds":  0.09
+                                        }
+                                    ]
+                    }
+                ],
+    "speed":  [
+                  {
+                      "workers":  1,
+                      "cpus":  "12",
+                      "upstream_median_s":  24.04,
+                      "fork_median_s":  4.01,
+                      "factor":  5.99,
+                      "upstream_s":  [
+                                         24.227,
+                                         24.04,
+                                         23.989
+                                     ],
+                      "fork_s":  [
+                                     4.011,
+                                     4.042,
+                                     3.995
+                                 ]
+                  },
+                  {
+                      "workers":  6,
+                      "cpus":  "12 14 16 18 10 0",
+                      "upstream_median_s":  5.55,
+                      "fork_median_s":  1.03,
+                      "factor":  5.37,
+                      "upstream_s":  [
+                                         5.452,
+                                         6.432,
+                                         5.553
+                                     ],
+                      "fork_s":  [
+                                     1.035,
+                                     1.023,
+                                     1.068
+                                 ]
+                  }
+              ],
+    "speed_all_runs_same_answer":  false,
+    "speed_distinct_answers":  [
+                                   "465B02E7A5383BF0/0C5D04233647FA52",
+                                   "9A48695F70EEDA04/B52B3230063ED862"
+                               ],
+    "residual":  [
+
+                 ],
+    "failed_runs":  0
+}

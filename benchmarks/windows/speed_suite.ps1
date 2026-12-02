@@ -56,6 +56,8 @@ try {
     foreach ($d in $manifest) {
         if ($Decks -and ($Decks -notcontains $d.name)) { continue }
         if ($Routes -and ($Routes -notcontains [int]$d.route)) { continue }
+        #  a deck root may hold only some decks of the manifest
+        if (-not (Test-Path (Join-Path $DeckRoot $d.name))) { continue }
         $useOther = $OtherExe -and ($d.upstream -or $OtherIsFork)
         Write-Output "=== $($d.name) (route $($d.route)) $(Get-Date -Format 'HH:mm:ss') ==="
         $arguments = @{

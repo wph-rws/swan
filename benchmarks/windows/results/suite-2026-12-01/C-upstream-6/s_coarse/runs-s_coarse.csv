@@ -1,0 +1,4 @@
+"series","build","kind","workers","cpus","repetition","seconds","exit_code","errfile","output_checksum","rank_affinity","busy_own_cpus","busy_sibling_cpus","busy_other_cpus"
+"s_coarse","fork","openmp","6","12 14 16 18 10 0","1","1.924","0","False","B532A78CBAC264E8/0EEEB5C6DCCD8019","","5.6","0.12","1.79"
+"s_coarse","fork","openmp","6","12 14 16 18 10 0","2","1.91","0","False","B532A78CBAC264E8/0EEEB5C6DCCD8019","","5.57","0.02","1.96"
+"s_coarse","fork","openmp","6","12 14 16 18 10 0","3","1.941","0","False","B532A78CBAC264E8/0EEEB5C6DCCD8019","","5.63","0.02","1.71"

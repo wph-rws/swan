@@ -1,0 +1,195 @@
+{
+    "series":  "s_coarse",
+    "fork":  "C:\\temp\\swan-suite-1201\\6cfde02\\build-omp\\bin\\swan.exe",
+    "upstream":  "C:\\temp\\swan-suite-1201\\e399889\\build-omp\\bin\\swan.exe",
+    "deck":  "C:\\temp\\swan-suite-1201\\decks-e\\s_coarse\\INPUT",
+    "logical_cpus":  [
+                         {
+                             "logical_cpu":  12,
+                             "physical_core":  12,
+                             "efficiency_class":  1,
+                             "performance_core":  true
+                         },
+                         {
+                             "logical_cpu":  14,
+                             "physical_core":  14,
+                             "efficiency_class":  1,
+                             "performance_core":  true
+                         },
+                         {
+                             "logical_cpu":  16,
+                             "physical_core":  16,
+                             "efficiency_class":  1,
+                             "performance_core":  true
+                         },
+                         {
+                             "logical_cpu":  18,
+                             "physical_core":  18,
+                             "efficiency_class":  1,
+                             "performance_core":  true
+                         },
+                         {
+                             "logical_cpu":  10,
+                             "physical_core":  10,
+                             "efficiency_class":  1,
+                             "performance_core":  true
+                         },
+                         {
+                             "logical_cpu":  0,
+                             "physical_core":  0,
+                             "efficiency_class":  1,
+                             "performance_core":  true
+                         }
+                     ],
+    "machine":  [
+                    {
+                        "when":  "before",
+                        "time":  "2026-12-02T04:55:23",
+                        "battery_status":  2,
+                        "on_mains":  true,
+                        "load_percent":  [
+                                             9,
+                                             12,
+                                             12,
+                                             9,
+                                             9
+                                         ],
+                        "busiest":  [
+                                        {
+                                            "name":  "Code",
+                                            "cpu_seconds":  0.7
+                                        },
+                                        {
+                                            "name":  "Code",
+                                            "cpu_seconds":  0.53
+                                        },
+                                        {
+                                            "name":  "RFEM64",
+                                            "cpu_seconds":  0.23
+                                        },
+                                        {
+                                            "name":  "FoxitPDFReader",
+                                            "cpu_seconds":  0.16
+                                        },
+                                        {
+                                            "name":  "Taskmgr",
+                                            "cpu_seconds":  0.16
+                                        }
+                                    ]
+                    },
+                    {
+                        "when":  "after",
+                        "time":  "2026-12-02T04:56:42",
+                        "battery_status":  2,
+                        "on_mains":  true,
+                        "load_percent":  [
+                                             5,
+                                             9,
+                                             15,
+                                             8,
+                                             8
+                                         ],
+                        "busiest":  [
+                                        {
+                                            "name":  "Code",
+                                            "cpu_seconds":  0.75
+                                        },
+                                        {
+                                            "name":  "Code",
+                                            "cpu_seconds":  0.66
+                                        },
+                                        {
+                                            "name":  "RFEM64",
+                                            "cpu_seconds":  0.23
+                                        },
+                                        {
+                                            "name":  "Taskmgr",
+                                            "cpu_seconds":  0.19
+                                        },
+                                        {
+                                            "name":  "FoxitPDFReader",
+                                            "cpu_seconds":  0.14
+                                        }
+                                    ]
+                    }
+                ],
+    "speed":  [
+                  {
+                      "workers":  1,
+                      "cpus":  "12",
+                      "upstream_median_s":  6.17,
+                      "fork_median_s":  4.74,
+                      "factor":  1.3,
+                      "upstream_s":  [
+                                         6.359,
+                                         6.131,
+                                         6.167
+                                     ],
+                      "fork_s":  [
+                                     4.882,
+                                     4.739,
+                                     4.678
+                                 ]
+                  },
+                  {
+                      "workers":  2,
+                      "cpus":  "12 14",
+                      "upstream_median_s":  3.51,
+                      "fork_median_s":  2.76,
+                      "factor":  1.27,
+                      "upstream_s":  [
+                                         3.512,
+                                         3.612,
+                                         3.463
+                                     ],
+                      "fork_s":  [
+                                     2.642,
+                                     2.805,
+                                     2.758
+                                 ]
+                  },
+                  {
+                      "workers":  4,
+                      "cpus":  "12 14 16 18",
+                      "upstream_median_s":  2.01,
+                      "fork_median_s":  1.53,
+                      "factor":  1.31,
+                      "upstream_s":  [
+                                         2,
+                                         2.007,
+                                         2.092
+                                     ],
+                      "fork_s":  [
+                                     1.665,
+                                     1.533,
+                                     1.512
+                                 ]
+                  },
+                  {
+                      "workers":  6,
+                      "cpus":  "12 14 16 18 10 0",
+                      "upstream_median_s":  1.66,
+                      "fork_median_s":  1.26,
+                      "factor":  1.31,
+                      "upstream_s":  [
+                                         1.656,
+                                         1.658,
+                                         1.674
+                                     ],
+                      "fork_s":  [
+                                     1.265,
+                                     1.246,
+                                     1.279
+                                 ]
+                  }
+              ],
+    "speed_all_runs_same_answer":  false,
+    "speed_distinct_answers":  [
+                                   "983ED9BA7F19EABB/7093D2B46231C2A2",
+                                   "9FC7C9B1E8B97BB8/5B3AA95C2DAC7E39"
+                               ],
+    "residual":  [
+
+                 ],
+    "failed_runs":  0
+}

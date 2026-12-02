@@ -1,0 +1,504 @@
+[
+ {
+  "name": "s_komen",
+  "route": 15,
+  "what": "stationary core: sweep, DIA, Komen, the sweep cache",
+  "commits": [
+   "beeafae",
+   "eac0131",
+   "d596a10",
+   "c04cb8d",
+   "f83ab3a"
+  ],
+  "upstream": true,
+  "blocks": [
+   "hs.blk"
+  ],
+  "table": "sites.tbl",
+  "pair": null
+ },
+ {
+  "name": "s_westhuysen",
+  "route": 20,
+  "what": "GEN3 WESTHUYSEN, the default physics of 41.51",
+  "commits": [
+   "1d6976d"
+  ],
+  "upstream": true,
+  "blocks": [
+   "hs.blk"
+  ],
+  "table": "sites.tbl",
+  "pair": null
+ },
+ {
+  "name": "s_janssen",
+  "route": 20,
+  "what": "GEN3 JANSSEN wind input (SWIND4)",
+  "commits": [
+   "1d6976d"
+  ],
+  "upstream": true,
+  "blocks": [
+   "hs.blk"
+  ],
+  "table": "sites.tbl",
+  "pair": null
+ },
+ {
+  "name": "s_swelldrag",
+  "route": 20,
+  "what": "GEN3 WESTHUYSEN DRAG SWELL (WINDP1, IDRAG=3)",
+  "commits": [
+   "1d6976d"
+  ],
+  "upstream": true,
+  "blocks": [
+   "hs.blk"
+  ],
+  "table": "sites.tbl",
+  "pair": null
+ },
+ {
+  "name": "s_st6",
+  "route": 17,
+  "what": "GEN3 ST6 on the Voordelta grid",
+  "commits": [
+   "eac0131",
+   "d1db809"
+  ],
+  "upstream": true,
+  "blocks": [
+   "hs.blk"
+  ],
+  "table": "sites.tbl",
+  "pair": null
+ },
+ {
+  "name": "s_current",
+  "route": 9,
+  "what": "stationary with a current; the sweep cache is not used",
+  "commits": [
+   "70e397a",
+   "22fedc8"
+  ],
+  "upstream": true,
+  "blocks": [
+   "hs.blk"
+  ],
+  "table": "sites.tbl",
+  "pair": null
+ },
+ {
+  "name": "s_obstacles",
+  "route": 15,
+  "what": "stationary with three obstacles; obstacle points leave the cache",
+  "commits": [
+   "f83ab3a",
+   "22bc76d"
+  ],
+  "upstream": true,
+  "blocks": [
+   "hs.blk"
+  ],
+  "table": "sites.tbl",
+  "pair": null
+ },
+ {
+  "name": "s_setup",
+  "route": 21,
+  "what": "wave-induced set-up (SETUPP, SETUP2D)",
+  "commits": [
+   "6cfde02"
+  ],
+  "upstream": true,
+  "blocks": [
+   "hs.blk"
+  ],
+  "table": "sites.tbl",
+  "pair": null
+ },
+ {
+  "name": "s_spherical",
+  "route": 5,
+  "what": "spherical coordinates, stationary",
+  "commits": [
+   "52270ec"
+  ],
+  "upstream": true,
+  "blocks": [
+   "hs.blk"
+  ],
+  "table": "sites.tbl",
+  "pair": null
+ },
+ {
+  "name": "s_triad_spb",
+  "route": 12,
+  "what": "TRIAD SPB",
+  "commits": [
+   "52270ec"
+  ],
+  "upstream": true,
+  "blocks": [
+   "hs.blk"
+  ],
+  "table": "sites.tbl",
+  "pair": null
+ },
+ {
+  "name": "s_quad3_ftim",
+  "route": 12,
+  "what": "QUADRUPLET 3 and TRIAD FTIM (SWSNL3, SWFTIM)",
+  "commits": [
+   "52270ec"
+  ],
+  "upstream": true,
+  "blocks": [
+   "hs.blk"
+  ],
+  "table": "sites.tbl",
+  "pair": null
+ },
+ {
+  "name": "s_mdia",
+  "route": 12,
+  "what": "QUADRUPLET 4, MDIA (SWSNL4)",
+  "commits": [
+   "52270ec"
+  ],
+  "upstream": false,
+  "blocks": [
+   "hs.blk"
+  ],
+  "table": "sites.tbl",
+  "pair": null
+ },
+ {
+  "name": "s_fric_madsen",
+  "route": 12,
+  "what": "FRICTION MADSEN",
+  "commits": [
+   "52270ec"
+  ],
+  "upstream": true,
+  "blocks": [
+   "hs.blk"
+  ],
+  "table": "sites.tbl",
+  "pair": null
+ },
+ {
+  "name": "s_fric_ripples",
+  "route": 12,
+  "what": "FRICTION RIPPLES",
+  "commits": [
+   "52270ec"
+  ],
+  "upstream": true,
+  "blocks": [
+   "hs.blk"
+  ],
+  "table": "sites.tbl",
+  "pair": null
+ },
+ {
+  "name": "s_diffraction",
+  "route": 12,
+  "what": "DIFFRACTION (DIFPAR)",
+  "commits": [
+   "52270ec"
+  ],
+  "upstream": true,
+  "blocks": [
+   "hs.blk"
+  ],
+  "table": "sites.tbl",
+  "pair": null
+ },
+ {
+  "name": "s_stopc",
+  "route": 14,
+  "what": "NUMERIC STOPC, fixed at most 40 iterations (the plain run of the options)",
+  "commits": [
+   "d596a10"
+  ],
+  "upstream": true,
+  "blocks": [
+   "hs.blk"
+  ],
+  "table": "sites.tbl",
+  "pair": null
+ },
+ {
+  "name": "s_stopc_freeze0",
+  "route": 14,
+  "what": "as s_stopc with FREEZE 0 (settled points not left out)",
+  "commits": [
+   "d596a10"
+  ],
+  "upstream": false,
+  "blocks": [
+   "hs.blk"
+  ],
+  "table": "sites.tbl",
+  "pair": "s_stopc"
+ },
+ {
+  "name": "s_anderson",
+  "route": 14,
+  "what": "as s_stopc with Anderson acceleration",
+  "commits": [
+   "d3c9260"
+  ],
+  "upstream": false,
+  "blocks": [
+   "hs.blk"
+  ],
+  "table": "sites.tbl",
+  "pair": "s_stopc"
+ },
+ {
+  "name": "s_coarse",
+  "route": 14,
+  "what": "as s_stopc with a start on a grid twice as coarse",
+  "commits": [
+   "ceb9d7a"
+  ],
+  "upstream": false,
+  "blocks": [
+   "hs.blk"
+  ],
+  "table": "sites.tbl",
+  "pair": "s_stopc"
+ },
+ {
+  "name": "n_sl",
+  "route": 3,
+  "what": "nonstationary S&L, no current: the tile queue of the sweep",
+  "commits": [
+   "beeafae",
+   "22bc76d",
+   "36d71f7"
+  ],
+  "upstream": true,
+  "blocks": [
+   "hs.blk"
+  ],
+  "table": "sites.tbl",
+  "pair": null
+ },
+ {
+  "name": "n_sl_current",
+  "route": 10,
+  "what": "nonstationary S&L with a current",
+  "commits": [
+   "22fedc8",
+   "70e397a",
+   "36d71f7"
+  ],
+  "upstream": true,
+  "blocks": [
+   "hs.blk"
+  ],
+  "table": "sites.tbl",
+  "pair": null
+ },
+ {
+  "name": "n_sl_wlev_obst",
+  "route": 10,
+  "what": "nonstationary S&L, changing water level, three obstacles",
+  "commits": [
+   "22fedc8",
+   "22bc76d",
+   "5e6a049",
+   "36d71f7"
+  ],
+  "upstream": true,
+  "blocks": [
+   "hs.blk"
+  ],
+  "table": "sites.tbl",
+  "pair": null
+ },
+ {
+  "name": "n_bsbt",
+  "route": 4,
+  "what": "nonstationary BSBT",
+  "commits": [
+   "5e6a049",
+   "36d71f7"
+  ],
+  "upstream": true,
+  "blocks": [
+   "hs.blk"
+  ],
+  "table": "sites.tbl",
+  "pair": null
+ },
+ {
+  "name": "n_bsbt_wlev",
+  "route": 4,
+  "what": "nonstationary BSBT with a changing water level",
+  "commits": [
+   "5e6a049",
+   "22bc76d",
+   "36d71f7"
+  ],
+  "upstream": true,
+  "blocks": [
+   "hs.blk"
+  ],
+  "table": "sites.tbl",
+  "pair": null
+ },
+ {
+  "name": "n_mud",
+  "route": 11,
+  "what": "nonstationary S&L, changing water level and a mud layer",
+  "commits": [
+   "22bc76d"
+  ],
+  "upstream": true,
+  "blocks": [
+   "hs.blk"
+  ],
+  "table": "sites.tbl",
+  "pair": null
+ },
+ {
+  "name": "n_calm",
+  "route": 7,
+  "what": "nonstationary without wind, waves entering a calm sea (CALM_STENCIL)",
+  "commits": [
+   "52270ec"
+  ],
+  "upstream": true,
+  "blocks": [
+   "hs.blk"
+  ],
+  "table": "sites.tbl",
+  "pair": null
+ },
+ {
+  "name": "n_calm_freeze0",
+  "route": 7,
+  "what": "as n_calm with FREEZE 0",
+  "commits": [
+   "52270ec"
+  ],
+  "upstream": false,
+  "blocks": [
+   "hs.blk"
+  ],
+  "table": "sites.tbl",
+  "pair": "n_calm"
+ },
+ {
+  "name": "n_spherical",
+  "route": 5,
+  "what": "spherical coordinates, nonstationary S&L",
+  "commits": [
+   "52270ec"
+  ],
+  "upstream": true,
+  "blocks": [
+   "hs.blk"
+  ],
+  "table": "sites.tbl",
+  "pair": null
+ },
+ {
+  "name": "n_out_fields",
+  "route": 1,
+  "what": "output: 12 quantities incl. FORCE and TRANSP, every 3 minutes",
+  "commits": [
+   "8586b3b"
+  ],
+  "upstream": true,
+  "blocks": [
+   "hs.blk",
+   "fields.blk"
+  ],
+  "table": "sites.tbl",
+  "pair": null
+ },
+ {
+  "name": "n_out_partitions",
+  "route": 1,
+  "what": "output: spectral partitions, every 3 minutes",
+  "commits": [
+   "8586b3b"
+  ],
+  "upstream": true,
+  "blocks": [
+   "hs.blk",
+   "parts.blk"
+  ],
+  "table": "sites.tbl",
+  "pair": null
+ },
+ {
+  "name": "n_out_points",
+  "route": 2,
+  "what": "output: 1,000 points between the grid points (SWIPOL)",
+  "commits": [
+   "8586b3b"
+  ],
+  "upstream": true,
+  "blocks": [
+   "hs.blk",
+   "many.tbl"
+  ],
+  "table": "sites.tbl",
+  "pair": null
+ },
+ {
+  "name": "u_500",
+  "route": 16,
+  "what": "unstructured, 500 m mesh (about 18,000 vertices), stationary",
+  "commits": [
+   "eac0131",
+   "d1325b3",
+   "ea1111f"
+  ],
+  "upstream": true,
+  "blocks": [
+   "hs.blk"
+  ],
+  "table": "sites.tbl",
+  "pair": null
+ },
+ {
+  "name": "u_200",
+  "route": 16,
+  "what": "unstructured, 200 m mesh (114,426 vertices), stationary",
+  "commits": [
+   "eac0131",
+   "d1325b3",
+   "ea1111f"
+  ],
+  "upstream": true,
+  "blocks": [
+   "hs.blk"
+  ],
+  "table": "sites.tbl",
+  "pair": null
+ },
+ {
+  "name": "un_500",
+  "route": 13,
+  "what": "unstructured, 500 m mesh, nonstationary, 10 steps",
+  "commits": [
+   "eac0131",
+   "d1325b3",
+   "ea1111f"
+  ],
+  "upstream": true,
+  "blocks": [
+   "hs.blk"
+  ],
+  "table": "sites.tbl",
+  "pair": null
+ }
+]

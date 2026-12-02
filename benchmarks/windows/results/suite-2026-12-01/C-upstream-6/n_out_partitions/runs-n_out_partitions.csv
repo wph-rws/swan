@@ -1,0 +1,7 @@
+"series","build","kind","workers","cpus","repetition","seconds","exit_code","errfile","output_checksum","rank_affinity","busy_own_cpus","busy_sibling_cpus","busy_other_cpus"
+"n_out_partitions","upstream","openmp","6","12 14 16 18 10 0","1","19.323","0","False","4E158EBB5919C0D3/4C9484AEBE40473B/1AD278DB3EEFF9D9","","4.64","0.23","1.35"
+"n_out_partitions","fork","openmp","6","12 14 16 18 10 0","1","4.114","0","False","2A4FEE635E53A0A3/B2F5B07FEB15DBD8/4709C615E6536BAD","","3.88","0.15","1.15"
+"n_out_partitions","fork","openmp","6","12 14 16 18 10 0","2","4.021","0","False","2A4FEE635E53A0A3/B2F5B07FEB15DBD8/4709C615E6536BAD","","4.09","0.12","0.87"
+"n_out_partitions","upstream","openmp","6","12 14 16 18 10 0","2","19.765","0","False","4E158EBB5919C0D3/4C9484AEBE40473B/1AD278DB3EEFF9D9","","4.69","0.18","1.35"
+"n_out_partitions","upstream","openmp","6","12 14 16 18 10 0","3","19.41","0","False","4E158EBB5919C0D3/4C9484AEBE40473B/1AD278DB3EEFF9D9","","4.65","0.26","1.36"
+"n_out_partitions","fork","openmp","6","12 14 16 18 10 0","3","4.096","0","False","2A4FEE635E53A0A3/B2F5B07FEB15DBD8/4709C615E6536BAD","","4.03","0.2","0.85"

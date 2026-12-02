@@ -1,0 +1,7 @@
+"series","build","kind","workers","cpus","repetition","seconds","exit_code","errfile","output_checksum","rank_affinity","busy_own_cpus","busy_sibling_cpus","busy_other_cpus"
+"u_500","upstream","openmp","1","12","1","42.569","0","False","B7D5DA341B048E10/C9E97C6C77C22661","","1","0.02","1.89"
+"u_500","fork","openmp","1","12","1","5.091","0","False","061A1FCC3D257165/C8409F6ADD10A28D","","0.99","0.01","1.85"
+"u_500","fork","openmp","1","12","2","5.117","0","False","061A1FCC3D257165/C8409F6ADD10A28D","","0.99","0.02","2.07"
+"u_500","upstream","openmp","1","12","2","42.256","0","False","B7D5DA341B048E10/C9E97C6C77C22661","","1","0.01","1.93"
+"u_500","upstream","openmp","1","12","3","42.71","0","False","B7D5DA341B048E10/C9E97C6C77C22661","","1","0.01","1.83"
+"u_500","fork","openmp","1","12","3","5.072","0","False","061A1FCC3D257165/C8409F6ADD10A28D","","0.99","0.01","2"

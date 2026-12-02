@@ -79,7 +79,9 @@ WLEVEL = """INPGRID WLEVEL REGULAR 20000.0 380000.0 0.0 1 1 65000.0 70000.0 &
         NONSTATIONARY 20260101.000000 5 MIN 20260101.001500
 READINP WLEVEL 1.0 'wlev.dat' 1 0 FREE"""
 
-STOPC_STAT = "NUMERIC STOPC NPNTS=101 STAT MXITST=40"
+#  A stop that a run reaches, so that an option that saves iterations can
+#  show it; with NPNTS=101 every run makes all its iterations.
+STOPC_STAT = "NUMERIC STOPC NPNTS=99.5 STAT MXITST=100"
 
 
 def stationary(physics: str = PHYSICS, extra: str = "", numeric: str = "",
@@ -264,7 +266,7 @@ deck("s_fric_ripples", 12, "FRICTION RIPPLES", ["52270ec"],
 deck("s_diffraction", 12, "DIFFRACTION (DIFPAR)", ["52270ec"],
      stationary(extra="DIFFRACTION"))
 #  options of the fork, on against off
-deck("s_stopc", 14, "NUMERIC STOPC, fixed at most 40 iterations (the plain run of the options)",
+deck("s_stopc", 14, "NUMERIC STOPC to 99.5% of the points (the plain run of the options)",
      ["d596a10"], stationary(numeric=STOPC_STAT))
 deck("s_stopc_freeze0", 14, "as s_stopc with FREEZE 0 (settled points not left out)",
      ["d596a10"], stationary(numeric=STOPC_STAT + " FREEZE 0"), upstream=False, pair="s_stopc")

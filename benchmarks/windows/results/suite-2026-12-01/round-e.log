@@ -1,0 +1,267 @@
+##### E 04:51:38
+=== s_komen (route 15) 04:51:39 ===
+DECK FAILED s_komen : Cannot find path 'C:\temp\swan-suite-1201\decks-e\s_komen' because it does not exist.
+=== s_westhuysen (route 20) 04:51:39 ===
+DECK FAILED s_westhuysen : Cannot find path 'C:\temp\swan-suite-1201\decks-e\s_westhuysen' because it does not exist.
+=== s_janssen (route 20) 04:51:39 ===
+DECK FAILED s_janssen : Cannot find path 'C:\temp\swan-suite-1201\decks-e\s_janssen' because it does not exist.
+=== s_swelldrag (route 20) 04:51:39 ===
+DECK FAILED s_swelldrag : Cannot find path 'C:\temp\swan-suite-1201\decks-e\s_swelldrag' because it does not exist.
+=== s_st6 (route 17) 04:51:39 ===
+DECK FAILED s_st6 : Cannot find path 'C:\temp\swan-suite-1201\decks-e\s_st6' because it does not exist.
+=== s_current (route 9) 04:51:39 ===
+DECK FAILED s_current : Cannot find path 'C:\temp\swan-suite-1201\decks-e\s_current' because it does not exist.
+=== s_obstacles (route 15) 04:51:39 ===
+DECK FAILED s_obstacles : Cannot find path 'C:\temp\swan-suite-1201\decks-e\s_obstacles' because it does not exist.
+=== s_setup (route 21) 04:51:39 ===
+DECK FAILED s_setup : Cannot find path 'C:\temp\swan-suite-1201\decks-e\s_setup' because it does not exist.
+=== s_spherical (route 5) 04:51:39 ===
+DECK FAILED s_spherical : Cannot find path 'C:\temp\swan-suite-1201\decks-e\s_spherical' because it does not exist.
+=== s_triad_spb (route 12) 04:51:39 ===
+DECK FAILED s_triad_spb : Cannot find path 'C:\temp\swan-suite-1201\decks-e\s_triad_spb' because it does not exist.
+=== s_quad3_ftim (route 12) 04:51:39 ===
+DECK FAILED s_quad3_ftim : Cannot find path 'C:\temp\swan-suite-1201\decks-e\s_quad3_ftim' because it does not exist.
+=== s_mdia (route 12) 04:51:39 ===
+DECK FAILED s_mdia : Cannot find path 'C:\temp\swan-suite-1201\decks-e\s_mdia' because it does not exist.
+=== s_fric_madsen (route 12) 04:51:39 ===
+DECK FAILED s_fric_madsen : Cannot find path 'C:\temp\swan-suite-1201\decks-e\s_fric_madsen' because it does not exist.
+=== s_fric_ripples (route 12) 04:51:39 ===
+DECK FAILED s_fric_ripples : Cannot find path 'C:\temp\swan-suite-1201\decks-e\s_fric_ripples' because it does not exist.
+=== s_diffraction (route 12) 04:51:39 ===
+DECK FAILED s_diffraction : Cannot find path 'C:\temp\swan-suite-1201\decks-e\s_diffraction' because it does not exist.
+=== s_stopc (route 14) 04:51:39 ===
+
+logical_cpu physical_core efficiency_class performance_core
+----------- ------------- ---------------- ----------------
+         12            12                1             True
+         14            14                1             True
+         16            16                1             True
+         18            18                1             True
+         10            10                1             True
+          0             0                1             True
+
+
+
+upstream  1 workers  rep 1      5.52 s  busy 1.00 own, 0.08 sibling, 1.92 other  A144A854C4838834/81FC851BBA55F3CD
+fork      1 workers  rep 1      4.28 s  busy 0.99 own, 0.11 sibling, 2.70 other  29DBFF151997BD86/516EBF24533D2CAD
+upstream  2 workers  rep 1      2.91 s  busy 1.96 own, 0.10 sibling, 4.66 other  A144A854C4838834/81FC851BBA55F3CD
+fork      2 workers  rep 1      2.21 s  busy 1.86 own, 0.01 sibling, 2.18 other  29DBFF151997BD86/516EBF24533D2CAD
+upstream  4 workers  rep 1      1.64 s  busy 3.75 own, 0.03 sibling, 2.25 other  A144A854C4838834/81FC851BBA55F3CD
+fork      4 workers  rep 1      1.26 s  busy 3.71 own, 0.04 sibling, 3.62 other  29DBFF151997BD86/516EBF24533D2CAD
+upstream  6 workers  rep 1      1.48 s  busy 5.68 own, 0.39 sibling, 4.23 other  A144A854C4838834/81FC851BBA55F3CD
+fork      6 workers  rep 1      1.04 s  busy 5.52 own, 0.16 sibling, 3.08 other  29DBFF151997BD86/516EBF24533D2CAD
+fork      1 workers  rep 2      4.07 s  busy 0.99 own, 0.02 sibling, 2.38 other  29DBFF151997BD86/516EBF24533D2CAD
+upstream  1 workers  rep 2      5.32 s  busy 0.99 own, 0.03 sibling, 2.18 other  A144A854C4838834/81FC851BBA55F3CD
+fork      2 workers  rep 2      2.17 s  busy 1.94 own, 0.14 sibling, 1.96 other  29DBFF151997BD86/516EBF24533D2CAD
+upstream  2 workers  rep 2      2.77 s  busy 1.95 own, 0.13 sibling, 1.97 other  A144A854C4838834/81FC851BBA55F3CD
+fork      4 workers  rep 2      1.27 s  busy 3.78 own, 0.11 sibling, 2.49 other  29DBFF151997BD86/516EBF24533D2CAD
+upstream  4 workers  rep 2      1.61 s  busy 3.79 own, 0.03 sibling, 2.47 other  A144A854C4838834/81FC851BBA55F3CD
+fork      6 workers  rep 2      0.99 s  busy 5.51 own, 0.05 sibling, 2.25 other  29DBFF151997BD86/516EBF24533D2CAD
+upstream  6 workers  rep 2      1.31 s  busy 5.61 own, 0.07 sibling, 2.32 other  A144A854C4838834/81FC851BBA55F3CD
+upstream  1 workers  rep 3      5.17 s  busy 0.99 own, 0.02 sibling, 2.03 other  A144A854C4838834/81FC851BBA55F3CD
+fork      1 workers  rep 3      3.95 s  busy 0.99 own, 0.02 sibling, 2.28 other  29DBFF151997BD86/516EBF24533D2CAD
+upstream  2 workers  rep 3      2.75 s  busy 1.93 own, 0.04 sibling, 2.12 other  A144A854C4838834/81FC851BBA55F3CD
+fork      2 workers  rep 3      2.10 s  busy 1.92 own, 0.03 sibling, 2.19 other  29DBFF151997BD86/516EBF24533D2CAD
+upstream  4 workers  rep 3      1.65 s  busy 3.84 own, 0.17 sibling, 2.67 other  A144A854C4838834/81FC851BBA55F3CD
+fork      4 workers  rep 3      1.24 s  busy 3.68 own, 0.07 sibling, 2.53 other  29DBFF151997BD86/516EBF24533D2CAD
+upstream  6 workers  rep 3      1.31 s  busy 5.52 own, 0.11 sibling, 2.54 other  A144A854C4838834/81FC851BBA55F3CD
+fork      6 workers  rep 3      0.98 s  busy 5.37 own, 0.06 sibling, 2.05 other  29DBFF151997BD86/516EBF24533D2CAD
+
+
+workers cpus             upstream_median_s fork_median_s factor
+------- ----             ----------------- ------------- ------
+      1 12                            5.32          4.07   1.31
+      2 12 14                         2.77          2.17   1.28
+      4 12 14 16 18                   1.64          1.26    1.3
+      6 12 14 16 18 10 0              1.31          0.99   1.33
+
+
+
+All speed runs give the same answer: False
+before: on mains True, load 13 16 14 8 13 %
+after: on mains True, load 6 7 10 8 9 %
+=== s_stopc_freeze0 (route 14) 04:52:53 ===
+
+logical_cpu physical_core efficiency_class performance_core
+----------- ------------- ---------------- ----------------
+         12            12                1             True
+         14            14                1             True
+         16            16                1             True
+         18            18                1             True
+         10            10                1             True
+          0             0                1             True
+
+
+
+upstream  1 workers  rep 1      5.03 s  busy 0.99 own, 0.01 sibling, 2.07 other  4FED31F12DEF0A80/F72981B669DE534C
+fork      1 workers  rep 1      3.91 s  busy 0.99 own, 0.01 sibling, 2.46 other  84A79D0EE28A8CC0/732B85F8DEDB4712
+upstream  2 workers  rep 1      2.79 s  busy 1.92 own, 0.06 sibling, 1.96 other  4FED31F12DEF0A80/F72981B669DE534C
+fork      2 workers  rep 1      2.13 s  busy 1.92 own, 0.08 sibling, 2.03 other  84A79D0EE28A8CC0/732B85F8DEDB4712
+upstream  4 workers  rep 1      1.61 s  busy 3.82 own, 0.02 sibling, 2.52 other  4FED31F12DEF0A80/F72981B669DE534C
+fork      4 workers  rep 1      1.22 s  busy 3.70 own, 0.01 sibling, 2.59 other  84A79D0EE28A8CC0/732B85F8DEDB4712
+upstream  6 workers  rep 1      1.30 s  busy 5.56 own, 0.02 sibling, 2.16 other  4FED31F12DEF0A80/F72981B669DE534C
+fork      6 workers  rep 1      1.03 s  busy 5.37 own, 0.05 sibling, 2.12 other  84A79D0EE28A8CC0/732B85F8DEDB4712
+fork      1 workers  rep 2      3.99 s  busy 0.99 own, 0.00 sibling, 2.14 other  84A79D0EE28A8CC0/732B85F8DEDB4712
+upstream  1 workers  rep 2      5.13 s  busy 0.99 own, 0.01 sibling, 2.14 other  4FED31F12DEF0A80/F72981B669DE534C
+fork      2 workers  rep 2      2.13 s  busy 1.90 own, 0.05 sibling, 2.05 other  84A79D0EE28A8CC0/732B85F8DEDB4712
+upstream  2 workers  rep 2      2.82 s  busy 1.94 own, 0.08 sibling, 2.20 other  4FED31F12DEF0A80/F72981B669DE534C
+fork      4 workers  rep 2      1.22 s  busy 3.73 own, 0.08 sibling, 2.10 other  84A79D0EE28A8CC0/732B85F8DEDB4712
+upstream  4 workers  rep 2      1.63 s  busy 3.80 own, 0.01 sibling, 2.70 other  4FED31F12DEF0A80/F72981B669DE534C
+fork      6 workers  rep 2      1.01 s  busy 5.33 own, 0.19 sibling, 2.41 other  84A79D0EE28A8CC0/732B85F8DEDB4712
+upstream  6 workers  rep 2      1.30 s  busy 5.52 own, 0.04 sibling, 2.08 other  4FED31F12DEF0A80/F72981B669DE534C
+upstream  1 workers  rep 3      5.14 s  busy 0.99 own, 0.01 sibling, 2.17 other  4FED31F12DEF0A80/F72981B669DE534C
+fork      1 workers  rep 3      3.98 s  busy 0.99 own, 0.01 sibling, 2.23 other  84A79D0EE28A8CC0/732B85F8DEDB4712
+upstream  2 workers  rep 3      2.76 s  busy 1.92 own, 0.04 sibling, 2.02 other  4FED31F12DEF0A80/F72981B669DE534C
+fork      2 workers  rep 3      2.11 s  busy 1.92 own, 0.02 sibling, 2.14 other  84A79D0EE28A8CC0/732B85F8DEDB4712
+upstream  4 workers  rep 3      1.63 s  busy 3.80 own, 0.06 sibling, 2.16 other  4FED31F12DEF0A80/F72981B669DE534C
+fork      4 workers  rep 3      1.23 s  busy 3.73 own, 0.03 sibling, 2.38 other  84A79D0EE28A8CC0/732B85F8DEDB4712
+upstream  6 workers  rep 3      1.29 s  busy 5.61 own, 0.11 sibling, 2.37 other  4FED31F12DEF0A80/F72981B669DE534C
+fork      6 workers  rep 3      1.01 s  busy 5.44 own, 0.04 sibling, 2.43 other  84A79D0EE28A8CC0/732B85F8DEDB4712
+
+
+workers cpus             upstream_median_s fork_median_s factor
+------- ----             ----------------- ------------- ------
+      1 12                            5.13          3.98   1.29
+      2 12 14                         2.79          2.13   1.31
+      4 12 14 16 18                   1.63          1.22   1.33
+      6 12 14 16 18 10 0               1.3          1.01   1.29
+
+
+
+All speed runs give the same answer: False
+before: on mains True, load 8 7 3 13 4 %
+after: on mains True, load 7 5 8 14 9 %
+=== s_anderson (route 14) 04:54:05 ===
+
+logical_cpu physical_core efficiency_class performance_core
+----------- ------------- ---------------- ----------------
+         12            12                1             True
+         14            14                1             True
+         16            16                1             True
+         18            18                1             True
+         10            10                1             True
+          0             0                1             True
+
+
+
+upstream  1 workers  rep 1      4.80 s  busy 0.99 own, 0.00 sibling, 2.04 other  06BBA66BE8CE270A/27E6BC9461558F02
+fork      1 workers  rep 1      4.04 s  busy 0.99 own, 0.03 sibling, 2.33 other  CF51972428DB492D/A4159734AAB77319
+upstream  2 workers  rep 1      2.63 s  busy 1.92 own, 0.07 sibling, 2.15 other  06BBA66BE8CE270A/27E6BC9461558F02
+fork      2 workers  rep 1      2.18 s  busy 1.88 own, 0.04 sibling, 2.01 other  CF51972428DB492D/A4159734AAB77319
+upstream  4 workers  rep 1      1.56 s  busy 3.78 own, 0.04 sibling, 2.44 other  06BBA66BE8CE270A/27E6BC9461558F02
+fork      4 workers  rep 1      1.32 s  busy 3.70 own, 0.02 sibling, 2.60 other  CF51972428DB492D/A4159734AAB77319
+upstream  6 workers  rep 1      1.32 s  busy 5.38 own, 0.10 sibling, 2.32 other  06BBA66BE8CE270A/27E6BC9461558F02
+fork      6 workers  rep 1      1.09 s  busy 5.36 own, 0.04 sibling, 2.63 other  CF51972428DB492D/A4159734AAB77319
+fork      1 workers  rep 2      4.08 s  busy 0.99 own, 0.01 sibling, 2.24 other  CF51972428DB492D/A4159734AAB77319
+upstream  1 workers  rep 2      4.96 s  busy 0.99 own, 0.01 sibling, 2.31 other  06BBA66BE8CE270A/27E6BC9461558F02
+fork      2 workers  rep 2      2.20 s  busy 1.94 own, 0.09 sibling, 1.97 other  CF51972428DB492D/A4159734AAB77319
+upstream  2 workers  rep 2      2.64 s  busy 1.91 own, 0.02 sibling, 2.05 other  06BBA66BE8CE270A/27E6BC9461558F02
+fork      4 workers  rep 2      1.32 s  busy 3.62 own, 0.08 sibling, 2.60 other  CF51972428DB492D/A4159734AAB77319
+upstream  4 workers  rep 2      1.60 s  busy 3.73 own, 0.02 sibling, 2.46 other  06BBA66BE8CE270A/27E6BC9461558F02
+fork      6 workers  rep 2      1.10 s  busy 5.36 own, 0.12 sibling, 2.12 other  CF51972428DB492D/A4159734AAB77319
+upstream  6 workers  rep 2      1.30 s  busy 5.49 own, 0.05 sibling, 2.23 other  06BBA66BE8CE270A/27E6BC9461558F02
+upstream  1 workers  rep 3      4.85 s  busy 0.99 own, 0.01 sibling, 2.42 other  06BBA66BE8CE270A/27E6BC9461558F02
+fork      1 workers  rep 3      3.96 s  busy 0.99 own, 0.01 sibling, 2.19 other  CF51972428DB492D/A4159734AAB77319
+upstream  2 workers  rep 3      2.63 s  busy 1.92 own, 0.05 sibling, 2.02 other  06BBA66BE8CE270A/27E6BC9461558F02
+fork      2 workers  rep 3      2.29 s  busy 1.87 own, 0.06 sibling, 2.31 other  CF51972428DB492D/A4159734AAB77319
+upstream  4 workers  rep 3      1.58 s  busy 3.77 own, 0.07 sibling, 3.02 other  06BBA66BE8CE270A/27E6BC9461558F02
+fork      4 workers  rep 3      1.31 s  busy 3.74 own, 0.01 sibling, 2.82 other  CF51972428DB492D/A4159734AAB77319
+upstream  6 workers  rep 3      1.30 s  busy 5.55 own, 0.04 sibling, 2.58 other  06BBA66BE8CE270A/27E6BC9461558F02
+fork      6 workers  rep 3      1.07 s  busy 5.43 own, 0.04 sibling, 2.49 other  CF51972428DB492D/A4159734AAB77319
+
+
+workers cpus             upstream_median_s fork_median_s factor
+------- ----             ----------------- ------------- ------
+      1 12                            4.85          4.04    1.2
+      2 12 14                         2.63          2.19    1.2
+      4 12 14 16 18                   1.58          1.32    1.2
+      6 12 14 16 18 10 0               1.3          1.09   1.19
+
+
+
+All speed runs give the same answer: False
+before: on mains True, load 5 18 7 4 8 %
+after: on mains True, load 5 10 13 3 12 %
+=== s_coarse (route 14) 04:55:17 ===
+
+logical_cpu physical_core efficiency_class performance_core
+----------- ------------- ---------------- ----------------
+         12            12                1             True
+         14            14                1             True
+         16            16                1             True
+         18            18                1             True
+         10            10                1             True
+          0             0                1             True
+
+
+
+upstream  1 workers  rep 1      6.36 s  busy 1.00 own, 0.01 sibling, 2.04 other  9FC7C9B1E8B97BB8/5B3AA95C2DAC7E39
+fork      1 workers  rep 1      4.88 s  busy 0.99 own, 0.01 sibling, 2.04 other  983ED9BA7F19EABB/7093D2B46231C2A2
+upstream  2 workers  rep 1      3.51 s  busy 1.96 own, 0.13 sibling, 2.00 other  9FC7C9B1E8B97BB8/5B3AA95C2DAC7E39
+fork      2 workers  rep 1      2.64 s  busy 1.94 own, 0.12 sibling, 2.09 other  983ED9BA7F19EABB/7093D2B46231C2A2
+upstream  4 workers  rep 1      2.00 s  busy 3.79 own, 0.07 sibling, 2.46 other  9FC7C9B1E8B97BB8/5B3AA95C2DAC7E39
+fork      4 workers  rep 1      1.67 s  busy 3.53 own, 0.04 sibling, 2.41 other  983ED9BA7F19EABB/7093D2B46231C2A2
+upstream  6 workers  rep 1      1.66 s  busy 5.34 own, 0.20 sibling, 2.05 other  9FC7C9B1E8B97BB8/5B3AA95C2DAC7E39
+fork      6 workers  rep 1      1.27 s  busy 5.39 own, 0.06 sibling, 2.47 other  983ED9BA7F19EABB/7093D2B46231C2A2
+fork      1 workers  rep 2      4.74 s  busy 0.99 own, 0.01 sibling, 2.21 other  983ED9BA7F19EABB/7093D2B46231C2A2
+upstream  1 workers  rep 2      6.13 s  busy 0.99 own, 0.01 sibling, 2.10 other  9FC7C9B1E8B97BB8/5B3AA95C2DAC7E39
+fork      2 workers  rep 2      2.81 s  busy 1.81 own, 0.05 sibling, 2.65 other  983ED9BA7F19EABB/7093D2B46231C2A2
+upstream  2 workers  rep 2      3.61 s  busy 1.84 own, 0.01 sibling, 2.40 other  9FC7C9B1E8B97BB8/5B3AA95C2DAC7E39
+fork      4 workers  rep 2      1.53 s  busy 3.79 own, 0.16 sibling, 3.22 other  983ED9BA7F19EABB/7093D2B46231C2A2
+upstream  4 workers  rep 2      2.01 s  busy 3.81 own, 0.02 sibling, 2.67 other  9FC7C9B1E8B97BB8/5B3AA95C2DAC7E39
+fork      6 workers  rep 2      1.25 s  busy 5.47 own, 0.03 sibling, 2.38 other  983ED9BA7F19EABB/7093D2B46231C2A2
+upstream  6 workers  rep 2      1.66 s  busy 5.55 own, 0.03 sibling, 2.26 other  9FC7C9B1E8B97BB8/5B3AA95C2DAC7E39
+upstream  1 workers  rep 3      6.17 s  busy 0.99 own, 0.00 sibling, 2.06 other  9FC7C9B1E8B97BB8/5B3AA95C2DAC7E39
+fork      1 workers  rep 3      4.68 s  busy 0.99 own, 0.00 sibling, 2.16 other  983ED9BA7F19EABB/7093D2B46231C2A2
+upstream  2 workers  rep 3      3.46 s  busy 1.93 own, 0.06 sibling, 2.02 other  9FC7C9B1E8B97BB8/5B3AA95C2DAC7E39
+fork      2 workers  rep 3      2.76 s  busy 1.90 own, 0.04 sibling, 2.52 other  983ED9BA7F19EABB/7093D2B46231C2A2
+upstream  4 workers  rep 3      2.09 s  busy 3.73 own, 0.08 sibling, 2.80 other  9FC7C9B1E8B97BB8/5B3AA95C2DAC7E39
+fork      4 workers  rep 3      1.51 s  busy 3.72 own, 0.01 sibling, 2.39 other  983ED9BA7F19EABB/7093D2B46231C2A2
+upstream  6 workers  rep 3      1.67 s  busy 5.58 own, 0.18 sibling, 2.28 other  9FC7C9B1E8B97BB8/5B3AA95C2DAC7E39
+fork      6 workers  rep 3      1.28 s  busy 5.53 own, 0.04 sibling, 2.14 other  983ED9BA7F19EABB/7093D2B46231C2A2
+
+
+workers cpus             upstream_median_s fork_median_s factor
+------- ----             ----------------- ------------- ------
+      1 12                            6.17          4.74    1.3
+      2 12 14                         3.51          2.76   1.27
+      4 12 14 16 18                   2.01          1.53   1.31
+      6 12 14 16 18 10 0              1.66          1.26   1.31
+
+
+
+All speed runs give the same answer: False
+before: on mains True, load 9 12 12 9 9 %
+after: on mains True, load 5 9 15 8 8 %
+=== n_sl (route 3) 04:56:42 ===
+DECK FAILED n_sl : Cannot find path 'C:\temp\swan-suite-1201\decks-e\n_sl' because it does not exist.
+=== n_sl_current (route 10) 04:56:42 ===
+DECK FAILED n_sl_current : Cannot find path 'C:\temp\swan-suite-1201\decks-e\n_sl_current' because it does not exist.
+=== n_sl_wlev_obst (route 10) 04:56:42 ===
+DECK FAILED n_sl_wlev_obst : Cannot find path 'C:\temp\swan-suite-1201\decks-e\n_sl_wlev_obst' because it does not exist.
+=== n_bsbt (route 4) 04:56:42 ===
+DECK FAILED n_bsbt : Cannot find path 'C:\temp\swan-suite-1201\decks-e\n_bsbt' because it does not exist.
+=== n_bsbt_wlev (route 4) 04:56:42 ===
+DECK FAILED n_bsbt_wlev : Cannot find path 'C:\temp\swan-suite-1201\decks-e\n_bsbt_wlev' because it does not exist.
+=== n_mud (route 11) 04:56:43 ===
+DECK FAILED n_mud : Cannot find path 'C:\temp\swan-suite-1201\decks-e\n_mud' because it does not exist.
+=== n_calm (route 7) 04:56:43 ===
+DECK FAILED n_calm : Cannot find path 'C:\temp\swan-suite-1201\decks-e\n_calm' because it does not exist.
+=== n_calm_freeze0 (route 7) 04:56:43 ===
+DECK FAILED n_calm_freeze0 : Cannot find path 'C:\temp\swan-suite-1201\decks-e\n_calm_freeze0' because it does not exist.
+=== n_spherical (route 5) 04:56:43 ===
+DECK FAILED n_spherical : Cannot find path 'C:\temp\swan-suite-1201\decks-e\n_spherical' because it does not exist.
+=== n_out_fields (route 1) 04:56:43 ===
+DECK FAILED n_out_fields : Cannot find path 'C:\temp\swan-suite-1201\decks-e\n_out_fields' because it does not exist.
+=== n_out_partitions (route 1) 04:56:43 ===
+DECK FAILED n_out_partitions : Cannot find path 'C:\temp\swan-suite-1201\decks-e\n_out_partitions' because it does not exist.
+=== n_out_points (route 2) 04:56:43 ===
+DECK FAILED n_out_points : Cannot find path 'C:\temp\swan-suite-1201\decks-e\n_out_points' because it does not exist.
+=== u_500 (route 16) 04:56:43 ===
+DECK FAILED u_500 : Cannot find path 'C:\temp\swan-suite-1201\decks-e\u_500' because it does not exist.
+=== u_200 (route 16) 04:56:43 ===
+DECK FAILED u_200 : Cannot find path 'C:\temp\swan-suite-1201\decks-e\u_200' because it does not exist.
+=== un_500 (route 13) 04:56:43 ===
+DECK FAILED un_500 : Cannot find path 'C:\temp\swan-suite-1201\decks-e\un_500' because it does not exist.
+ALL DONE
+##### ALL DONE 04:56:43

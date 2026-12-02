@@ -163,3 +163,23 @@ three to seven times slower, on 1 and 6 workers only, about as long. The
 pairs of the seven commits of 30 November and 1 December take about an
 hour. A round of the whole suite belongs at the end of a bundle of speed
 work, not after each step.
+
+## The first round, night of 1 to 2 December 2026
+
+Series A to E of
+[windows/round_suite_2026_12_01.ps1](windows/round_suite_2026_12_01.ps1)
+took from 23:05 to 04:57, about six hours, longer than estimated above,
+because upstream and `e68e9be` take 3 to 19 times as long as the fork.
+The results are in [speed-vs-upstream.md](speed-vs-upstream.md), "The
+speed suite, night of 1 to 2 December 2026". Still open after it:
+
+- Several decks take less than 5 s on one core under Windows; make them
+  longer (more iterations or time steps) before the next round.
+- The option decks first used `NPNTS=101`, so an option could not save
+  iterations; they now stop at 99.5% of the points. They converge in 25
+  iterations, which leaves FREEZE, Anderson and COARSE little to do; a
+  slowly converging deck is needed to show what these options are for.
+- Routes 6 (hybrid MPI+OpenMP), 8 and 22 (MPI), 18 (large pages) and 19
+  (decks outside git) were not run in this round.
+- Upstream aborts on `s_mdia` with more than one thread (see the report);
+  that deck is fork-only until this is understood.
