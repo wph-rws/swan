@@ -117,7 +117,7 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
    USE swan_mpi_backend, ONLY: mpi_backend_enabled
    !$ USE swan_mpi_backend, ONLY: mpi_backend_thread_multiple
    USE swan_parallel, ONLY: SWCOLLECT
-   USE swan_propagation, ONLY: DIFPAR, SWAPRE, SWAPRE_REFRESH_IN_PARALLEL, &
+   USE swan_propagation, ONLY: DIFPAR, DIFPAR_IN_PARALLEL, SWAPRE, SWAPRE_REFRESH_IN_PARALLEL, &
       SWP_CACHE_PREPARE, SWP_CACHE_REFRESH_IN_PARALLEL
    USE swan_sweep_exchange_backend, ONLY: complete_sweep, &
       complete_sweep_iteration, configure_sweep_layout, &
@@ -2037,13 +2037,6 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
             '----------------------'
       ENDIF
 
-!       --- calculate diffraction parameter and its derivatives           40.21
-      IF (timing_enabled) CALL SWTSTA(137)
-      IF ( IDIFFR.GT.0 ) &
-         CALL DIFPAR( AC2   , SPCSIG, KGRPNT, COMPDA(1,JDP2), DIFFR , &
-         CROSS , XCGRID, YCGRID, XYTST  )
-      IF (timing_enabled) CALL SWTSTO(137)
-!
 !       --- spatially filter the De Wit's biphase to prevent abrupt changes
       IF (IBIPH.EQ.3) CALL SWBIPM ( COMPDA(1,JBIPH ), COMPDA(1,JDP2), &
          COMPDA(1,JHSIBC), TRIADS%biphase_unfiltered )
@@ -2054,9 +2047,22 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
       !$OMP END MASTER
 !
 !----------------------------------------------------------------------   40.22
-!     Synchronize threads before loop over sweep directions.              40.22
+!     Synchronize threads before diffraction update and sweep loop.       40.22
 !----------------------------------------------------------------------   40.22
       !$OMP BARRIER
+
+!       --- calculate diffraction parameter and its derivatives in parallel
+      IF ( IDIFFR.GT.0 ) THEN
+         !$OMP MASTER
+         IF (timing_enabled) CALL SWTSTA(137)
+         !$OMP END MASTER
+         CALL DIFPAR_IN_PARALLEL( AC2   , SPCSIG, KGRPNT, COMPDA(1,JDP2), DIFFR , &
+            CROSS , XCGRID, YCGRID, XYTST  )
+         !$OMP MASTER
+         IF (timing_enabled) CALL SWTSTO(137)
+         !$OMP END MASTER
+         !$OMP BARRIER
+      END IF
 !
 !               *** START ITERATION PROCESS WITH 4 SWEEPS ***
 !
@@ -3634,6 +3640,9 @@ SUBROUTINE SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, DT, XIS, SWTSDA, INOCNV, 
 !     With frequency shifting off, the fast path does not compute CAS.
 !     Current-induced whitecapping still needs it.
       IF (IWCCUR.EQ.1 .AND. ITFRE.EQ.0) USE_SWEEP_FAST = .FALSE.
+      IF (USE_SWEEP_FAST .AND. IDIFFR.EQ.1 .AND. PDIFFR(3).NE.0.) THEN
+         IF (DIFFR%param(st_kc(1)).LE.0.) USE_SWEEP_FAST = .FALSE.
+      END IF
    END IF
 
    IF (USE_SWEEP_FAST) THEN
@@ -3711,6 +3720,11 @@ SUBROUTINE SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, DT, XIS, SWTSDA, INOCNV, 
             WINDOW%seg_last(2) = IDHI_C - MDC
          END IF
          IS_REFR_MAX_PT = INT(swp_is_refr_max(st_kc(1)))
+         IF (IDIFFR.EQ.1 .AND. IAND(SWP_FLAGS, SWP_FLAG_ALL5_WET).NE.0) THEN
+            IF (DIFFR%dpardx(st_kc(1)).NE.0. .OR. DIFFR%dpardy(st_kc(1)).NE.0.) THEN
+               IS_REFR_MAX_PT = MSC
+            END IF
+         END IF
 
 !        Under DYNDEP with zero current and implicit frequency shifting, CAS
 !        does not depend on direction and STRSSI only reads CAS(seg_first(1), :, 1).
@@ -3752,6 +3766,11 @@ SUBROUTINE SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, DT, XIS, SWTSDA, INOCNV, 
          END IF
          HAS_SHEAR_PT = IAND(SWP_FLAGS, SWP_FLAG_NO_SHEAR).EQ.0
          IS_REFR_MAX_PT = INT(swp_is_refr_max(st_kc(1)))
+         IF (IDIFFR.EQ.1 .AND. IAND(SWP_FLAGS, SWP_FLAG_ALL5_WET).NE.0) THEN
+            IF (DIFFR%dpardx(st_kc(1)).NE.0. .OR. DIFFR%dpardy(st_kc(1)).NE.0.) THEN
+               IS_REFR_MAX_PT = MSC
+            END IF
+         END IF
 
 !        Compute CAS directly from cached depth and current gradients instead
 !        of running SPROSD. When local current shear is zero, CAS depends
@@ -4535,7 +4554,7 @@ SUBROUTINE SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, DT, XIS, SWTSDA, INOCNV, 
                USE_CACHE=CACHE_DIRECT, USE_OLD_CACHE=.FALSE., &
                USE_REFR_CACHE=(USE_SWEEP_FAST .AND. swp_refr_valid), IS_REFR_MAX=IS_REFR_MAX_PT, &
                ZERO_REFR_TAIL=ZERO_REFR_TAIL_PT, CAS_1D=CAS_IS_1D_PT, HAS_SHEAR=HAS_SHEAR_PT, &
-               FULL_IS=FULL_IS_PT)
+               FULL_IS=FULL_IS_PT, DIFFR=DIFFR, DIFFR_ALL5=(IAND(SWP_FLAGS, SWP_FLAG_ALL5_WET).NE.0))
       ELSE IF (NEED_OLD_CGO) THEN
          CALL ACTION (WINDOW, SPCSIG, AC2, CAX, CAY, CAS, CAD, SYSTEM_MATRIX, LSWMAT(1,1,JABLK), &
                LSWMAT(1,1,JABIN), SWMATR(1,1,JLEK1), AC1, DYNDEP, RDX, RDY, SWPDIR, IX, IY, KSX, KSY, &
@@ -4545,7 +4564,7 @@ SUBROUTINE SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, DT, XIS, SWTSDA, INOCNV, 
                USE_CACHE=CACHE_DIRECT, USE_OLD_CACHE=CACHE_DIRECT, &
                USE_REFR_CACHE=(USE_SWEEP_FAST .AND. swp_refr_valid), IS_REFR_MAX=IS_REFR_MAX_PT, &
                ZERO_REFR_TAIL=ZERO_REFR_TAIL_PT, CAS_1D=CAS_IS_1D_PT, HAS_SHEAR=HAS_SHEAR_PT, &
-               FULL_IS=FULL_IS_PT)
+               FULL_IS=FULL_IS_PT, DIFFR=DIFFR, DIFFR_ALL5=(IAND(SWP_FLAGS, SWP_FLAG_ALL5_WET).NE.0))
       ELSE
          CALL ACTION (WINDOW, SPCSIG, AC2, CAX, CAY, CAS, CAD, SYSTEM_MATRIX, LSWMAT(1,1,JABLK), &
                LSWMAT(1,1,JABIN), SWMATR(1,1,JLEK1), AC1, DYNDEP, RDX, RDY, SWPDIR, IX, IY, KSX, KSY, &
@@ -4555,7 +4574,7 @@ SUBROUTINE SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, DT, XIS, SWTSDA, INOCNV, 
                USE_CACHE=CACHE_DIRECT, USE_OLD_CACHE=.FALSE., &
                USE_REFR_CACHE=(USE_SWEEP_FAST .AND. swp_refr_valid), IS_REFR_MAX=IS_REFR_MAX_PT, &
                ZERO_REFR_TAIL=ZERO_REFR_TAIL_PT, CAS_1D=CAS_IS_1D_PT, HAS_SHEAR=HAS_SHEAR_PT, &
-               FULL_IS=FULL_IS_PT)
+               FULL_IS=FULL_IS_PT, DIFFR=DIFFR, DIFFR_ALL5=(IAND(SWP_FLAGS, SWP_FLAG_ALL5_WET).NE.0))
       ENDIF
       IF (timing_enabled) CALL SWTSTO(118)
 !
@@ -5951,7 +5970,7 @@ SUBROUTINE ACTION (WINDOW, SPCSIG, AC2, CAX, CAY, CAS, CAD, SYSTEM_MATRIX, ANYBL
       AC1, DYNDEP, RDX, RDY, SWPDIR, IX, IY, KSX, KSY, XCGRID, YCGRID, ITER, KGRPNT, OBREDF, CAX1, &
       CAY1, SPCDIR, CGO, CGO1, UX1, UY1, UX2, UY2, TRAC0, TRAC1, IGP, st_kc, st_cos, st_n, TESTFL, &
       PROPSL, HAS_OBS, USE_CACHE, USE_OLD_CACHE, USE_REFR_CACHE, IS_REFR_MAX, ZERO_REFR_TAIL, &
-      CAS_1D, HAS_SHEAR, FULL_IS)
+      CAS_1D, HAS_SHEAR, FULL_IS, DIFFR, DIFFR_ALL5)
 
 !****************************************************************
 
@@ -6056,8 +6075,9 @@ SUBROUTINE ACTION (WINDOW, SPCSIG, AC2, CAX, CAY, CAS, CAD, SYSTEM_MATRIX, ANYBL
    LOGICAL, INTENT(IN) :: TESTFL
    INTEGER, INTENT(IN) :: PROPSL
    LOGICAL, INTENT(IN), OPTIONAL :: HAS_OBS, USE_CACHE, USE_OLD_CACHE
-   LOGICAL, INTENT(IN), OPTIONAL :: USE_REFR_CACHE, ZERO_REFR_TAIL, CAS_1D, HAS_SHEAR, FULL_IS
+   LOGICAL, INTENT(IN), OPTIONAL :: USE_REFR_CACHE, ZERO_REFR_TAIL, CAS_1D, HAS_SHEAR, FULL_IS, DIFFR_ALL5
    INTEGER, INTENT(IN), OPTIONAL :: IS_REFR_MAX
+   TYPE(diffraction_state_t), INTENT(IN), OPTIONAL :: DIFFR
    TYPE(system_matrix_t) :: SYSTEM_MATRIX
    INTEGER, INTENT(IN) :: IGP
    REAL, INTENT(IN) :: st_cos(MICMAX)
@@ -6291,13 +6311,14 @@ SUBROUTINE ACTION (WINDOW, SPCSIG, AC2, CAX, CAY, CAS, CAD, SYSTEM_MATRIX, ANYBL
       CALL SORDUP(WINDOW   ,CAX      , &
          CAY      ,AC2      ,SYSTEM_MATRIX%imatra   ,SYSTEM_MATRIX%imatda   , &
          RDX      ,RDY      ,TRAC0    ,TRAC1    ,st_kc,st_cos, TESTFL, STORE_TRAN=WANT_TRAN, &
-         CGO=CGO, ECOS=SPCDIR(1,2), ESIN=SPCDIR(1,3), USE_CACHE=USE_CACHE, UX2=UX2, UY2=UY2)
+         CGO=CGO, ECOS=SPCDIR(1,2), ESIN=SPCDIR(1,3), USE_CACHE=USE_CACHE, UX2=UX2, UY2=UY2, DIFFR=DIFFR)
    ELSE ! use BSBT scheme
       CALL STRSXY(WINDOW   ,CAX      , &
          CAY      ,AC2      ,AC1      ,SYSTEM_MATRIX%imatra   ,SYSTEM_MATRIX%imatda   , &
          RDX      ,RDY      , &
          OBREDF   ,TRAC0    ,TRAC1    ,st_kc    ,st_cos, TESTFL, STORE_TRAN=WANT_TRAN, &
-         CGO=CGO, ECOS=SPCDIR(1,2), ESIN=SPCDIR(1,3), UX2=UX2, UY2=UY2, HAS_OBS=HAS_OBS, USE_CACHE=USE_CACHE)
+         CGO=CGO, ECOS=SPCDIR(1,2), ESIN=SPCDIR(1,3), UX2=UX2, UY2=UY2, HAS_OBS=HAS_OBS, USE_CACHE=USE_CACHE, &
+         DIFFR=DIFFR)
 
    END IF
    IF (timing_enabled) CALL SWTSTO(140)
@@ -6381,7 +6402,7 @@ SUBROUTINE ACTION (WINDOW, SPCSIG, AC2, CAX, CAY, CAS, CAD, SYSTEM_MATRIX, ANYBL
             CALL STRSD_CACHED (DDIR, WINDOW, &
                SYSTEM_MATRIX%imatla, SYSTEM_MATRIX%imatda, SYSTEM_MATRIX%imatua, &
                SYSTEM_MATRIX%imatra, AC2, SPCDIR(1,2), SPCDIR(1,3), RDX, RDY, &
-               KSX, KSY, st_kc(1), IS_REFR_HI, DO_ZERO_TAIL)
+               KSX, KSY, st_kc(1), IS_REFR_HI, DO_ZERO_TAIL, DIFFR=DIFFR, DIFFR_ALL5=DIFFR_ALL5)
          END IF
       ELSE IF ( PROPFL.EQ.0 ) THEN
          CALL STRSD (DDIR    ,WINDOW  , &

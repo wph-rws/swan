@@ -38,17 +38,27 @@ module swan_propagation
    private
    public :: SWGEOM, SWPSEL, SPROXY, SPROSD, DSPHER, STRSXY, SORDUP, SANDL
    public :: STRSSI, STRSSB, STRSD, STRSD_CACHED, STRSD_RANK1, SPREDT, SWAPAR, SWAPRE, SWAPRE_REFRESH_IN_PARALLEL
-   public :: SWP_CACHE_PREPARE, SWP_CACHE_REFRESH_IN_PARALLEL, ADDDIS, SWFLXD, DIFPAR
+   public :: SWP_CACHE_PREPARE, SWP_CACHE_REFRESH_IN_PARALLEL, ADDDIS, SWFLXD, DIFPAR, DIFPAR_IN_PARALLEL
    public :: BUDGET_USE
    public :: RESET_PROPAGATION_STATE
 !  SANDL gives its CFL error once per run: the flag must survive successive
 !  COMPUTE commands and time steps, but not the end of the run, or a second
 !  run in the same process skips an error that stops it.
    logical :: NOWARN = .false.
+!  Persistent workspace for DIFPAR / DIFPAR_IN_PARALLEL so diffraction does
+!  not allocate and free six grid-sized arrays on every iteration.
+   real, allocatable :: difpar_en(:), difpar_lape(:), difpar_denom(:)
+   real, allocatable :: difpar_k(:), difpar_cg(:), difpar_entmp(:,:)
 contains
 
 subroutine RESET_PROPAGATION_STATE()
    NOWARN = .false.
+   if (allocated(difpar_en))    deallocate(difpar_en)
+   if (allocated(difpar_lape))  deallocate(difpar_lape)
+   if (allocated(difpar_denom)) deallocate(difpar_denom)
+   if (allocated(difpar_k))     deallocate(difpar_k)
+   if (allocated(difpar_cg))    deallocate(difpar_cg)
+   if (allocated(difpar_entmp)) deallocate(difpar_entmp)
 end subroutine RESET_PROPAGATION_STATE
 
 pure subroutine prop_direction_segments(lo, hi, nseg, seg_lo, seg_hi)
@@ -2183,6 +2193,30 @@ SUBROUTINE SPROSD (SPCSIG     ,KWAVE      ,CAS        , &
             END IF
             CYCLE
          END IF
+         IF (ICUR.EQ.0 .AND. IDIFFR.EQ.1) THEN
+            BLOCK
+               REAL :: A_SIN, A_COS, CAS_VAL
+               A_SIN   = diffr%param(KCG1)*(REFR_COEF*REFR_DX) - diffr%dpardx(KCG1)*CGO(IS,1)
+               A_COS   = diffr%param(KCG1)*(REFR_COEF*REFR_DY) - diffr%dpardy(KCG1)*CGO(IS,1)
+               CAS_VAL = CAST1*CAST2
+               ID1 = IDFIRST
+               ID2 = MIN(IDLAST,MDC)
+               !$OMP SIMD
+               DO ID = ID1, ID2
+                  CAD(ID,IS,1) = ESIN(ID)*A_SIN - ECOS(ID)*A_COS
+                  CAS(ID,IS,1) = CAS_VAL
+               END DO
+               IF (IDLAST.GT.MDC) THEN
+                  ID2 = IDLAST-MDC
+                  !$OMP SIMD
+                  DO ID = 1, ID2
+                     CAD(ID,IS,1) = ESIN(ID)*A_SIN - ECOS(ID)*A_COS
+                     CAS(ID,IS,1) = CAS_VAL
+                  END DO
+               END IF
+            END BLOCK
+            CYCLE
+         END IF
 !     With a current and no diffraction: the same values as the loop
 !     below, over the same directions in contiguous pieces, so that the
 !     compiler can vectorize them.
@@ -2400,7 +2434,7 @@ SUBROUTINE DSPHER (CAD, CAX, CAY, ANYBIN, YCGRID, ECOS, ESIN, st_ix1, st_iy1, &
    USE swan_math_constants
    USE swan_spherical_geometry
    USE swan_diagnostics_level
-   USE swan_physics_selection, ONLY: ICUR, IDIFFR
+   USE swan_physics_selection, ONLY: ICUR, IDIFFR, PDIFFR, IDIFFR
 
    IMPLICIT NONE(TYPE, EXTERNAL)
 
@@ -2620,7 +2654,7 @@ SUBROUTINE STRSXY (         WINDOW  ,CAX     , &
    CAY     ,AC2     ,AC1     ,IMATRA  ,IMATDA  , &
    RDX     ,RDY     , &
    OBREDF  ,TRAC0   ,TRAC1   ,st_kc   ,st_cos, TESTFL, STORE_TRAN, &
-   CGO     ,ECOS    ,ESIN    ,UX2     ,UY2     ,HAS_OBS ,USE_CACHE)
+   CGO     ,ECOS    ,ESIN    ,UX2     ,UY2     ,HAS_OBS ,USE_CACHE, DIFFR)
 
 !****************************************************************
 
@@ -2639,6 +2673,7 @@ SUBROUTINE STRSXY (         WINDOW  ,CAX     , &
    LOGICAL, INTENT(IN) :: TESTFL
    REAL, INTENT(IN) :: st_cos(MICMAX)
    INTEGER, INTENT(IN) :: st_kc(MICMAX)
+   TYPE(diffraction_state_t), INTENT(IN), OPTIONAL :: DIFFR
 
 !  TESTFL says whether the grid point is a test point.
 
@@ -2845,8 +2880,8 @@ SUBROUTINE STRSXY (         WINDOW  ,CAX     , &
    V12_1 = 0.
    V1_2  = 0.
    V2_3  = 0.
-   WX_OK = IDIFFR.EQ.0 .AND. MDC.LE.256 .AND. &
-      PRESENT(CGO) .AND. PRESENT(ECOS) .AND. PRESENT(ESIN)
+   WX_OK = (IDIFFR.EQ.0 .OR. (IDIFFR.EQ.1 .AND. ICUR.EQ.0 .AND. PRESENT(DIFFR))) .AND. &
+      MDC.LE.256 .AND. PRESENT(CGO) .AND. PRESENT(ECOS) .AND. PRESENT(ESIN)
    IF (WX_OK .AND. ICUR.NE.0) WX_OK = PRESENT(UX2) .AND. PRESENT(UY2)
    IF (WX_OK) THEN
       IND1 = st_kc(1)
@@ -2898,14 +2933,26 @@ SUBROUTINE STRSXY (         WINDOW  ,CAX     , &
             CALL prop_direction_segments(WINDOW%IDDLOW, WINDOW%IDDTOP, NSEG, SEG_LO, SEG_HI)
          END IF
          IF (ICUR.EQ.0) THEN
-            DO ISEG = 1, NSEG
-               !$OMP SIMD
-               DO ID = SEG_LO(ISEG), SEG_HI(ISEG)
-                  WX1(ID) = R12 * ECOS(ID) + Y12 * ESIN(ID)
-                  WX2(ID) = R1 * ECOS(ID) + Y1_2 * ESIN(ID)
-                  WX3(ID) = R2 * ECOS(ID) + Y2_3 * ESIN(ID)
+            BLOCK
+               REAL :: DP1, DP2, DP3
+               IF (IDIFFR.EQ.1 .AND. PDIFFR(3).NE.0.) THEN
+                  DP1 = MERGE(0., DIFFR%param(IND1), IND1.LE.1)
+                  DP2 = MERGE(0., DIFFR%param(IND2), IND2.LE.1)
+                  DP3 = MERGE(0., DIFFR%param(IND3), IND3.LE.1)
+               ELSE
+                  DP1 = 1.
+                  DP2 = 1.
+                  DP3 = 1.
+               END IF
+               DO ISEG = 1, NSEG
+                  !$OMP SIMD
+                  DO ID = SEG_LO(ISEG), SEG_HI(ISEG)
+                     WX1(ID) = (R12 * ECOS(ID) + Y12 * ESIN(ID)) * DP1
+                     WX2(ID) = (R1 * ECOS(ID) + Y1_2 * ESIN(ID)) * DP2
+                     WX3(ID) = (R2 * ECOS(ID) + Y2_3 * ESIN(ID)) * DP3
+                  END DO
                END DO
-            END DO
+            END BLOCK
          END IF
          IF (ICUR.EQ.0 .AND. .NOT.POINT_OBS) THEN
             IF (NSTATC.EQ.1 .AND. .NOT.KEEP_TRAN) THEN
@@ -3373,7 +3420,7 @@ end subroutine STRSXY
 SUBROUTINE SORDUP (         WINDOW  ,CAX     , &
    CAY     ,AC2     ,IMATRA  ,IMATDA  , &
    RDX     ,RDY     ,TRAC0   ,TRAC1   ,st_kc   ,st_cos, TESTFL, STORE_TRAN, CGO, ECOS, ESIN, USE_CACHE, &
-   UX2, UY2)
+   UX2, UY2, DIFFR)
 
 !****************************************************************
 
@@ -3393,6 +3440,7 @@ SUBROUTINE SORDUP (         WINDOW  ,CAX     , &
 
    LOGICAL, INTENT(IN) :: TESTFL
    LOGICAL, INTENT(IN), OPTIONAL :: STORE_TRAN, USE_CACHE
+   TYPE(diffraction_state_t), INTENT(IN), OPTIONAL :: DIFFR
    REAL, INTENT(IN), OPTIONAL :: CGO(MSC,MICMAX), ECOS(MDC), ESIN(MDC)
    REAL, INTENT(IN), OPTIONAL :: UX2(MCGRD), UY2(MCGRD)
    REAL, INTENT(IN) :: st_cos(MICMAX)
@@ -3590,12 +3638,12 @@ SUBROUTINE SORDUP (         WINDOW  ,CAX     , &
 !     indices first. Take the two contiguous parts in that order so each
 !     inner loop can work on several directions at once.
    IF (KSPHER.EQ.0 .AND. .NOT.(TESTFL .AND. ITEST.GE.100)) THEN
-      IF (IDIFFR.EQ.0 .AND. MDC.LE.256 .AND. &
-         PRESENT(CGO) .AND. PRESENT(ECOS) .AND. PRESENT(ESIN) .AND. &
+      IF ((IDIFFR.EQ.0 .OR. (IDIFFR.EQ.1 .AND. ICUR.EQ.0 .AND. PRESENT(DIFFR))) .AND. &
+         MDC.LE.256 .AND. PRESENT(CGO) .AND. PRESENT(ECOS) .AND. PRESENT(ESIN) .AND. &
          (ICUR.EQ.0 .OR. (PRESENT(UX2) .AND. PRESENT(UY2)))) THEN
          BLOCK
             REAL :: EX1(256), EY2(256), E12(256)
-            REAL :: C1, C2, C3, C6, C7
+            REAL :: C1, C2, C3, C6, C7, DP1, DP2, DP3, DP6, DP7
             REAL :: U12_1, U2_2, U6_6, U3_3, U7_7
             INTEGER :: NSEG, ISEG, SEG_LO(2), SEG_HI(2)
             INTEGER :: NSEG_IS, SEG_LO_IS(2), SEG_HI_IS(2), PREV_DLO, PREV_DHI, DLO_IS, DHI_IS
@@ -3618,20 +3666,33 @@ SUBROUTINE SORDUP (         WINDOW  ,CAX     , &
                END DO
             END DO
             IF (ICUR.EQ.0) THEN
+               IF (IDIFFR.EQ.1 .AND. PDIFFR(3).NE.0.) THEN
+                  DP1 = DIFFR%param(IND1)
+                  DP2 = 2.0 * DIFFR%param(IND2)
+                  DP3 = 2.0 * DIFFR%param(IND3)
+                  DP6 = 0.5 * DIFFR%param(IND6)
+                  DP7 = 0.5 * DIFFR%param(IND7)
+               ELSE
+                  DP1 = 1.0
+                  DP2 = 2.0
+                  DP3 = 2.0
+                  DP6 = 0.5
+                  DP7 = 0.5
+               END IF
                IF (KEEP_TRAN) THEN
                   DO IS = 1, WINDOW%ISSTOP
                      IF (READ_CACHE) THEN
-                        C1 = prop_cgo(IS,IND1)
-                        C2 = 2.0 * prop_cgo(IS,IND2)
-                        C3 = 2.0 * prop_cgo(IS,IND3)
-                        C6 = 0.5 * prop_cgo(IS,IND6)
-                        C7 = 0.5 * prop_cgo(IS,IND7)
+                        C1 = DP1 * prop_cgo(IS,IND1)
+                        C2 = DP2 * prop_cgo(IS,IND2)
+                        C3 = DP3 * prop_cgo(IS,IND3)
+                        C6 = DP6 * prop_cgo(IS,IND6)
+                        C7 = DP7 * prop_cgo(IS,IND7)
                      ELSE
-                        C1 = CGO(IS,1)
-                        C2 = 2.0 * CGO(IS,2)
-                        C3 = 2.0 * CGO(IS,3)
-                        C6 = 0.5 * CGO(IS,6)
-                        C7 = 0.5 * CGO(IS,7)
+                        C1 = DP1 * CGO(IS,1)
+                        C2 = DP2 * CGO(IS,2)
+                        C3 = DP3 * CGO(IS,3)
+                        C6 = DP6 * CGO(IS,6)
+                        C7 = DP7 * CGO(IS,7)
                      END IF
                      DO ISEG = 1, NSEG
                         !$OMP SIMD PRIVATE(FXY1, FXY2)
@@ -3649,17 +3710,17 @@ SUBROUTINE SORDUP (         WINDOW  ,CAX     , &
                ELSE
                   DO IS = 1, WINDOW%ISSTOP
                      IF (READ_CACHE) THEN
-                        C1 = prop_cgo(IS,IND1)
-                        C2 = 2.0 * prop_cgo(IS,IND2)
-                        C3 = 2.0 * prop_cgo(IS,IND3)
-                        C6 = 0.5 * prop_cgo(IS,IND6)
-                        C7 = 0.5 * prop_cgo(IS,IND7)
+                        C1 = DP1 * prop_cgo(IS,IND1)
+                        C2 = DP2 * prop_cgo(IS,IND2)
+                        C3 = DP3 * prop_cgo(IS,IND3)
+                        C6 = DP6 * prop_cgo(IS,IND6)
+                        C7 = DP7 * prop_cgo(IS,IND7)
                      ELSE
-                        C1 = CGO(IS,1)
-                        C2 = 2.0 * CGO(IS,2)
-                        C3 = 2.0 * CGO(IS,3)
-                        C6 = 0.5 * CGO(IS,6)
-                        C7 = 0.5 * CGO(IS,7)
+                        C1 = DP1 * CGO(IS,1)
+                        C2 = DP2 * CGO(IS,2)
+                        C3 = DP3 * CGO(IS,3)
+                        C6 = DP6 * CGO(IS,6)
+                        C7 = DP7 * CGO(IS,7)
                      END IF
                      DO ISEG = 1, NSEG
                         !$OMP SIMD PRIVATE(FXY1, FXY2)
@@ -3756,12 +3817,12 @@ SUBROUTINE SORDUP (         WINDOW  ,CAX     , &
       END DO
       RETURN
    ELSE IF (KSPHER.GT.0 .AND. .NOT.(TESTFL .AND. ITEST.GE.100) .AND. &
-      IDIFFR.EQ.0 .AND. MDC.LE.256 .AND. &
-      PRESENT(CGO) .AND. PRESENT(ECOS) .AND. PRESENT(ESIN) .AND. &
+      (IDIFFR.EQ.0 .OR. (IDIFFR.EQ.1 .AND. ICUR.EQ.0 .AND. PRESENT(DIFFR))) .AND. &
+      MDC.LE.256 .AND. PRESENT(CGO) .AND. PRESENT(ECOS) .AND. PRESENT(ESIN) .AND. &
       (ICUR.EQ.0 .OR. (PRESENT(UX2) .AND. PRESENT(UY2)))) THEN
       BLOCK
          REAL :: E12(256), E2(256), E6(256), E3(256), E7(256)
-         REAL :: C1, C2, C3, C6, C7, INV_C1, Y1_2, Y1_6, Y2_3, Y2_7
+         REAL :: C1, C2, C3, C6, C7, DP1, DP2, DP3, DP6, DP7, INV_C1, Y1_2, Y1_6, Y2_3, Y2_7
          REAL :: U12_1, U2_2, U6_6, U3_3, U7_7
          INTEGER :: NSEG, ISEG, SEG_LO(2), SEG_HI(2)
          INTEGER :: NSEG_IS, SEG_LO_IS(2), SEG_HI_IS(2), PREV_DLO, PREV_DHI, DLO_IS, DHI_IS
@@ -3791,20 +3852,33 @@ SUBROUTINE SORDUP (         WINDOW  ,CAX     , &
             END DO
          END DO
          IF (ICUR.EQ.0) THEN
+            IF (IDIFFR.EQ.1 .AND. PDIFFR(3).NE.0.) THEN
+               DP1 = DIFFR%param(IND1)
+               DP2 = 2.0 * DIFFR%param(IND2)
+               DP3 = 2.0 * DIFFR%param(IND3)
+               DP6 = 0.5 * DIFFR%param(IND6)
+               DP7 = 0.5 * DIFFR%param(IND7)
+            ELSE
+               DP1 = 1.0
+               DP2 = 2.0
+               DP3 = 2.0
+               DP6 = 0.5
+               DP7 = 0.5
+            END IF
             IF (KEEP_TRAN) THEN
                DO IS = 1, WINDOW%ISSTOP
                   IF (READ_CACHE) THEN
-                     C1 = prop_cgo(IS,IND1)
-                     C2 = 2.0 * prop_cgo(IS,IND2)
-                     C3 = 2.0 * prop_cgo(IS,IND3)
-                     C6 = 0.5 * prop_cgo(IS,IND6)
-                     C7 = 0.5 * prop_cgo(IS,IND7)
+                     C1 = DP1 * prop_cgo(IS,IND1)
+                     C2 = DP2 * prop_cgo(IS,IND2)
+                     C3 = DP3 * prop_cgo(IS,IND3)
+                     C6 = DP6 * prop_cgo(IS,IND6)
+                     C7 = DP7 * prop_cgo(IS,IND7)
                   ELSE
-                     C1 = CGO(IS,1)
-                     C2 = 2.0 * CGO(IS,2)
-                     C3 = 2.0 * CGO(IS,3)
-                     C6 = 0.5 * CGO(IS,6)
-                     C7 = 0.5 * CGO(IS,7)
+                     C1 = DP1 * CGO(IS,1)
+                     C2 = DP2 * CGO(IS,2)
+                     C3 = DP3 * CGO(IS,3)
+                     C6 = DP6 * CGO(IS,6)
+                     C7 = DP7 * CGO(IS,7)
                   END IF
                   DO ISEG = 1, NSEG
                      !$OMP SIMD PRIVATE(FXY1, FXY2)
@@ -3822,17 +3896,17 @@ SUBROUTINE SORDUP (         WINDOW  ,CAX     , &
             ELSE
                DO IS = 1, WINDOW%ISSTOP
                   IF (READ_CACHE) THEN
-                     C1 = prop_cgo(IS,IND1)
-                     C2 = 2.0 * prop_cgo(IS,IND2)
-                     C3 = 2.0 * prop_cgo(IS,IND3)
-                     C6 = 0.5 * prop_cgo(IS,IND6)
-                     C7 = 0.5 * prop_cgo(IS,IND7)
+                     C1 = DP1 * prop_cgo(IS,IND1)
+                     C2 = DP2 * prop_cgo(IS,IND2)
+                     C3 = DP3 * prop_cgo(IS,IND3)
+                     C6 = DP6 * prop_cgo(IS,IND6)
+                     C7 = DP7 * prop_cgo(IS,IND7)
                   ELSE
-                     C1 = CGO(IS,1)
-                     C2 = 2.0 * CGO(IS,2)
-                     C3 = 2.0 * CGO(IS,3)
-                     C6 = 0.5 * CGO(IS,6)
-                     C7 = 0.5 * CGO(IS,7)
+                     C1 = DP1 * CGO(IS,1)
+                     C2 = DP2 * CGO(IS,2)
+                     C3 = DP3 * CGO(IS,3)
+                     C6 = DP6 * CGO(IS,6)
+                     C7 = DP7 * CGO(IS,7)
                   END IF
                   DO ISEG = 1, NSEG
                      !$OMP SIMD PRIVATE(FXY1, FXY2)
@@ -7397,7 +7471,7 @@ SUBROUTINE STRSD_CACHED (DD      ,WINDOW  , &
    IMATLA  ,IMATDA  ,IMATUA  ,IMATRA  , &
    AC2     ,ECOS    ,ESIN    ,RDX     ,RDY     , &
    KSX     ,KSY     ,st_kc1  ,IS_REFR_MAX, ZERO_HIGH, &
-   COSCOS  ,SINCOS  ,SINSIN  ,UX2     ,UY2     ,HAS_SHEAR)
+   COSCOS  ,SINCOS  ,SINSIN  ,UX2     ,UY2     ,HAS_SHEAR, DIFFR, DIFFR_ALL5)
 
 !****************************************************************
 !
@@ -7415,7 +7489,7 @@ SUBROUTINE STRSD_CACHED (DD      ,WINDOW  , &
    USE m_propcache, ONLY: swp_refr, swp_cur_grad, swp_tan_lat_r, prop_cgo
    USE swan_stencil, ONLY: MICMAX
    USE swan_numerics, ONLY: PNUMS, PNUMS_CDD
-   USE swan_physics_selection, ONLY: ICUR
+   USE swan_physics_selection, ONLY: ICUR, IDIFFR, PDIFFR
    USE swan_computational_grid, ONLY: MCGRD
    USE swan_spectral_grid, ONLY: MSC, MDC, spectral_window_t
    USE swan_spherical_geometry, ONLY: KSPHER
@@ -7429,13 +7503,15 @@ SUBROUTINE STRSD_CACHED (DD      ,WINDOW  , &
    REAL, INTENT(IN) :: RDX(MICMAX), RDY(MICMAX)
    REAL, INTENT(INOUT) :: IMATLA(MDC,MSC), IMATDA(MDC,MSC), IMATUA(MDC,MSC), IMATRA(MDC,MSC)
    REAL, INTENT(IN), OPTIONAL :: COSCOS(MDC), SINCOS(MDC), SINSIN(MDC), UX2(MCGRD), UY2(MCGRD)
-   LOGICAL, INTENT(IN), OPTIONAL :: HAS_SHEAR
+   LOGICAL, INTENT(IN), OPTIONAL :: HAS_SHEAR, DIFFR_ALL5
+   TYPE(diffraction_state_t), INTENT(IN), OPTIONAL :: DIFFR
 
    INTEGER :: IS, IS_MAX, DLO, DHI, ND, K, NSEG, ISEG, IDFIRST(2), IDLAST(2)
    INTEGER :: IIDM, IIDP, OFF, LEN_SEG, ID, PREV_DLO, PREV_DHI
-   LOGICAL :: FULL_SECT, POS, NEG, DO_SHEAR, USE_CUR_CAD
+   LOGICAL :: FULL_SECT, POS, NEG, DO_SHEAR, USE_CUR_CAD, DO_DIFFR, ALL5_OK
    REAL :: PNH, PN1, PN2, RDX1_H, RDX2_H, RDY1_H, RDY2_H
    REAL :: DXI, DETA, RX, RY, RC, TANR, CG_TANR, C1, C2
+   REAL :: DPAR, DPX, DPY, DP_PROP, A_SIN, A_COS, CG1
    REAL :: DXI_UX, DETA_UX, DXI_UY, DETA_UY, DUXDX, DUXDY, DUYDX, DUYDY, UX1, UY1
    REAL :: ECOS_LOC(0:257), ESIN_LOC(0:257)
    REAL :: CURA_FULL(256), CURB_FULL(256), CURC_FULL(256), CURS_FULL(256)
@@ -7453,6 +7529,20 @@ SUBROUTINE STRSD_CACHED (DD      ,WINDOW  , &
    DO_SHEAR = .FALSE.
    IF (PRESENT(HAS_SHEAR)) DO_SHEAR = HAS_SHEAR
    USE_CUR_CAD = KSPHER.GT.0 .AND. ICUR.EQ.1
+   DO_DIFFR = IDIFFR.EQ.1 .AND. ICUR.EQ.0 .AND. PRESENT(DIFFR)
+   ALL5_OK  = .TRUE.
+   IF (PRESENT(DIFFR_ALL5)) ALL5_OK = DIFFR_ALL5
+   IF (DO_DIFFR) THEN
+      DPAR = DIFFR%param(st_kc1)
+      IF (ALL5_OK) THEN
+         DPX = DIFFR%dpardx(st_kc1)
+         DPY = DIFFR%dpardy(st_kc1)
+      ELSE
+         DPX = 0.
+         DPY = 0.
+      END IF
+      DP_PROP = MERGE(DPAR, 1., PDIFFR(3).NE.0.)
+   END IF
 
    IF (IS_MAX.GT.0) THEN
       PNH = 1. / (2. * DD)
@@ -7553,7 +7643,16 @@ SUBROUTINE STRSD_CACHED (DD      ,WINDOW  , &
             RX   = RDX1_H * DXI + RDX2_H * DETA
             RY   = RDY1_H * DXI + RDY2_H * DETA
 
-            IF (KSPHER.GT.0) THEN
+            IF (DO_DIFFR) THEN
+               CG1   = prop_cgo(IS, st_kc1)
+               A_SIN = DPAR * (RC * RX) - DPX * CG1
+               A_COS = DPAR * (RC * RY) - DPY * CG1
+               IF (KSPHER.GT.0) A_COS = A_COS + (DP_PROP * CG1) * TANR
+               !$OMP SIMD
+               DO K = 0, ND + 1
+                  C_LOC(K) = ESIN_LOC(K) * A_SIN - ECOS_LOC(K) * A_COS
+               END DO
+            ELSE IF (KSPHER.GT.0) THEN
                CG_TANR = prop_cgo(IS, st_kc1)
                IF (DO_SHEAR) THEN
                   !$OMP SIMD
@@ -7679,7 +7778,16 @@ SUBROUTINE STRSD_CACHED (DD      ,WINDOW  , &
             RX   = RDX1_H * DXI + RDX2_H * DETA
             RY   = RDY1_H * DXI + RDY2_H * DETA
 
-            IF (KSPHER.GT.0) THEN
+            IF (DO_DIFFR) THEN
+               CG1   = prop_cgo(IS, st_kc1)
+               A_SIN = DPAR * (RC * RX) - DPX * CG1
+               A_COS = DPAR * (RC * RY) - DPY * CG1
+               IF (KSPHER.GT.0) A_COS = A_COS + (DP_PROP * CG1) * TANR
+               !$OMP SIMD
+               DO K = 0, ND + 1
+                  C_LOC(K) = ESIN_LOC(K) * A_SIN - ECOS_LOC(K) * A_COS
+               END DO
+            ELSE IF (KSPHER.GT.0) THEN
                CG_TANR = prop_cgo(IS, st_kc1)
                IF (DO_SHEAR) THEN
                   !$OMP SIMD
@@ -9069,7 +9177,7 @@ SUBROUTINE SWP_CACHE_PREPARE ( KGRPNT, XCGRID, YCGRID, DEP1, DEP2, UX2, UY2, CRO
       PNUMS, PNUMS_GRADK, PNUMS_LCTON, PNUMS_LCTFRQ, PNUMS_LCTPP, PNUMS_LCTCON, &
       PNUMS_LCSON, PNUMS_SCHEMEFR
    USE swan_propagation_scheme, ONLY: PROPSC, PROPFL
-   USE swan_physics_selection, ONLY: ICUR, IDIFFR, IREFR, ITFRE, IQCM, IGEN, IMUD
+   USE swan_physics_selection, ONLY: ICUR, IDIFFR, PDIFFR, IDIFFR, IREFR, ITFRE, IQCM, IGEN, IMUD
    USE swan_physical_settings, ONLY: DEPMIN
    USE swan_computational_grid, ONLY: MXC, MYC, MCGRD, ONED
    USE swan_spectral_grid, ONLY: MSC, MDC, FULCIR
@@ -9154,7 +9262,8 @@ SUBROUTINE SWP_CACHE_PREPARE ( KGRPNT, XCGRID, YCGRID, DEP1, DEP2, UX2, UY2, CRO
 !     - Skip single-iteration stationary or DYNDEP steps where the cache
 !       would be built for only one iteration.
    IF (.NOT.prop_cache_valid) RETURN
-   IF (IDIFFR.NE.0 .OR. ICUR.LT.0 .OR. ICUR.GT.1) RETURN
+   IF (IDIFFR.LT.0 .OR. IDIFFR.GT.1 .OR. ICUR.LT.0 .OR. ICUR.GT.1) RETURN
+   IF (IDIFFR.EQ.1 .AND. (ICUR.NE.0 .OR. PROPSC.EQ.3)) RETURN
    IF (ICUR.EQ.1 .AND. LSETUP.GT.0) RETURN
    IF (IQCM.NE.0 .OR. IGEN.EQ.4 .OR. NPTST.NE.0 .OR. PROPSC.LT.1 .OR. PROPSC.GT.3) RETURN
    IF (.NOT.FULCIR .OR. ONED .OR. KREPTX.NE.0 .OR. MDC.GT.256) RETURN
@@ -11539,5 +11648,458 @@ SUBROUTINE DIFPAR( AC2   , SPCSIG, KGRPNT, DEP2  , DIFFR , &
 !     End of subroutine DIFPAR
    RETURN
 end subroutine DIFPAR
+
+!****************************************************************
+!
+SUBROUTINE DIFPAR_IN_PARALLEL( AC2   , SPCSIG, KGRPNT, DEP2  , DIFFR , &
+   CROSS , XCGRID, YCGRID, XYTST )
+!
+!****************************************************************
+!
+!     Parallel variant of DIFPAR called by all threads of SWCOMP's
+!     persistent OpenMP team. Reuses persistent module workspace and
+!     m_propcache dispersion tables; X- and Y-connection Laplacian loops
+!     are parallelized over independent rows and columns so results are
+!     bit-for-bit identical across all thread counts.
+
+   USE swan_service_interfaces, ONLY: STRACE, EQREAL, STPNOW
+   USE swan_sweep_exchange_backend, ONLY: exchange_swan_field
+   USE swan_wave_physics, ONLY: KSCIP1
+   USE m_propcache, ONLY: prop_cache_valid, prop_imud_cached, &
+      prop_grav_cached, prop_kwave, prop_cgo, prop_dep
+   USE swan_coordinate_offset
+   USE swan_computational_grid_kind
+   USE swan_physics_selection
+   USE swan_numerics
+   USE swan_physical_settings
+   USE swan_computational_grid
+   USE swan_spectral_grid
+   USE swan_math_constants
+   USE swan_test_output
+   USE swan_spherical_geometry
+   USE swan_diagnostics_level
+   USE swan_io_units
+   USE M_PARALL
+
+   IMPLICIT NONE(TYPE, EXTERNAL)
+
+   TYPE(diffraction_state_t), INTENT(INOUT) :: DIFFR
+   INTEGER, INTENT(IN)    :: KGRPNT(MXC,MYC)
+   REAL   , INTENT(IN)    :: SPCSIG(MSC)
+   REAL   , INTENT(INOUT) :: AC2(MDC,MSC,MCGRD)
+   REAL   , INTENT(IN)    :: DEP2(MCGRD)
+   INTEGER, INTENT(IN)    :: CROSS(2,MCGRD)
+   REAL   , INTENT(IN)    :: XCGRID(MXC,MYC)
+   REAL   , INTENT(IN)    :: YCGRID(MXC,MYC)
+   INTEGER, INTENT(IN)    :: XYTST(*)
+
+   INTEGER, SAVE :: IENT = 0
+   INTEGER :: IS, ID, ISM, IX, IY, IND, INDL, INDR, INDB, INDT
+   INTEGER :: IX1, IX2, IY1, IY2, IXB, IXE, IYB, IYE
+   INTEGER :: MXCL, MYCL, IXX, IYY, IXXL, IXXR, IYYB, IYYT
+   REAL    :: CETAIL, PPTAIL, CKTAIL, SIG2_DD
+   REAL    :: ETOT, EKTOTL, ECGTOT, TMP, ESUM
+   REAL    :: EAD, TMP_X, TMP_Y, CSLAT, DXLOC, DYLOC, D_PREV
+   REAL    :: KLOC(MSC), CGLOC(MSC)
+   LOGICAL :: NOOBST, USE_PC, CACHE_HIT, HAS_TAIL, RESIZE_EN, RESIZE_ENTMP
+
+   !$OMP MASTER
+   IF (LTRACE) CALL STRACE (IENT,'DIFPAR')
+   !$OMP END MASTER
+
+   IX1 = 1
+   IF (.NOT.LMXF) IX1 = 1+IHALOX
+   IX2 = MXC
+   IF (.NOT.LMXL) IX2 = MXC-IHALOX
+   IY1 = 1
+   IF (.NOT.LMYF) IY1 = 1+IHALOY
+   IY2 = MYC
+   IF (.NOT.LMYL) IY2 = MYC-IHALOY
+   MXCL = IX2 - IX1 + 1
+   MYCL = IY2 - IY1 + 1
+
+   !$OMP MASTER
+   RESIZE_EN = .NOT.ALLOCATED(difpar_en)
+   IF (.NOT.RESIZE_EN) RESIZE_EN = SIZE(difpar_en).LT.MCGRD
+   IF (RESIZE_EN) THEN
+      IF (ALLOCATED(difpar_en)) DEALLOCATE(difpar_en, difpar_lape, difpar_denom, difpar_k, difpar_cg)
+      ALLOCATE(difpar_en(MCGRD), difpar_lape(MCGRD), difpar_denom(MCGRD), &
+         difpar_k(MCGRD), difpar_cg(MCGRD))
+   END IF
+   RESIZE_ENTMP = .NOT.ALLOCATED(difpar_entmp)
+   IF (.NOT.RESIZE_ENTMP) THEN
+      RESIZE_ENTMP = UBOUND(difpar_entmp,1).LT.MXCL+1 .OR. UBOUND(difpar_entmp,2).LT.MYCL+1
+   END IF
+   IF (RESIZE_ENTMP) THEN
+      IF (ALLOCATED(difpar_entmp)) DEALLOCATE(difpar_entmp)
+      ALLOCATE(difpar_entmp(0:MXCL+1, 0:MYCL+1))
+   END IF
+   difpar_k(1)  = 10.
+   difpar_cg(1) = 0.
+   difpar_en(1) = 0.
+   !$OMP END MASTER
+   !$OMP BARRIER
+
+   USE_PC = prop_cache_valid .AND. IMUD.EQ.0 .AND. &
+      prop_imud_cached.EQ.0 .AND. prop_grav_cached.EQ.GRAV .AND. &
+      ALLOCATED(prop_kwave) .AND. ALLOCATED(prop_cgo) .AND. ALLOCATED(prop_dep)
+   IF (USE_PC) THEN
+      USE_PC = (SIZE(prop_kwave,1).EQ.MSC .AND. SIZE(prop_kwave,2).EQ.MCGRD .AND. &
+         SIZE(prop_cgo,1).EQ.MSC .AND. SIZE(prop_cgo,2).EQ.MCGRD .AND. &
+         SIZE(prop_dep).EQ.MCGRD)
+   END IF
+
+   HAS_TAIL = (MSC .GT. 3)
+   IF (HAS_TAIL) THEN
+      PPTAIL = PWTAIL(1) - 1.
+      CETAIL = 1. / (PPTAIL * (1. + PPTAIL * (FRINTH-1.)))
+      PPTAIL = PWTAIL(1) - 1. - 2.
+      CKTAIL = 1. / (PPTAIL * (1. + PPTAIL * (FRINTH-1.)))
+   END IF
+
+   D_PREV = -1.
+   !$OMP DO SCHEDULE(STATIC)
+   DO IND = 2, MCGRD
+      IF (DEP2(IND).GE.DEPMIN) THEN
+         CACHE_HIT = .FALSE.
+         IF (USE_PC) CACHE_HIT = (DEP2(IND).EQ.prop_dep(IND))
+         EAD = 0.
+         IF (CACHE_HIT) THEN
+            ETOT   = 0.
+            EKTOTL = 0.
+            ECGTOT = 0.
+            DO IS = 1, MSC
+               ESUM = 0.
+               !$OMP SIMD REDUCTION(+:ESUM)
+               DO ID = 1, MDC
+                  ESUM = ESUM + AC2(ID,IS,IND)
+               END DO
+               SIG2_DD = DDIR * SPCSIG(IS)**2
+               EAD     = ESUM * SIG2_DD
+               ETOT    = ETOT   + EAD
+               EKTOTL  = EKTOTL + prop_kwave(IS,IND) * EAD
+               ECGTOT  = ECGTOT + prop_cgo(IS,IND)   * EAD
+            END DO
+         ELSE
+            IF (DEP2(IND).NE.D_PREV) THEN
+               CALL KSCIP1( MSC, SPCSIG, DEP2(IND), KLOC, CGLOC )
+               D_PREV = DEP2(IND)
+            END IF
+            ETOT   = 0.
+            EKTOTL = 0.
+            ECGTOT = 0.
+            DO IS = 1, MSC
+               ESUM = 0.
+               !$OMP SIMD REDUCTION(+:ESUM)
+               DO ID = 1, MDC
+                  ESUM = ESUM + AC2(ID,IS,IND)
+               END DO
+               SIG2_DD = DDIR * SPCSIG(IS)**2
+               EAD     = ESUM * SIG2_DD
+               ETOT    = ETOT   + EAD
+               EKTOTL  = EKTOTL + KLOC(IS)  * EAD
+               ECGTOT  = ECGTOT + CGLOC(IS) * EAD
+            END DO
+         END IF
+         ETOT   = FRINTF * ETOT
+         EKTOTL = FRINTF * EKTOTL
+         ECGTOT = FRINTF * ECGTOT
+         IF (HAS_TAIL) THEN
+            ETOT   = ETOT   + CETAIL * EAD
+            EKTOTL = EKTOTL + CKTAIL * EAD
+            ECGTOT = ECGTOT + CKTAIL * EAD
+         END IF
+         IF (ETOT.LE.0.) THEN
+            difpar_k(IND)  = 10.
+            difpar_cg(IND) = 0.
+            difpar_en(IND) = 0.
+         ELSE
+            difpar_k(IND)  = EKTOTL / ETOT
+            difpar_cg(IND) = ECGTOT / ETOT
+            difpar_en(IND) = MAX(ETOT, 1.E-8)
+         END IF
+      ELSE
+         difpar_k(IND)  = 10.
+         difpar_cg(IND) = 0.
+         difpar_en(IND) = 0.
+      END IF
+   END DO
+   !$OMP END DO
+
+!     --- smoothing filter on energy field
+   IXB = MAX(IX1-1, 1)
+   IXE = MIN(IX2+1, MXC)
+   IYB = MAX(IY1-1, 1)
+   IYE = MIN(IY2+1, MYC)
+   TMP = PDIFFR(1)
+   DO ISM = 1, INT(PDIFFR(2))
+      !$OMP DO SCHEDULE(STATIC)
+      DO IY = 0, MYCL+1
+         difpar_entmp(0:MXCL+1, IY) = 0.
+      END DO
+      !$OMP END DO
+      !$OMP DO SCHEDULE(STATIC)
+      DO IY = IYB, IYE
+         DO IX = IXB, IXE
+            difpar_entmp(IX-IX1+1, IY-IY1+1) = difpar_en(KGRPNT(IX,IY))
+         END DO
+      END DO
+      !$OMP END DO
+      !$OMP DO SCHEDULE(STATIC)
+      DO IY = 1, MYCL
+         IYY  = IY + IY1 - 1
+         IYYB = MAX(IYY-1, 1)
+         IYYT = MIN(IYY+1, MYC)
+         DO IX = 1, MXCL
+            IXX  = IX + IX1 - 1
+            IXXL = MAX(IXX-1, 1)
+            IXXR = MIN(IXX+1, MXC)
+            IND  = KGRPNT(IXX,  IYY)
+            IF (DEP2(IND).LE.DEPMIN) CYCLE
+            INDL = KGRPNT(IXXL, IYY)
+            INDR = KGRPNT(IXXR, IYY)
+            INDB = KGRPNT(IXX,  IYYB)
+            INDT = KGRPNT(IXX,  IYYT)
+            EAD  = difpar_entmp(IX, IY)
+            IF (NUMOBS.EQ.0) THEN
+               NOOBST = .TRUE.
+            ELSE
+               NOOBST = (CROSS(1,IND).EQ.0)
+            END IF
+            IF (NOOBST .AND. DEP2(INDL).GT.DEPMIN .AND. &
+                (.NOT.LMXF.OR.IX.NE.1) .AND. (.NOT.LMYF.OR.IY.NE.1)) THEN
+               difpar_en(IND) = EAD - TMP*(EAD - difpar_entmp(IX-1, IY))
+            END IF
+            IF (NUMOBS.EQ.0) THEN
+               NOOBST = .TRUE.
+            ELSE
+               NOOBST = (CROSS(1,INDR).EQ.0)
+            END IF
+            IF (NOOBST .AND. DEP2(INDR).GT.DEPMIN .AND. &
+                (.NOT.LMXL.OR.IX.NE.MXCL) .AND. (.NOT.LMYF.OR.IY.NE.1)) THEN
+               difpar_en(IND) = difpar_en(IND) - TMP*(EAD - difpar_entmp(IX+1, IY))
+            END IF
+            IF (NUMOBS.EQ.0) THEN
+               NOOBST = .TRUE.
+            ELSE
+               NOOBST = (CROSS(2,IND).EQ.0)
+            END IF
+            IF (NOOBST .AND. DEP2(INDB).GT.DEPMIN .AND. &
+                (.NOT.LMYF.OR.IY.NE.1) .AND. (.NOT.LMXF.OR.IX.NE.1)) THEN
+               difpar_en(IND) = difpar_en(IND) - TMP*(EAD - difpar_entmp(IX, IY-1))
+            END IF
+            IF (NUMOBS.EQ.0) THEN
+               NOOBST = .TRUE.
+            ELSE
+               NOOBST = (CROSS(2,INDT).EQ.0)
+            END IF
+            IF (NOOBST .AND. DEP2(INDT).GT.DEPMIN .AND. &
+                (.NOT.LMYL.OR.IY.NE.MYCL) .AND. (.NOT.LMXF.OR.IX.NE.1)) THEN
+               difpar_en(IND) = difpar_en(IND) - TMP*(EAD - difpar_entmp(IX, IY+1))
+            END IF
+         END DO
+      END DO
+      !$OMP END DO
+      !$OMP MASTER
+      CALL exchange_swan_field(difpar_en(1:MCGRD), KGRPNT)
+      !$OMP END MASTER
+      !$OMP BARRIER
+      IF (STPNOW()) RETURN
+   END DO
+
+!     --- transform energy density to amplitude and zero accumulators
+   !$OMP DO SCHEDULE(STATIC)
+   DO IND = 1, MCGRD
+      difpar_en(IND)       = SQRT(MAX(difpar_en(IND), 0.))
+      difpar_denom(IND)    = 0.
+      difpar_lape(IND)     = 0.
+      diffr%dpardx(IND)    = 0.
+      diffr%dpardy(IND)    = 0.
+   END DO
+   !$OMP END DO
+
+!     --- X-connections: parallel over independent rows IY (zero write conflicts)
+   !$OMP DO SCHEDULE(STATIC)
+   DO IY = IY1, IY2
+      DO IX = MAX(IX1,2), MIN(IX2+1,MXC)
+         IND  = KGRPNT(IX,   IY)
+         INDL = KGRPNT(IX-1, IY)
+         IF (DEP2(IND).LE.DEPMIN .OR. DEP2(INDL).LE.DEPMIN) CYCLE
+         IF (NUMOBS.NE.0) THEN
+            IF (CROSS(1,IND).NE.0) CYCLE
+         END IF
+         IF ( OPTG.EQ.1 ) THEN
+            DXLOC = DX
+            DYLOC = DY
+         ELSE IF ( OPTG.EQ.3 ) THEN
+            DXLOC = XCGRID(IX,IY) - XCGRID(IX-1,IY)
+            IF (LMYF .AND. IY.EQ.1) THEN
+               DYLOC = YCGRID(IX,IY+1) - YCGRID(IX,IY)
+            ELSE IF (LMYL .AND. IY.EQ.MYC) THEN
+               DYLOC = YCGRID(IX,IY) - YCGRID(IX,IY-1)
+            ELSE
+               DYLOC = 0.5*(YCGRID(IX,IY+1) - YCGRID(IX,IY-1))
+            END IF
+         END IF
+         IF ( KSPHER.GT.0 ) THEN
+            CSLAT = COS(DEGRAD*(YOFFS+YCGRID(IX,IY)))
+            DXLOC = DXLOC * LENDEG * CSLAT
+            DYLOC = DYLOC * LENDEG
+         END IF
+         DXLOC = ABS(DXLOC)
+         DYLOC = ABS(DYLOC)
+         IF (EQREAL(DXLOC,0.)) DXLOC = 0.01
+         IF (EQREAL(DYLOC,0.)) DYLOC = 0.01
+         TMP = 0.5*(difpar_cg(INDL)/difpar_k(INDL) + difpar_cg(IND)/difpar_k(IND)) * &
+            DYLOC * (difpar_en(IND) - difpar_en(INDL)) / DXLOC
+         EAD = DXLOC * DYLOC * difpar_en(IND) * difpar_cg(IND) * difpar_k(IND)
+         difpar_lape(INDL) = difpar_lape(INDL) + TMP
+         difpar_lape(IND)  = difpar_lape(IND)  - TMP
+         difpar_denom(IND) = difpar_denom(IND) + EAD
+      END DO
+   END DO
+   !$OMP END DO
+
+!     --- Y-connections: parallel over independent columns IX (zero write conflicts)
+   !$OMP DO SCHEDULE(STATIC)
+   DO IX = IX1, IX2
+      DO IY = MAX(IY1,2), MIN(IY2+1,MYC)
+         IND  = KGRPNT(IX, IY)
+         INDB = KGRPNT(IX, IY-1)
+         IF (DEP2(IND).LE.DEPMIN .OR. DEP2(INDB).LE.DEPMIN) CYCLE
+         IF (NUMOBS.NE.0) THEN
+            IF (CROSS(2,IND).NE.0) CYCLE
+         END IF
+         IF ( OPTG.EQ.1 ) THEN
+            DXLOC = DX
+            DYLOC = DY
+         ELSE IF ( OPTG.EQ.3 ) THEN
+            DYLOC = YCGRID(IX,IY) - YCGRID(IX,IY-1)
+            IF (LMXF .AND. IX.EQ.1) THEN
+               DXLOC = XCGRID(IX+1,IY) - XCGRID(IX,IY)
+            ELSE IF (LMXL .AND. IX.EQ.MXC) THEN
+               DXLOC = XCGRID(IX,IY) - XCGRID(IX-1,IY)
+            ELSE
+               DXLOC = 0.5*(XCGRID(IX+1,IY) - XCGRID(IX-1,IY))
+            END IF
+         END IF
+         IF ( KSPHER.GT.0 ) THEN
+            CSLAT = COS(DEGRAD*(YOFFS+YCGRID(IX,IY)))
+            DXLOC = DXLOC * LENDEG * CSLAT
+            DYLOC = DYLOC * LENDEG
+         END IF
+         DXLOC = ABS(DXLOC)
+         DYLOC = ABS(DYLOC)
+         IF (EQREAL(DXLOC,0.)) DXLOC = 0.01
+         IF (EQREAL(DYLOC,0.)) DYLOC = 0.01
+         TMP = 0.5*(difpar_cg(INDB)/difpar_k(INDB) + difpar_cg(IND)/difpar_k(IND)) * &
+            DXLOC * (difpar_en(IND) - difpar_en(INDB)) / DYLOC
+         EAD = DXLOC * DYLOC * difpar_en(IND) * difpar_cg(IND) * difpar_k(IND)
+         difpar_lape(INDB) = difpar_lape(INDB) + TMP
+         difpar_lape(IND)  = difpar_lape(IND)  - TMP
+         difpar_denom(IND) = difpar_denom(IND) + EAD
+      END DO
+   END DO
+   !$OMP END DO
+
+!     --- diffraction coefficient
+   !$OMP DO SCHEDULE(STATIC)
+   DO IND = 1, MCGRD
+      IF ( difpar_denom(IND).GT.0.0 ) THEN
+         TMP = 2. * difpar_lape(IND) / difpar_denom(IND)
+      ELSE
+         TMP = 0.
+      END IF
+      IF (TMP.LT.-1.) THEN
+         diffr%param(IND) = 0.
+      ELSE
+         diffr%param(IND) = SQRT(1. + TMP)
+      END IF
+   END DO
+   !$OMP END DO
+   !$OMP MASTER
+   CALL exchange_swan_field(diffr%param(:), KGRPNT)
+   !$OMP END MASTER
+   !$OMP BARRIER
+   IF (STPNOW()) RETURN
+
+!     --- spatial derivatives of diffr%param (X then Y, parallel over rows IY)
+   !$OMP DO SCHEDULE(STATIC)
+   DO IY = IY1, IY2
+      DO IX = MAX(IX1,2), MIN(IX2,MXC-1)
+         IND  = KGRPNT(IX,   IY)
+         INDL = KGRPNT(IX-1, IY)
+         INDR = KGRPNT(IX+1, IY)
+         IF (DEP2(IND).LE.DEPMIN .OR. DEP2(INDL).LE.DEPMIN .OR. DEP2(INDR).LE.DEPMIN) CYCLE
+         IF (NUMOBS.NE.0) THEN
+            IF (CROSS(1,IND).NE.0) CYCLE
+         END IF
+         IF ( OPTG.EQ.1 ) THEN
+            DXLOC = DX
+         ELSE IF ( OPTG.EQ.3 ) THEN
+            DXLOC = 0.5*(XCGRID(IX+1,IY) - XCGRID(IX-1,IY))
+         END IF
+         IF ( KSPHER.GT.0 ) THEN
+            CSLAT = COS(DEGRAD*(YOFFS+YCGRID(IX,IY)))
+            DXLOC = DXLOC * LENDEG * CSLAT
+         END IF
+         DXLOC = ABS(DXLOC)
+         IF (EQREAL(DXLOC,0.)) DXLOC = 0.01
+         diffr%dpardx(IND) = diffr%dpardx(IND) + (diffr%param(INDR) - diffr%param(INDL))/(2.*DXLOC)
+      END DO
+   END DO
+   !$OMP END DO
+
+   !$OMP DO SCHEDULE(STATIC)
+   DO IY = MAX(IY1,2), MIN(IY2,MYC-1)
+      DO IX = IX1, IX2
+         IND  = KGRPNT(IX, IY)
+         INDB = KGRPNT(IX, IY-1)
+         INDT = KGRPNT(IX, IY+1)
+         IF (DEP2(IND).LE.DEPMIN .OR. DEP2(INDB).LE.DEPMIN .OR. DEP2(INDT).LE.DEPMIN) CYCLE
+         IF (NUMOBS.NE.0) THEN
+            IF (CROSS(2,IND).NE.0) CYCLE
+         END IF
+         IF ( OPTG.EQ.1 ) THEN
+            DYLOC = DY
+         ELSE IF ( OPTG.EQ.3 ) THEN
+            DYLOC = 0.5*(YCGRID(IX,IY+1) - YCGRID(IX,IY-1))
+         END IF
+         IF ( KSPHER.GT.0 ) DYLOC = DYLOC * LENDEG
+         DYLOC = ABS(DYLOC)
+         IF (EQREAL(DYLOC,0.)) DYLOC = 0.01
+         diffr%dpardy(IND) = diffr%dpardy(IND) + (diffr%param(INDT) - diffr%param(INDB))/(2.*DYLOC)
+      END DO
+   END DO
+   !$OMP END DO
+
+   IF ( OPTG.EQ.1 ) THEN
+      !$OMP DO SCHEDULE(STATIC)
+      DO IND = 1, MCGRD
+         TMP_X = diffr%dpardx(IND)
+         TMP_Y = diffr%dpardy(IND)
+         diffr%dpardx(IND) = COSPC * TMP_X - SINPC * TMP_Y
+         diffr%dpardy(IND) = SINPC * TMP_X + COSPC * TMP_Y
+      END DO
+      !$OMP END DO
+   END IF
+
+   !$OMP MASTER
+   IF (NPTST .GT. 0) THEN
+      WRITE (PRTEST, "(' test DIFPAR, IDIFFR=',I1, /, '     ampl        laplacian ', '     difpar      @/@x         @/@y')") IDIFFR
+      DO IS = 1, NPTST
+         IX  = XYTST(2*IS-1)
+         IY  = XYTST(2*IS)
+         IND = KGRPNT(IX,IY)
+         WRITE (PRTEST, "(10(1X,E12.4))") difpar_en(IND), difpar_lape(IND), &
+            diffr%param(IND), &
+            diffr%dpardx(IND), diffr%dpardy(IND)
+      END DO
+   END IF
+   !$OMP END MASTER
+   !$OMP BARRIER
+
+   RETURN
+end subroutine DIFPAR_IN_PARALLEL
 
 end module swan_propagation
