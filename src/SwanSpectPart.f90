@@ -1903,7 +1903,11 @@ SUBROUTINE PTMEAN ( NPI, IMO, ZP, DEPTH, UABS, UDIR, WN, &
             IS     = 0
             RD     = MAX ( 0., RD+1. )
          END IF
-         FCDIR(ITH) = RD*SPCSIG(IS+1) + (1.-RD)*SPCSIG(IS)
+         IF (IS.EQ.0) THEN
+            FCDIR(ITH) = SPCSIG(1)
+         ELSE
+            FCDIR(ITH) = RD*SPCSIG(IS+1) + (1.-RD)*SPCSIG(IS)
+         END IF
       END IF
    END DO
 
@@ -2087,7 +2091,12 @@ SUBROUTINE PTMEAN_WS ( NPI, IMO, ZP, DEPTH, UABS, UDIR, WN, &
             IS = 0
             RD = MAX ( 0., RD + 1. )
          END IF
-         WS%fcdir(ITH) = RD*SPCSIG(IS+1) + (1. - RD)*SPCSIG(IS)
+!        as in PTMEAN: a cutoff below the first frequency is that frequency
+         IF ( IS .EQ. 0 ) THEN
+            WS%fcdir(ITH) = SPCSIG(1)
+         ELSE
+            WS%fcdir(ITH) = RD*SPCSIG(IS+1) + (1. - RD)*SPCSIG(IS)
+         END IF
       END IF
    END DO
 

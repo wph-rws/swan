@@ -169,3 +169,10 @@ def test_st6_tail_can_exceed_one_hundred_frequencies(tmp_path: Path):
                                          "CIRCLE 36 0.03 1.0 60")
     height = _run(tmp_path / "st6_tail", deck)
     assert max(height) > 1.0
+
+
+def test_partition_cutoff_stays_within_frequency_grid(tmp_path: Path):
+    deck = SD.nonstationary(output=SD.OUTPUT_PARTITIONS)
+    height = _run(tmp_path / "parts", deck)
+    assert max(height) > 1.0
+    assert (tmp_path / "parts" / "parts.blk").stat().st_size > 0
