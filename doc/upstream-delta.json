@@ -17,10 +17,11 @@
     "S&L direction weights": "Without a current, SANDL projects the spatial stencil weights onto the wave directions once per point and reuses them for all frequencies, including when the transport budget is read. This groups the same multiplications and additions in a different order. Against commit 52270ec, with gfortran 16.2 at -O3, the regular nonstationary example changes by up to 1 mm in printed Hsig over 1617 wet values (0.085 mm rms), and up to 0.0043 s in Tm01 at its output point.",
     "settled points left out (FREEZE)": "A stationary computation leaves a grid point out of the next iteration when its significant wave height, and that of its eight neighbours, changed by less than 1E-4 (relative) in the last one; every fifth iteration computes all points (NUMERIC ... FREEZE, on by default; FREEZE 0 switches it off). This is a choice for speed, not the repair of a bug: on the operational so-rp deck, under Windows on the performance cores, the run takes 2.3% less time on one worker and 2.6% on two (beyond the spread of the runs) and as much as without it on four and six, with the same 38 iterations; Hs moves by 0.21 mm rms (at most 4 mm) against a run without it, while that run lies 31 mm rms from a run of 80 iterations. Among the example decks it changes setup1d (Hs by at most 0.08 mm, set-up by 2 micrometre) and the last digits of current_box, setup2d, spherical and voordelta, which already differed for other reasons. Measured on 22 November 2026, gfortran 16.2 at -O3, against upstream 43e9bbb.",
     "spectral systems with a current on one packed block (SWSIP)": "With a current or a time-varying depth SWSIP solves the action balance in spectral space at every grid point. The fork solved it with vectorised line-Jacobi sweeps on a packed block only when every frequency had the same range of directions; with a current that held at about one point in ten, and the rest went through the scalar SIP of upstream. Now the block covers the ranges of all frequencies together, and a direction outside the range of its own frequency is a row that keeps its action density, which is how SIP treats it as well; only a range that is the full circle, a single direction or empty still goes to SIP. SOLPRE no longer fills the matrix outside the ranges before SWSIP, which reads only inside them. Both solvers stop when the residual is below [eps2] of SIGIMPL, at different points within that margin. This is a choice for speed, not the repair of a bug: on the test model sphys with a current added (doc/measurements/current_decks.py) the solver counts 38% fewer instructions in callgrind (2.5E9 against 4.0E9). Measured on 24 November 2026 with gfortran 16.2 at -O3 against the commit before (5e8ab66): on that deck, stopping on its own criterion after 14 iterations as before, Hs differs by up to 1.4 mm (rms 0.2 mm) and Tm01 by up to 0.008 s; against the same deck solved with SIGIMPL EPS2=1E-7 the fork lies 1.7 mm (rms 0.21 mm) away and the commit before 2.4 mm (rms 0.19 mm). Among the example decks it changes one of the 77 values of Tm01 in current_box, by 0.001 s; the analytical test examples/current_gradient stays within 0.5% of theory in Hs.",
-    "one cheaper iteration for BSBT and S&L": "Commit 5e6a049 makes an iteration cheaper: STRSXY and SANDL add the time term in single precision, the precision of the matrix; STRSXY forms the direction weights once per point visit when there is no current; SINTGRL sums the action over the directions in eight partial sums in a fixed order; SBOT forms the friction factor of all frequencies in one loop; and SWSIP forms its norms in other places. The same formulas are added in another order, and the time term is no longer formed in double precision, so the output moves by more than rounding. Measured on 28 November 2026 with gfortran 16.2 at -O3, serial, between 70e397a (the last measurement of this manifest) and 5e6a049; the three source commits in between change no output file of these decks. On 21 of the 30 decks that changed, Hs moves by at most 0.3 mm. More on: voordelta 4.2 mm (rms 0.13 mm; Dir up to 5.5 degrees, only at points with 1 to 7 cm of waves); quad_full 3.8 mm (rms 1.4 mm), where the same deck moves 37 mm when it runs twice its iterations; quad_mdia 1.4 mm; st6_testpoints 1.4 mm; quad_dia2 1.2 mm; quad_dia3 1.0 mm; spherical and nonstationary_regular 1 mm in printed Hs, the last also 0.026 s in Tm02; and src_nowcap 13 cm (rms 9 cm), with 34 iterations instead of 30. src_nowcap has no whitecapping, so the waves keep growing and the deck does not settle: run twice as long it moves 83 cm (rms 68 cm). Every change stays within the convergence error of its deck. The iteration counts of the other decks are the same, and serial, OpenMP and MPI builds add in the same order."
+    "one cheaper iteration for BSBT and S&L": "Commit 5e6a049 makes an iteration cheaper: STRSXY and SANDL add the time term in single precision, the precision of the matrix; STRSXY forms the direction weights once per point visit when there is no current; SINTGRL sums the action over the directions in eight partial sums in a fixed order; SBOT forms the friction factor of all frequencies in one loop; and SWSIP forms its norms in other places. The same formulas are added in another order, and the time term is no longer formed in double precision, so the output moves by more than rounding. Measured on 28 November 2026 with gfortran 16.2 at -O3, serial, between 70e397a (the last measurement of this manifest) and 5e6a049; the three source commits in between change no output file of these decks. On 21 of the 30 decks that changed, Hs moves by at most 0.3 mm. More on: voordelta 4.2 mm (rms 0.13 mm; Dir up to 5.5 degrees, only at points with 1 to 7 cm of waves); quad_full 3.8 mm (rms 1.4 mm), where the same deck moves 37 mm when it runs twice its iterations; quad_mdia 1.4 mm; st6_testpoints 1.4 mm; quad_dia2 1.2 mm; quad_dia3 1.0 mm; spherical and nonstationary_regular 1 mm in printed Hs, the last also 0.026 s in Tm02; and src_nowcap 13 cm (rms 9 cm), with 34 iterations instead of 30. src_nowcap has no whitecapping, so the waves keep growing and the deck does not settle: run twice as long it moves 83 cm (rms 68 cm). Every change stays within the convergence error of its deck. The iteration counts of the other decks are the same, and serial, OpenMP and MPI builds add in the same order.",
+    "speed round 2": "Commits 5dfae33 through 0aecdca speed up runs with a current (sweep cache, factored Cartesian SANDL and SWSIP), wave-induced set-up (SoA red-black Schur PCG and fused BiCGSTAB in SETUP2D), spectral output and partitioning (reusable workspace, shared output integrals, parallel SBLKPT formatting), SPB/FTIM triads and SWSNL3/SWSNL4/FILNL3 quadruplets, parallel DIFPAR with cached diffraction propagation/refraction, Van der Westhuysen whitecapping (single-power algebraic fold and inactive-bin skip), swell drag (single-pass WINDP1/SINTGRL fusion) and SWIND3/SWIND5 threshold skipping. The formulas are unchanged, but the order of additions and vectorised evaluations shifts the last bits. Measured on 2 December 2026 with gfortran 16.2 at -O3 against db2ba1a and upstream 43e9bbb: diffraction/diffraction.swn moves from identical to differs in one digit of Tm01 in diffraction_center.tbl (4.3863 s against 4.3862 s, 0.0001 s; Hsig 0.86147 m, Dir 269.979 deg and diffraction_hs.blk are identical). On the already-differing example decks, every change stays within rounding noise or the convergence error of the deck, and output is byte-identical across thread counts."
   },
   "last_measurement": {
-    "date": "2026-12-01",
+    "date": "2026-12-02",
     "compiler": "GNU Fortran 16.2.0",
     "decks": "all except the skipped ones"
   },
@@ -33,7 +34,7 @@
       "measured": "differs in: current_box_hs.blk, current_box_mid.sp2, current_box_tm01.blk",
       "fork_output": {
         "current_box_hs.blk": "86f5d4ec005a311a19b04d439919a808a2e88ba3bb36f4b33c1d09639dbf65c7",
-        "current_box_mid.sp2": "01d62f8eb23eb938d522d4871be8148b53557a5a5605b2cb8a8d887df8ab93bb",
+        "current_box_mid.sp2": "5d3638dfab50cca382c880116e2e9c04cd564551dc8908a1bfde8e70a11af184",
         "current_box_tm01.blk": "e047ee99f8d3ff0771663d81edc1371f4a9c19eed6b861763e3f71d7ccf7ec62"
       }
     },
@@ -44,8 +45,14 @@
     },
     {
       "deck": "diffraction/diffraction.swn",
-      "status": "identical",
-      "measured": "2 output file(s) equal"
+      "status": "differs",
+      "measured": "differs in: diffraction_center.tbl",
+      "deliberate": "speed round 2",
+      "note": "Differs from upstream only by 0.0001 s in Tm01 (4.3863 s against 4.3862 s) in diffraction_center.tbl from the cached diffraction propagation and parallel DIFPAR rounding order; Hsig, Dir and diffraction_hs.blk are identical.",
+      "fork_output": {
+        "diffraction_center.tbl": "3014f73818332cca740af4635273b26e51540ce1bd0258d1b3d2f450209e700b",
+        "diffraction_hs.blk": "9ca445729eb8a7df9bde4759a1e7f3325cc8ab5b81d606e672adec9adbfcf25d"
+      }
     },
     {
       "deck": "nonlinear_interactions/combined/combined.swn",
@@ -54,7 +61,7 @@
       "fork_output": {
         "combined.spc": "cb3ecaeb66c6fcca2c3579b7fe8aa7650f6e281c7a30d65adfe658bcdaed0c85",
         "combined.tbl": "bb397f05ef675a787dae0be8ddb51f24b15d45c199fe423782a503b063edcc83",
-        "combined_sources.spc": "6dcb98ff99bb3fe00df4f2cd394c74d41fe740d1421c75cafc58e0847c84925f"
+        "combined_sources.spc": "32f32b212fd8bf9f87e2f7d97e01683c6ae9f1234e5c9c39e8501da7ac589ee0"
       },
       "deliberate": "fused advection, dispersion cache and DIA factors",
       "note": "Differs from upstream only in last-digit rounding from the fused advection, cached hyperbolic sine, and DIA factor hoisting (see deliberate_differences)."
@@ -68,7 +75,7 @@
       "fork_output": {
         "quad_dia1.spc": "21506ffa4d86a9ad411ceeee4b31f63767b00437f7a8e3df2f6473a4cf62219f",
         "quad_dia1.tbl": "a64e214376e80e71a50a5e873d60331e96737c846212806546ccb7795e91d10c",
-        "quad_dia1_sources.spc": "675f37a8aeb36971c388d3f0d40d72073f417868ee4569b60cbaedb4501e46f3"
+        "quad_dia1_sources.spc": "a2702b9657cbeacd73c70bcc2a8f4ad1eccb9e0253a8e4b41724d76ed89b5206"
       },
       "deliberate": "abrupt underflow"
     },
@@ -79,9 +86,9 @@
       "measured": "differs in: quad_dia2.spc, quad_dia2.tbl, quad_dia2_sources.spc",
       "note": "Deck without depth-induced breaking. In FRABRE, upstream divides by an unset KTETA, which gave Qb = 1 and switched the limiter off everywhere; the fork sets KTETA = 1 and computes with the limiter. On quad_dia2 without under-relaxation, upstream needs 144 iterations to meet its criterion (MXITST 100 stops it at 83%, the deck's default 50 at 88%) and ends at Hs 1.846 m at 25 km; the fork converges in 28 iterations at 1.907 m. The fingerprint of the source-term spectra file also holds the effect of abrupt underflow (see deliberate_differences).",
       "fork_output": {
-        "quad_dia2.spc": "64bccfb1d34cc7e4b5c736e19e7d7f3b945fe7f7b22c0d61834e0414564f936d",
-        "quad_dia2.tbl": "1efdc242d5382921eda2b087fc76bc4b1a05b5258d2796810b2a0c935ff0a86e",
-        "quad_dia2_sources.spc": "ce01d130db0b41d0f1f40e763ec90ab99f059d5deff125ad1b9a75e3d0156dbd"
+        "quad_dia2.spc": "2ee2159df19d9b42550b57dbb9931cceffc797bf25e6629c77737de03c1aaeec",
+        "quad_dia2.tbl": "39b5ec1f8a5f026a03bb57d91faaf6190b8ffc431fed0c830495ff5f22e550b6",
+        "quad_dia2_sources.spc": "47fa41f123f21c2853ae2e5224ef1933e4b1ac29eec5f192e80a3c8f84b564aa"
       },
       "deliberate": "abrupt underflow"
     },
@@ -92,9 +99,9 @@
       "measured": "differs in: quad_dia3.spc, quad_dia3.tbl, quad_dia3_sources.spc",
       "note": "Deck without depth-induced breaking. In FRABRE, upstream divides by an unset KTETA, which gave Qb = 1 and switched the limiter off everywhere; the fork sets KTETA = 1 and computes with the limiter. On quad_dia2 without under-relaxation, upstream needs 144 iterations to meet its criterion (MXITST 100 stops it at 83%, the deck's default 50 at 88%) and ends at Hs 1.846 m at 25 km; the fork converges in 28 iterations at 1.907 m. The fingerprint of the source-term spectra file also holds the effect of abrupt underflow (see deliberate_differences).",
       "fork_output": {
-        "quad_dia3.spc": "46aa9d34a40c3e39e1c78f295484cb8553b93a6065aa451303fd200215d63a46",
-        "quad_dia3.tbl": "63ef3aeed8e5dbf483172cd906189f2a862cf7a6cc72a47d43a54fa8a822a780",
-        "quad_dia3_sources.spc": "76bcbbc9e6c7e759676f94f679a21fd9a31b29c30dde1506cfc3e22e5b04d1cf"
+        "quad_dia3.spc": "6c11da783156094d1602df434320a72197b6f7e64781073086b5c85c3045e9af",
+        "quad_dia3.tbl": "ac40cc8b12740bb9035dc62dfd7f67fc23e7751342109b1e047cf929273d94f4",
+        "quad_dia3_sources.spc": "4b80fac98100f2d8fb77e87bee0ad8521f2cb99c9cd7844935f20c8f8fae2490"
       },
       "deliberate": "abrupt underflow"
     },
@@ -105,9 +112,9 @@
       "measured": "differs in: quad_full.spc, quad_full.tbl, quad_full_sources.spc",
       "note": "Deck without depth-induced breaking. In FRABRE, upstream divides by an unset KTETA, which gave Qb = 1 and switched the limiter off everywhere; the fork sets KTETA = 1 and computes with the limiter. On quad_dia2 without under-relaxation, upstream needs 144 iterations to meet its criterion (MXITST 100 stops it at 83%, the deck's default 50 at 88%) and ends at Hs 1.846 m at 25 km; the fork converges in 28 iterations at 1.907 m. The fingerprint of the source-term spectra file also holds the effect of abrupt underflow (see deliberate_differences). Since 5e6a049 (one cheaper iteration for BSBT and S&L) Hs moves by up to 3.8 mm; twice the iterations move it 37 mm.",
       "fork_output": {
-        "quad_full.spc": "e9101918d1471114f5f692681e53c4cc0195a458a1ce3b4f542798caa5c73c42",
-        "quad_full.tbl": "5eaa81e9f598115be6474926d5712ce07b914dd11798fbc99d7c4190fa74f2f1",
-        "quad_full_sources.spc": "ca9ee8f4625e26403c4b6819080c7df56d36e07750c2a75cb01469fbc967efbd"
+        "quad_full.spc": "431a34dc3952e4f99083e411739afc8fe92a7091e19f91abf97f0e326da2adb6",
+        "quad_full.tbl": "fba3eecb867ca05831808b232821770358ca3f7d72988170c8c1b90babbf783d",
+        "quad_full_sources.spc": "cdbaa80de4281a2e301d58e8ad53bab2714a2c37f9973b374c7f1633de2b164a"
       },
       "deliberate": "abrupt underflow"
     },
@@ -118,9 +125,9 @@
       "measured": "differs in: quad_mdia.spc, quad_mdia.tbl, quad_mdia_sources.spc",
       "note": "Deck without depth-induced breaking. In FRABRE, upstream divides by an unset KTETA, which gave Qb = 1 and switched the limiter off everywhere; the fork sets KTETA = 1 and computes with the limiter. On quad_dia2 without under-relaxation, upstream needs 144 iterations to meet its criterion (MXITST 100 stops it at 83%, the deck's default 50 at 88%) and ends at Hs 1.846 m at 25 km; the fork converges in 28 iterations at 1.907 m. The fingerprint of the source-term spectra file also holds the effect of abrupt underflow (see deliberate_differences).",
       "fork_output": {
-        "quad_mdia.spc": "8605637fc37016d8299e406c630ced39b3e1a7aad917e8b7999062cd3fdd2d68",
-        "quad_mdia.tbl": "25c51b2bb19036cfdcb94bddef832c0c346677d7b0b53b17ba384fc171639136",
-        "quad_mdia_sources.spc": "ef6d1fed88c4ab6103f243d365ca83154e87696b84b0000f684785384041da71"
+        "quad_mdia.spc": "9734862cc6d9f24409f611537be1585df457d6ddc5893b41ca28a829aedf3e54",
+        "quad_mdia.tbl": "7edbef1f3fe2b7280e54970959dbc5755b4923edd24c609c1df6745c2f618c3e",
+        "quad_mdia_sources.spc": "fd5370c2c471a01d3231277439f1816529d52a45da7c39d6886e668c658a4fc5"
       },
       "deliberate": "abrupt underflow"
     },
@@ -131,7 +138,7 @@
       "fork_output": {
         "quad_off.spc": "3edb2bfc9affbaf0b79e87897116a84dd6b004adea92289653977031d2ca606a",
         "quad_off.tbl": "0f5cb6b02503815fce69842f79d1a7dbd5e25d924887710513984c003545dc19",
-        "quad_off_sources.spc": "08c848ad1baacea3a869957ce2f6e164ad204dd440c73704efa6c38afeb0bc61"
+        "quad_off_sources.spc": "143c20c85c08cc53b158087aeca1ef568b6b30bcd58deadd7f08c57062cdcad7"
       },
       "deliberate": "abrupt underflow",
       "note": "Differs from upstream in the test-point source-term spectra only, through abrupt underflow (see deliberate_differences); the table and the spectra are byte-identical to upstream."
@@ -188,7 +195,7 @@
       "fork_output": {
         "src_all.spc": "d93f303cdb91e5c266086b88e15c7ae9275f3e82cc321c6acb7f241ab31b6162",
         "src_all.tbl": "00d3e9b19e2a73ce73098a606a84d0125c16019725dce4968aa79f872c44373f",
-        "src_all_sources.spc": "b96f5aaa4b54df65f16529213c72c42dbd17a6ee2463fd800dcf7ccbad3ba46b"
+        "src_all_sources.spc": "4b6f8832f6d0d9a3a5777621bc3188335128a538ce87e9d926a2a8cd2b067b39"
       },
       "deliberate": "fused advection, dispersion cache and DIA factors",
       "note": "Differs from upstream only in last-digit rounding from the fused advection, cached hyperbolic sine, and DIA factor hoisting (see deliberate_differences)."
@@ -200,9 +207,9 @@
       "measured": "differs in: src_break_asym.spc, src_break_asym.tbl, src_break_asym_sources.spc",
       "note": "Attributed by measurement: with the repair reverted, this deck is bit-identical to upstream; with it, the deck differs. Upstream sets the breaking index to zero as soon as the biphase is not negative, after which HM = 0 drives SSURF into its saturated branch and destroys the wave field.",
       "fork_output": {
-        "src_break_asym.spc": "1492971906733e0259b5dea67923f9f74c8382d87216ad9f0341a495b4db21a2",
+        "src_break_asym.spc": "389e70bf07c330daacf51470bb57217b419a05152d99bf69448d6e70b4bb35af",
         "src_break_asym.tbl": "a31b268d1cc646ba8cfc3518dc2cf369b1118918d06bb35f36a20145d67e9fdc",
-        "src_break_asym_sources.spc": "54f0bad42e845060d243e7d128cda8dd2bde6ae7da898af37c6d8b228cfc8296"
+        "src_break_asym_sources.spc": "6a119698164d611b4bc4614c22c78b5f0fcf97bca183f4a7c703fb9f28c9bb3b"
       }
     },
     {
@@ -210,9 +217,9 @@
       "status": "differs",
       "measured": "differs in: src_break_bkd.spc, src_break_bkd.tbl, src_break_bkd_sources.spc",
       "fork_output": {
-        "src_break_bkd.spc": "6531db358eb8f2558cdcca3052fb69f4ac3d46470ad100471c84cbf1dd8a1e2b",
-        "src_break_bkd.tbl": "058579ecdc0e8692c25b88da20335b74d71c376836eb439d41625bef8685d7bb",
-        "src_break_bkd_sources.spc": "1a106fa7d4f9fa217450d08cf01a4c87a919bd71f62124ec46d71efa1c06590f"
+        "src_break_bkd.spc": "c61b438bbc4a63e2e016608f496b1b8c54ff003bdcccbae4fec36451542b4596",
+        "src_break_bkd.tbl": "ebcd70c82e308997c5fba218fc820ae3542d0e7a807a256a8e628eaa76cc444a",
+        "src_break_bkd_sources.spc": "78f453e37b60d1bc7bd09b00baba805a56ace409c924a6114f9d35bc94bfb5b9"
       },
       "deliberate": "fused advection, dispersion cache and DIA factors",
       "note": "Differs from upstream only in last-digit rounding from the fused advection, cached hyperbolic sine, and DIA factor hoisting (see deliberate_differences)."
@@ -222,9 +229,9 @@
       "status": "differs",
       "measured": "differs in: src_break_rue.spc, src_break_rue.tbl, src_break_rue_sources.spc",
       "fork_output": {
-        "src_break_rue.spc": "cad71c9e1594eaa4cfdfb8e66ae71a9607d913d5bec4d866f409c5145aebed88",
+        "src_break_rue.spc": "fe791fe7022e01a4ddf113fe643be8eda2043ae5d4c4583de2d5d66f6f05345b",
         "src_break_rue.tbl": "d8abe703bedfb42ffdf29833cf55216f08bab3be434636b44d8089bd366343cc",
-        "src_break_rue_sources.spc": "e85f2406f6c19ebea303959c29b2506c275fb335b9a85c25d6803ae2a463db5d"
+        "src_break_rue_sources.spc": "fd14ad4379e781caa7f8f68fd8ee586631849750c346b9331d2184eac0042fb2"
       },
       "deliberate": "fused advection, dispersion cache and DIA factors",
       "note": "Differs from upstream only in last-digit rounding from the fused advection, cached hyperbolic sine, and DIA factor hoisting (see deliberate_differences)."
@@ -235,8 +242,8 @@
       "measured": "differs in: src_break_tg.spc, src_break_tg.tbl, src_break_tg_sources.spc",
       "fork_output": {
         "src_break_tg.spc": "3a6d70e62f30eda5d160aef757a810c5ac078106cfbd102270b6d7a456486977",
-        "src_break_tg.tbl": "e212e1f6576bbbbf8163f1cc2aebb964e9cbde2b4a107635ca03a2b30efa0023",
-        "src_break_tg_sources.spc": "5cff6670a18662030e3ec772ab5dd3c19301e5f4e031f4ed9a8df574e16bdec0"
+        "src_break_tg.tbl": "38dc24d7faa04e02ced4fe3e5b0d72ad72e54028966d63d1eab1ffa7e13cfb90",
+        "src_break_tg_sources.spc": "c712fe8c53e1ed58e434f8b98996a9560a646af35ffcea794b0d1f27ac1b1bb6"
       },
       "deliberate": "fused advection, dispersion cache and DIA factors",
       "note": "Differs from upstream only in last-digit rounding from the fused advection, cached hyperbolic sine, and DIA factor hoisting (see deliberate_differences)."
@@ -246,9 +253,9 @@
       "status": "differs",
       "measured": "differs in: src_break_var.spc, src_break_var.tbl, src_break_var_sources.spc",
       "fork_output": {
-        "src_break_var.spc": "3bb18c578915ab715ea6141361d28afda64f251d748b1dd51aa6b5e19ebe852e",
+        "src_break_var.spc": "b1be683f8a9d79b5699549b794bced88c86cf36ecd300561df6fb75d9b14e379",
         "src_break_var.tbl": "b484e7f5bdccf13fd36e0bbefd82c53f04411c26e54eea450d2b3a834d5e56ec",
-        "src_break_var_sources.spc": "5b2e5dde5a7d31ef9f808ac6ef92376cd307602b40159b5ab5d8bc35717b4498"
+        "src_break_var_sources.spc": "f2c40f498183ec57456136e048260a80c2b1064542787c3254ef08f5dd9a06d4"
       },
       "deliberate": "fused advection, dispersion cache and DIA factors",
       "note": "Differs from upstream only in last-digit rounding from the fused advection, cached hyperbolic sine, and DIA factor hoisting (see deliberate_differences)."
@@ -258,9 +265,9 @@
       "status": "differs",
       "measured": "differs in: src_fric_collins.spc, src_fric_collins.tbl, src_fric_collins_sources.spc",
       "fork_output": {
-        "src_fric_collins.spc": "27397608a0c2facd3e1798e27f39237eb3eeb0c739eb16a52ea72f36066a9cdc",
+        "src_fric_collins.spc": "6e3d0dce3b9150f5209519016fb618949969e20caf7ad649fcf90b22d650fcb8",
         "src_fric_collins.tbl": "58e62f7d7b8e0d2b8e4a7f83fa08155483bccd36e4da1a11916559ac5811e7db",
-        "src_fric_collins_sources.spc": "6d762fc791ce5a6dff360966247133a2faa2f5e393d9af98db0d8a539654142c"
+        "src_fric_collins_sources.spc": "6251adb1a51cc927f1761f2010d8dc67c13fb764c38dbecc38f4c59d228d9ee8"
       },
       "deliberate": "fused advection, dispersion cache and DIA factors",
       "note": "Differs from upstream only in last-digit rounding from the fused advection, cached hyperbolic sine, and DIA factor hoisting (see deliberate_differences)."
@@ -270,9 +277,9 @@
       "status": "differs",
       "measured": "differs in: src_fric_jonvar.spc, src_fric_jonvar_sources.spc",
       "fork_output": {
-        "src_fric_jonvar.spc": "baa4949337e56ad95fbaadad99de0af407434f3b6315ec37053ef980f21c65db",
+        "src_fric_jonvar.spc": "14f0614b220c5ce930cc718eb57b2837b98daddd5ac2ddb55bd5e1e931ee703e",
         "src_fric_jonvar.tbl": "5d5f41fa9d8c31318080b51f5c6753da8625652612a3d69b806f4d9aac53eecb",
-        "src_fric_jonvar_sources.spc": "b71509e46bfea901dbdff48e5f83b8264f9de247dd29c64367ad7d6ad0bb69ad"
+        "src_fric_jonvar_sources.spc": "84940a204eb30c46c0bc0e8fafcdb479a993e2324cda674f96f3f2d770c6a26c"
       },
       "deliberate": "fused advection, dispersion cache and DIA factors",
       "note": "Differs from upstream only in last-digit rounding from the fused advection, cached hyperbolic sine, and DIA factor hoisting (see deliberate_differences)."
@@ -282,9 +289,9 @@
       "status": "differs",
       "measured": "differs in: src_fric_madsen.spc, src_fric_madsen.tbl, src_fric_madsen_sources.spc",
       "fork_output": {
-        "src_fric_madsen.spc": "4ac2da01f370a1561b37c05845e8ea0bf6d92456220bc8dc86fcdb7995301c97",
+        "src_fric_madsen.spc": "82923790b97c4912fc8c762e94a1ea45bd3e1378daf4a4cb668939fe0e441220",
         "src_fric_madsen.tbl": "271ffdd437c11dafb5eff244384f0e8e48f9bde9cf07b1e495b727a7315ca7d2",
-        "src_fric_madsen_sources.spc": "747fe13d3376d229fb05d52c03a64cfa46eb858f985a92aaeba2e294204668e2"
+        "src_fric_madsen_sources.spc": "ea39b23b5390b2345ec924975874c960d3ad79c29f9c9d9632938cf0243505c4"
       },
       "deliberate": "fused advection, dispersion cache and DIA factors",
       "note": "Differs from upstream only in last-digit rounding from the fused advection, cached hyperbolic sine, and DIA factor hoisting (see deliberate_differences)."
@@ -294,9 +301,9 @@
       "status": "differs",
       "measured": "differs in: src_fric_ripples.spc, src_fric_ripples.tbl, src_fric_ripples_sources.spc",
       "fork_output": {
-        "src_fric_ripples.spc": "fd0cef98c874f3f2d48ebf9fc93cfc488ae9b12ce4e6687bcd9313910328b4e2",
+        "src_fric_ripples.spc": "61a42644953be03b859829bfd2aa3c3db7577fe3b353d811a7ef3c0e3f0543a5",
         "src_fric_ripples.tbl": "779f1570f89c01f27997621ffe71eadc4d2ea3d6ec4551b32dffca33c1a9d582",
-        "src_fric_ripples_sources.spc": "0f9f6d0b836f42e2a703693fdff064f6c1e8d9953a450484ded4e274590f45e5"
+        "src_fric_ripples_sources.spc": "a2c87b33e4f5909bc0436d29c27e0777582a9c25d6166bb5aa89472a6a67582e"
       },
       "deliberate": "fused advection, dispersion cache and DIA factors",
       "note": "Differs from upstream only in last-digit rounding from the fused advection, cached hyperbolic sine, and DIA factor hoisting (see deliberate_differences)."
@@ -308,9 +315,9 @@
       "measured": "differs in: src_nobreak.spc, src_nobreak.tbl, src_nobreak_sources.spc",
       "note": "Deck without depth-induced breaking. In FRABRE, upstream divides by an unset KTETA, which gave Qb = 1 and switched the limiter off everywhere; the fork sets KTETA = 1 and computes with the limiter. On quad_dia2 without under-relaxation, upstream needs 144 iterations to meet its criterion (MXITST 100 stops it at 83%, the deck's default 50 at 88%) and ends at Hs 1.846 m at 25 km; the fork converges in 28 iterations at 1.907 m.",
       "fork_output": {
-        "src_nobreak.spc": "0f62111e8841c17b4366d4047a4fff750e39dee2a3822d40e208eb80500afdb8",
-        "src_nobreak.tbl": "ced4bd39a517731224ef5b5454635081a3eec7a7b9b310e618661d7d67833fe9",
-        "src_nobreak_sources.spc": "fd917d6e40de05d0b4774994deee830fd73b4d14dec269e3d1d798b271811237"
+        "src_nobreak.spc": "1f2d3ced56686885db748de5cfe5ae26909b97a9e891f7cc05b80aa8ff92174e",
+        "src_nobreak.tbl": "d4cc60d7a7fb850924139d9481eb5d2ea2ab719fa947fb005d2f88c2d9469915",
+        "src_nobreak_sources.spc": "1ba6212cb81b65be1d986bd2420088046d49cf282a66f5fa835e2251a3e9be69"
       }
     },
     {
@@ -318,9 +325,9 @@
       "status": "differs",
       "measured": "differs in: src_nofric.spc, src_nofric.tbl, src_nofric_sources.spc",
       "fork_output": {
-        "src_nofric.spc": "4882d6322b9859544910ff08e2a5075122200a2f53fbb6df644c8d20fd0812f7",
-        "src_nofric.tbl": "c0248e5aabfec31d25b9922adfb0f729304fff9aba91cbab436b3018bf7018a6",
-        "src_nofric_sources.spc": "ab93ef10f23092f07a75409d649ff242ae64a04762be744213b67239606bd5c9"
+        "src_nofric.spc": "5f6bb9b3d85863d7aed6a91ead6eed6febdc51a694a86e09557149732146aeb4",
+        "src_nofric.tbl": "a09537cdff1748636e47cce213209ac2656bcb3f809b71ead270c40106ecf686",
+        "src_nofric_sources.spc": "0c7e490796dc1be063665a8e5385d2b74f3ac7343838b06a62413b902910bfa1"
       },
       "deliberate": "fused advection, dispersion cache and DIA factors",
       "note": "Differs from upstream only in last-digit rounding from the fused advection, cached hyperbolic sine, and DIA factor hoisting (see deliberate_differences)."
@@ -330,9 +337,9 @@
       "status": "differs",
       "measured": "differs in: src_nowcap.spc, src_nowcap.tbl, src_nowcap_sources.spc",
       "fork_output": {
-        "src_nowcap.spc": "5993fab7e8e5cb98e12edd24eee602b6b2007605332f08b66c2a98481bdfd4c2",
-        "src_nowcap.tbl": "7e05494edacf7890c92aa2c12cc4908f0f6439cc2562f2b7ea680bebc0416b03",
-        "src_nowcap_sources.spc": "4e1d1869511245e1713234cadcb198c2f820d23c2c4d3a94c01649343d7c792c"
+        "src_nowcap.spc": "ef1cb2bf6940f013ac5de93c1e4c5f97f1287efe75fb390e016c46820c86ff82",
+        "src_nowcap.tbl": "f703ab5b4f3fef9e45e3a807afcc645f0b39ab540572f11ca33ca542759026da",
+        "src_nowcap_sources.spc": "081e9f83bfd28bddde917b3c21a414df88e30ff0346ccfbc6f3baff6f1fa2a3b"
       },
       "deliberate": "fused advection, dispersion cache and DIA factors",
       "note": "Differs from upstream only in last-digit rounding from the fused advection, cached hyperbolic sine, and DIA factor hoisting (see deliberate_differences). Since 5e6a049 (one cheaper iteration for BSBT and S&L) Hs moves by up to 13 cm and the run takes 34 iterations instead of 30; without whitecapping the deck does not settle, and run twice as long it moves 83 cm."
@@ -460,10 +467,10 @@
     {
       "deck": "nonlinear_interactions/triad/triad_off.swn",
       "status": "differs",
-      "measured": "differs in: triad_off.spc, triad_off_sources.spc",
+      "measured": "differs in: triad_off.spc, triad_off.tbl, triad_off_sources.spc",
       "fork_output": {
         "triad_off.spc": "0f8475e53a3a406166e707e5d58da2f327825787092a0ac70112bdc22c732646",
-        "triad_off.tbl": "e5692bd8dbf0ede852ab9c722c854b26ec15d12fa42e8486eab5c728804262bc",
+        "triad_off.tbl": "dae052322fa57e0e38024f0496db699bb1622e77c0b4d86b03826e7af864bffb",
         "triad_off_sources.spc": "1cb44ce16ae97d8460a4ada55362d36668138f98326f334c94715b955ccc92c0"
       },
       "deliberate": "fused advection, dispersion cache and DIA factors",
@@ -476,7 +483,7 @@
       "fork_output": {
         "triad_spb.spc": "8c639a80431a8bb7df9d3eb41074a34de47897a1f7a1e1a4be0176403ee00fab",
         "triad_spb.tbl": "0fa3fb36a9c819b1496c186fca47687b49eef458cf9dda1ffb67491cb9ba1970",
-        "triad_spb_sources.spc": "2a8ec0170cd4600170d5be6f611a03e99aad84c4718df749c881b95bd8790ef5"
+        "triad_spb_sources.spc": "c1510fc3037e69a8de401fb646b95d0b983f37bd1af06eb4a00df07561434890"
       },
       "deliberate": "fused advection, dispersion cache and DIA factors",
       "note": "Differs from upstream only in last-digit rounding from the fused advection, cached hyperbolic sine, and DIA factor hoisting (see deliberate_differences)."
@@ -486,8 +493,8 @@
       "status": "differs",
       "measured": "differs in: nonstationary_regular_center.tbl, nonstationary_regular_hs.blk",
       "fork_output": {
-        "nonstationary_regular_center.tbl": "8038d94ff45ef72e0a3cfe86a569a0cef7330c9919d78f67903ae6a6dc43a807",
-        "nonstationary_regular_hs.blk": "156e2eab068613f6aac8a627c2722aed7cc5628dbacb17c64d35d7136a30d5ae"
+        "nonstationary_regular_center.tbl": "717b46af8474b1a14863892d078a208454b82b2976c421b814e48445c4964aa8",
+        "nonstationary_regular_hs.blk": "2e1531b4f1172045f38560142d30cb4f7028c8af5a54d9a82aa655eb1d570ce3"
       },
       "deliberate": "S&L direction weights",
       "note": "The fork groups the S&L direction weights and also has the earlier rounding changes from fused advection, the cached hyperbolic sine, and DIA factor hoisting."
@@ -514,7 +521,7 @@
       "measured": "differs in: qcm_scatter.mat",
       "note": "The deck that lets this gate see the FFT path: on the flat bottom of qcm.swn the QC scattering is zero. The fork transforms with FFTW, upstream with FFTPACK; their rounding differs only in the last bits of double precision, which the single-precision fields almost never show. Measured on 11 November 2026 (commit 20bfacb, a test build that multiplies every transform output by 1 + eps, doc/measurements/fftpert.patch): eps = 1e-9 changes 357 of the 3234 output values, eps = 1e-12 none (an earlier trial, which changed part of the transform output by 1e-9, changed 350). A larger deck (40 x 20 meshes, 36 directions, 30 frequencies) did show it once: Tm01 one unit in the last place at 1 of 861 points. Should this deck ever differ by such a single last-place value, the cause is that rounding, not a defect.",
       "fork_output": {
-        "qcm_scatter.mat": "5ad42b44eada26c421bf785a910316c90caa15765eb90c4f1cb73c3c4a9f8377"
+        "qcm_scatter.mat": "77956fdf48c0f95781d361f9ddfdbd1fadf85134bea5771928a3e86bf6bfb204"
       },
       "deliberate": "fused advection, dispersion cache and DIA factors"
     },
@@ -528,7 +535,7 @@
       "status": "differs",
       "measured": "differs in: setup1d.tbl",
       "fork_output": {
-        "setup1d.tbl": "461ec1ff042361fe5279336208eaf7d04642f4a0ba5f146ff99a3726233b13a4"
+        "setup1d.tbl": "98d43f09f34ec06372c0b69b11941d8b5d1540a3cc9a1ddc1a1be005f31f57f5"
       },
       "deliberate": "settled points left out (FREEZE)",
       "note": "Differs from upstream only through the settled points that the iteration leaves out (see deliberate_differences); Hs by at most 0.08 mm."
@@ -538,7 +545,7 @@
       "status": "differs",
       "measured": "differs in: setup2d.blk, setup2d.tbl",
       "fork_output": {
-        "setup2d.blk": "48ef1094fe6ed5589166ce51741f3af71cb36f4635a489ca59d9590107859b69",
+        "setup2d.blk": "cd7b07c41b540b7852fc844aa2cb021ae3158651873c6513f2abf4d50954a6cf",
         "setup2d.tbl": "c2839b8827d6fdf2676fb395ff2e6897d67c356a8ac1f59c50e10df12d13fac9"
       },
       "deliberate": "fused advection, dispersion cache and DIA factors",
@@ -549,8 +556,8 @@
       "status": "differs",
       "measured": "differs in: st6_testpoints.tbl, st6_testpoints_sources.spc",
       "fork_output": {
-        "st6_testpoints.tbl": "bb8d121c40a3fc8a3ebc29b28384274c9063366e9eea7ff79cb4e73152349daa",
-        "st6_testpoints_sources.spc": "c40b46c7493974b7ca5c17c6c56cd7ad6717b4ae158853401a4894ea134acbd0"
+        "st6_testpoints.tbl": "6f055b3ea3ced732ab2918bc47e5ee1c203f305c587cdff3548fef0be3e15bb0",
+        "st6_testpoints_sources.spc": "24ee7a25e71bb5c8cc7d524a8a9c5b37f0e5d7ed4fa470c3a842ed503949e7d4"
       },
       "deliberate": "sums in ST6",
       "note": "Differs from upstream in the table and in the test-point source-term spectra, through the order of three sums in the ST6 source terms (see deliberate_differences): up to 2.0 mm in Hsig and 0.0006 s in Tm01 at the end of the deck. The smallest values of the spectra also differ through abrupt underflow, as before."
@@ -560,8 +567,8 @@
       "status": "differs",
       "measured": "differs in: spherical.blk, spherical_mid.sp2",
       "fork_output": {
-        "spherical.blk": "c2ed5fa0f15b97d6bac2e0c58e021a380e014320afc007ef9362f65ab94a95cf",
-        "spherical_mid.sp2": "487b871b8fe13ba65ccf6106f49e7601b81e125c8ca0f98e10bff1a0b443bc10"
+        "spherical.blk": "df050e3cd6019a7dcb7f27aac94b2f489a84acce2d86a2c4d606bbe76a7253c5",
+        "spherical_mid.sp2": "9b9deb80ad91e979b44cf8a150d750d84cefafaf446788fe0dc60203e1202c77"
       },
       "deliberate": "fused advection, dispersion cache and DIA factors",
       "note": "Differs from upstream only in last-digit rounding from the fused advection, cached hyperbolic sine, and DIA factor hoisting (see deliberate_differences). The settled points left out by NUMERIC FREEZE change the last digits as well."
@@ -572,8 +579,8 @@
       "measured": "differs in: voordelta_hs.blk, voordelta_sites.tbl",
       "fork_output": {
         "voordelta_depth.blk": "d89c8fdae15c99cb737ef56d8dcfdd8e769d32103709fd13f735b88261690f8e",
-        "voordelta_hs.blk": "a9cdd5d353a972114f85b0b96348d236669cb8aaed92fd8e069ade69e79cccae",
-        "voordelta_sites.tbl": "8df61981275ac1918763e34c862e555d64634d0aeed297653161f55f2289e196"
+        "voordelta_hs.blk": "98796599e8d4ec3ab500209112bae5c73d821ecfbe72495e7998fcb18e0e9b7b",
+        "voordelta_sites.tbl": "d8ad0b419adc11c35cb37b26ef1ecc4fde8d41ce1c110393550a61725b1ea552"
       },
       "deliberate": "fused advection, dispersion cache and DIA factors",
       "note": "Differs from upstream only in last-digit rounding from the fused advection, cached hyperbolic sine, and DIA factor hoisting (see deliberate_differences). The settled points left out by NUMERIC FREEZE change the last digits as well. Since 5e6a049 (one cheaper iteration for BSBT and S&L) Hs moves by up to 4.2 mm (rms 0.13 mm), within the convergence error of the deck."
