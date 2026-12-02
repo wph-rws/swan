@@ -143,6 +143,13 @@ def test_mud_field_change_rebuilds_sweep_cache(tmp_path: Path):
     assert height[19614] < 0.1
 
 
+def test_second_unstructured_compute_rebuilds_fronts(tmp_path: Path):
+    deck = SD.unstructured("500 m", "stationary")
+    deck = deck.replace("COMPUTE\nSTOP", "COMPUTE\nCOMPUTE\nSTOP")
+    height = _run(tmp_path / "two_compute", deck, mesh=True)
+    assert max(height) > 2.0
+
+
 def test_mdia_preparation_is_safe_on_six_threads(tmp_path: Path):
     physics = SD.PHYSICS.replace("GEN3 KOMEN", "GEN3 WESTHUYSEN")
     physics += "\nQUADRUPLET 4\nMDIA LAMBDA 0.20 0.25 0.30 CNL4 0.66 0.66 0.66"

@@ -39,6 +39,7 @@ subroutine build_front_schedule(vlist)
 
    nverts = size(vlist,1)
    nsweep = size(vlist,2)
+   call clear_front_schedule()
    vert => gridobject%vert_grid
    cell => gridobject%cell_grid
 
