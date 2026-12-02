@@ -22,24 +22,31 @@ module swan_wave_setup
    integer, allocatable, save :: row_idxmax(:)
    real, save :: depmax_s = 0.
    integer, save :: idxmax_s = 0, dry_warn_idx_s = 0
-   logical, save :: setup_five_pt_s = .false.
    logical, save :: solver_done_s = .false., solver_fallback_s = .false.
    integer, save :: solver_it_s = 0, solver_ixinf_s = 0, solver_iyinf_s = 0
    real(real64), save :: solver_resm_s = 0.0_real64, solver_resm0_s = 0.0_real64
-   real(real64), save :: solver_rho_s = 1.0_real64, solver_rho_old_s = 1.0_real64
-   real(real64), save :: solver_alpha_s = 1.0_real64, solver_omega_s = 1.0_real64
-   real(real64), save :: solver_beta_s = 0.0_real64
-   real(real64), allocatable, save :: s_a8(:,:,:)
+   real(real64), allocatable, save :: s_d(:,:), s_msinv(:,:)
+   real(real64), allocatable, save :: s_a1(:,:), s_a2(:,:), s_a3(:,:), s_a4(:,:)
+   real(real64), allocatable, save :: s_a5(:,:), s_a6(:,:), s_a7(:,:), s_a8(:,:)
    real(real64), allocatable, save :: s_b(:,:), s_x(:,:)
    real(real64), allocatable, save :: s_r(:,:), s_r0(:,:), s_p(:,:), s_v(:,:)
    real(real64), allocatable, save :: s_s(:,:), s_t(:,:), s_z(:,:)
-   real(real64), allocatable, save :: row_dot_a(:), row_dot_b(:), row_rmax(:)
+   real(real64), allocatable, save :: row_dot_a(:), row_dot_b(:), row_dot_c(:), row_rmax(:)
    integer, allocatable, save :: row_ixinf(:)
 contains
 
 subroutine cleanup_setup_workspace()
    if (allocated(row_depmax)) deallocate(row_depmax)
    if (allocated(row_idxmax)) deallocate(row_idxmax)
+   if (allocated(s_d))        deallocate(s_d)
+   if (allocated(s_msinv))    deallocate(s_msinv)
+   if (allocated(s_a1))       deallocate(s_a1)
+   if (allocated(s_a2))       deallocate(s_a2)
+   if (allocated(s_a3))       deallocate(s_a3)
+   if (allocated(s_a4))       deallocate(s_a4)
+   if (allocated(s_a5))       deallocate(s_a5)
+   if (allocated(s_a6))       deallocate(s_a6)
+   if (allocated(s_a7))       deallocate(s_a7)
    if (allocated(s_a8))       deallocate(s_a8)
    if (allocated(s_b))        deallocate(s_b)
    if (allocated(s_x))        deallocate(s_x)
@@ -52,6 +59,7 @@ subroutine cleanup_setup_workspace()
    if (allocated(s_z))        deallocate(s_z)
    if (allocated(row_dot_a))  deallocate(row_dot_a)
    if (allocated(row_dot_b))  deallocate(row_dot_b)
+   if (allocated(row_dot_c))  deallocate(row_dot_c)
    if (allocated(row_rmax))   deallocate(row_rmax)
    if (allocated(row_ixinf))  deallocate(row_ixinf)
 end subroutine cleanup_setup_workspace
@@ -268,7 +276,8 @@ SUBROUTINE SETUPP (KGRPNT, MSTPDA, SETPDA, AC2, DEP2, DEPSAV, &
       S_UPDP, &
       SXX1  ,SXX2
    REAL     CG(MSC), K(MSC), N(MSC), ND(MSC)
-   REAL     S_E, S_C2, S_CS, S_S2, SIG_IS, HALF_SIG, ROW_DMAX, FAC_DF
+   REAL     AC_CK(MDC), AC_E(MDC)
+   REAL     S_E, S_C2, S_CS, S_S2, SIG_IS, HALF_SIG, ROW_DMAX, FAC_DF, W_CK, W_E
    INTEGER  IF1, IL1, ITER_VAL, ROW_IMAX, ICOL, ICOL_MAX
    CHARACTER(LEN=20) CHARS(1)
    CHARACTER(LEN=80) MSGSTR
@@ -349,18 +358,15 @@ SUBROUTINE SETUPP (KGRPNT, MSTPDA, SETPDA, AC2, DEP2, DEPSAV, &
 !     --- initialize SETPDA array (keep columns 16..23 holding grid-fixed
 !         JCTA across outer iterations once built on ITER=1)
    ICOL_MAX = MERGE(MSTPDA, MIN(15, MSTPDA), ITER_VAL.LE.1)
+   !$OMP DO SCHEDULE(STATIC)
    DO ICOL = 1, ICOL_MAX
-      !$OMP DO SCHEDULE(STATIC)
-      DO INDX = 1, MCGRD
-         SETPDA(INDX, ICOL) = 0.
-      END DO
-      !$OMP END DO NOWAIT
+      SETPDA(1:MCGRD, ICOL) = 0.
    END DO
-   !$OMP BARRIER
+   !$OMP END DO
 
    FAC_DF = DDIR * FRINTF
 
-   !$OMP DO SCHEDULE(STATIC)
+   !$OMP DO SCHEDULE(STATIC, 1)
    DO IY = 1, MYC
       ROW_DMAX = 0.
       ROW_IMAX = 0
@@ -378,13 +384,12 @@ SUBROUTINE SETUPP (KGRPNT, MSTPDA, SETPDA, AC2, DEP2, DEPSAV, &
 
 !             --- compute radiation stress components RSXX, RSXY and RSYY
 
-               RSXX = 0.
-               RSXY = 0.
-               RSYY = 0.
                DEPLOC = DEP2(INDX)
                IF (.NOT.USE_PROP_CACHE) THEN
                   CALL KSCIP1 (MSC, SPCSIG, DEPLOC, K, CG, N, ND)
                END IF
+               AC_CK = 0.
+               AC_E  = 0.
                DO IS = 1, MSC
                   SIG_IS = SPCSIG(IS)
                   HALF_SIG = 0.5 * SIG_IS
@@ -393,22 +398,29 @@ SUBROUTINE SETUPP (KGRPNT, MSTPDA, SETPDA, AC2, DEP2, DEPSAV, &
                   ELSE
                      CK = CG(IS) * K(IS)
                   END IF
-                  S_E  = 0.
-                  S_C2 = 0.
-                  S_CS = 0.
-                  S_S2 = 0.
-                  !$OMP SIMD PRIVATE(ELOC) REDUCTION(+:S_E, S_C2, S_CS, S_S2)
+                  W_CK = SIG_IS * CK
+                  W_E  = SIG_IS * (CK - HALF_SIG)
+                  !$OMP SIMD PRIVATE(ELOC)
                   DO ID = 1, MDC
                      ELOC = AC2(ID,IS,INDX)
-                     S_E  = S_E  + ELOC
-                     S_C2 = S_C2 + SPCDIR(ID,4) * ELOC
-                     S_CS = S_CS + SPCDIR(ID,5) * ELOC
-                     S_S2 = S_S2 + SPCDIR(ID,6) * ELOC
-                  ENDDO
-                  RSXX = RSXX + SIG_IS * (CK * S_C2 + (CK - HALF_SIG) * S_E)
-                  RSXY = RSXY + SIG_IS * (CK * S_CS)
-                  RSYY = RSYY + SIG_IS * (CK * S_S2 + (CK - HALF_SIG) * S_E)
-               ENDDO
+                     AC_CK(ID) = AC_CK(ID) + W_CK * ELOC
+                     AC_E(ID)  = AC_E(ID)  + W_E  * ELOC
+                  END DO
+               END DO
+               S_E  = 0.
+               S_C2 = 0.
+               S_CS = 0.
+               S_S2 = 0.
+               !$OMP SIMD REDUCTION(+:S_E, S_C2, S_CS, S_S2)
+               DO ID = 1, MDC
+                  S_E  = S_E  + AC_E(ID)
+                  S_C2 = S_C2 + SPCDIR(ID,4) * AC_CK(ID)
+                  S_CS = S_CS + SPCDIR(ID,5) * AC_CK(ID)
+                  S_S2 = S_S2 + SPCDIR(ID,6) * AC_CK(ID)
+               END DO
+               RSXX = S_C2 + S_E
+               RSXY = S_CS
+               RSYY = S_S2 + S_E
 
 !             --- store radiation stress components in array SETPDA
 
@@ -479,7 +491,7 @@ SUBROUTINE SETUPP (KGRPNT, MSTPDA, SETPDA, AC2, DEP2, DEPSAV, &
 
 !       --- compute forces by taking derivative of radiation stress
 
-      !$OMP DO SCHEDULE(STATIC)
+      !$OMP DO SCHEDULE(STATIC, 1)
       DO IY = 1, MYC
          DO IX = 1, MXC
             INDX = KGRPNT(IX,IY)
@@ -854,7 +866,7 @@ SUBROUTINE SETUP2D ( SETUP , XCGRID, YCGRID, WFRCX, WFRCY, &
    REAL(real64) :: RHO_D, DENOM, TT, TS, ALPHA, OMEGA, BETA, REPS_D, REPS_KRY
    REAL(real64) :: XOM_D, XOM1_D, SETPI_D, RES_D
    INTEGER :: IXINF_ROW, ICOLOR_C, ICOLOR_X, ICOLOR_Y
-   LOGICAL :: ROW_NON5, FIVE_PT, DO_FALLBACK
+   LOGICAL :: ROW_NON5, FIVE_PT, IS_SYM, DO_FALLBACK
 
 !  7. Common blocks used
 !
@@ -1038,7 +1050,7 @@ SUBROUTINE SETUP2D ( SETUP , XCGRID, YCGRID, WFRCX, WFRCY, &
 !     --- build right-hand side and matrix of the system of equations
 !
 !     --- interior domain (parallel across rows)
-   !$OMP DO SCHEDULE(STATIC)
+   !$OMP DO SCHEDULE(STATIC, 1)
    DO IY = 2, MYC-1
       DO IX = 2, MXC-1
          INDX  = KGRPNT(IX  ,IY  )
@@ -2016,27 +2028,43 @@ SUBROUTINE SETUP2D ( SETUP , XCGRID, YCGRID, WFRCX, WFRCY, &
       END DO
    END IF
 
-!     --- allocate/reuse 2D solver workspace (with 1-cell zero halos on s_x
-!         and s_z so stencil loops run uniformly across 1..MXC, 1..MYC)
-   IF (.NOT.ALLOCATED(s_a8)) THEN
-      ALLOCATE(s_a8(8, MXC, MYC), s_b(MXC, MYC), &
+!     --- allocate/reuse 2D solver workspace (with 1-cell zero halos on s_x,
+!         s_z, s_b, s_p, s_d and s_a1..s_a4 so stencil and Schur-PCG loops
+!         run uniformly without boundary checks)
+   IF (.NOT.ALLOCATED(s_a1)) THEN
+      ALLOCATE(s_d(0:MXC+1, 0:MYC+1), s_msinv(MXC, MYC), &
+         s_a1(0:MXC+1, 0:MYC+1), s_a2(0:MXC+1, 0:MYC+1), &
+         s_a3(0:MXC+1, 0:MYC+1), s_a4(0:MXC+1, 0:MYC+1), &
+         s_a5(MXC, MYC), s_a6(MXC, MYC), s_a7(MXC, MYC), s_a8(MXC, MYC), &
+         s_b(0:MXC+1, 0:MYC+1), &
          s_x(0:MXC+1, 0:MYC+1), s_r(MXC, MYC), s_r0(MXC, MYC), &
-         s_p(MXC, MYC), s_v(MXC, MYC), s_s(MXC, MYC), &
-         s_t(MXC, MYC), s_z(0:MXC+1, 0:MYC+1), &
-         row_dot_a(MYC), row_dot_b(MYC), row_rmax(MYC), row_ixinf(MYC))
-   ELSE IF (SIZE(s_b,1).NE.MXC .OR. SIZE(s_b,2).NE.MYC) THEN
-      DEALLOCATE(s_a8, s_b, s_x, s_r, s_r0, s_p, s_v, s_s, s_t, s_z, &
-         row_dot_a, row_dot_b, row_rmax, row_ixinf)
-      ALLOCATE(s_a8(8, MXC, MYC), s_b(MXC, MYC), &
+         s_p(0:MXC+1, 0:MYC+1), s_v(MXC, MYC), s_s(MXC, MYC), &
+         s_t(0:MXC+1, 0:MYC+1), s_z(0:MXC+1, 0:MYC+1), &
+         row_dot_a(MYC), row_dot_b(MYC), row_dot_c(MYC), row_rmax(MYC), row_ixinf(MYC))
+   ELSE IF (SIZE(s_r,1).NE.MXC .OR. SIZE(s_r,2).NE.MYC) THEN
+      DEALLOCATE(s_d, s_msinv, s_a1, s_a2, s_a3, s_a4, s_a5, s_a6, s_a7, s_a8, &
+         s_b, s_x, s_r, s_r0, s_p, s_v, s_s, s_t, s_z, &
+         row_dot_a, row_dot_b, row_dot_c, row_rmax, row_ixinf)
+      ALLOCATE(s_d(0:MXC+1, 0:MYC+1), s_msinv(MXC, MYC), &
+         s_a1(0:MXC+1, 0:MYC+1), s_a2(0:MXC+1, 0:MYC+1), &
+         s_a3(0:MXC+1, 0:MYC+1), s_a4(0:MXC+1, 0:MYC+1), &
+         s_a5(MXC, MYC), s_a6(MXC, MYC), s_a7(MXC, MYC), s_a8(MXC, MYC), &
+         s_b(0:MXC+1, 0:MYC+1), &
          s_x(0:MXC+1, 0:MYC+1), s_r(MXC, MYC), s_r0(MXC, MYC), &
-         s_p(MXC, MYC), s_v(MXC, MYC), s_s(MXC, MYC), &
-         s_t(MXC, MYC), s_z(0:MXC+1, 0:MYC+1), &
-         row_dot_a(MYC), row_dot_b(MYC), row_rmax(MYC), row_ixinf(MYC))
+         s_p(0:MXC+1, 0:MYC+1), s_v(MXC, MYC), s_s(MXC, MYC), &
+         s_t(0:MXC+1, 0:MYC+1), s_z(0:MXC+1, 0:MYC+1), &
+         row_dot_a(MYC), row_dot_b(MYC), row_dot_c(MYC), row_rmax(MYC), row_ixinf(MYC))
    END IF
-   s_x(0, :) = 0.0_real64; s_x(MXC+1, :) = 0.0_real64
-   s_x(:, 0) = 0.0_real64; s_x(:, MYC+1) = 0.0_real64
-   s_z(0, :) = 0.0_real64; s_z(MXC+1, :) = 0.0_real64
-   s_z(:, 0) = 0.0_real64; s_z(:, MYC+1) = 0.0_real64
+   s_d(0,:) = 0.0_real64;  s_d(MXC+1,:) = 0.0_real64;  s_d(:,0) = 0.0_real64;  s_d(:,MYC+1) = 0.0_real64
+   s_a1(0,:) = 0.0_real64; s_a1(MXC+1,:) = 0.0_real64; s_a1(:,0) = 0.0_real64; s_a1(:,MYC+1) = 0.0_real64
+   s_a2(0,:) = 0.0_real64; s_a2(MXC+1,:) = 0.0_real64; s_a2(:,0) = 0.0_real64; s_a2(:,MYC+1) = 0.0_real64
+   s_a3(0,:) = 0.0_real64; s_a3(MXC+1,:) = 0.0_real64; s_a3(:,0) = 0.0_real64; s_a3(:,MYC+1) = 0.0_real64
+   s_a4(0,:) = 0.0_real64; s_a4(MXC+1,:) = 0.0_real64; s_a4(:,0) = 0.0_real64; s_a4(:,MYC+1) = 0.0_real64
+   s_b(0,:) = 0.0_real64;  s_b(MXC+1,:) = 0.0_real64;  s_b(:,0) = 0.0_real64;  s_b(:,MYC+1) = 0.0_real64
+   s_x(0,:) = 0.0_real64;  s_x(MXC+1,:) = 0.0_real64;  s_x(:,0) = 0.0_real64;  s_x(:,MYC+1) = 0.0_real64
+   s_p(0,:) = 0.0_real64;  s_p(MXC+1,:) = 0.0_real64;  s_p(:,0) = 0.0_real64;  s_p(:,MYC+1) = 0.0_real64
+   s_t(0,:) = 0.0_real64;  s_t(MXC+1,:) = 0.0_real64;  s_t(:,0) = 0.0_real64;  s_t(:,MYC+1) = 0.0_real64
+   s_z(0,:) = 0.0_real64;  s_z(MXC+1,:) = 0.0_real64;  s_z(:,0) = 0.0_real64;  s_z(:,MYC+1) = 0.0_real64
    CONVERGED = .TRUE.
    solver_done_s = .FALSE.
    solver_fallback_s = .FALSE.
@@ -2049,10 +2077,9 @@ SUBROUTINE SETUP2D ( SETUP , XCGRID, YCGRID, WFRCX, WFRCY, &
    !$OMP BARRIER
 
 !     --- pack row-scaled matrix D^{-1} A and right-hand side D^{-1} b into
-!         contiguous 2D double-precision arrays (eliminating KGRPNT lookups
-!         and divisions inside the solver). Off-diagonals 1..4 hold the
-!         5-point neighbours (S, W, E, N) and 5..8 hold the diagonal corners
-!         (SW, SE, NW, NE).
+!         contiguous 2D SoA double-precision arrays. s_d stores the boundary-
+!         weighted diagonal W * AMAT(INDX,1) (W = 0.5 on grid edges, 0.25 at
+!         corners) so W * A is symmetric on 5-point orthogonal grids.
    !$OMP DO SCHEDULE(STATIC)
    DO IY = 1, MYC
       ROW_NON5 = .FALSE.
@@ -2060,34 +2087,62 @@ SUBROUTINE SETUP2D ( SETUP , XCGRID, YCGRID, WFRCX, WFRCY, &
          INDX = KGRPNT(IX, IY)
          IF (INDX.GT.1 .AND. AMAT(INDX,1).NE.0.) THEN
             INV_D = 1.0_real64 / REAL(AMAT(INDX,1), real64)
-            s_a8(1,IX,IY) = REAL(AMAT(INDX,3), real64) * INV_D
-            s_a8(2,IX,IY) = REAL(AMAT(INDX,5), real64) * INV_D
-            s_a8(3,IX,IY) = REAL(AMAT(INDX,6), real64) * INV_D
-            s_a8(4,IX,IY) = REAL(AMAT(INDX,8), real64) * INV_D
-            s_a8(5,IX,IY) = REAL(AMAT(INDX,2), real64) * INV_D
-            s_a8(6,IX,IY) = REAL(AMAT(INDX,4), real64) * INV_D
-            s_a8(7,IX,IY) = REAL(AMAT(INDX,7), real64) * INV_D
-            s_a8(8,IX,IY) = REAL(AMAT(INDX,9), real64) * INV_D
-            s_b(IX,IY)    = REAL(RHS(INDX), real64) * INV_D
-            s_x(IX,IY)    = REAL(SETUP(INDX), real64)
-            IF (s_a8(5,IX,IY).NE.0.0_real64 .OR. s_a8(6,IX,IY).NE.0.0_real64 .OR. &
-               s_a8(7,IX,IY).NE.0.0_real64 .OR. s_a8(8,IX,IY).NE.0.0_real64) ROW_NON5 = .TRUE.
+            s_d(IX,IY)  = REAL(AMAT(INDX,1), real64)
+            IF (IX.EQ.1 .OR. IX.EQ.MXC) s_d(IX,IY) = 0.5_real64 * s_d(IX,IY)
+            IF (IY.EQ.1 .OR. IY.EQ.MYC) s_d(IX,IY) = 0.5_real64 * s_d(IX,IY)
+            s_a1(IX,IY) = REAL(AMAT(INDX,3), real64) * INV_D
+            s_a2(IX,IY) = REAL(AMAT(INDX,5), real64) * INV_D
+            s_a3(IX,IY) = REAL(AMAT(INDX,6), real64) * INV_D
+            s_a4(IX,IY) = REAL(AMAT(INDX,8), real64) * INV_D
+            s_a5(IX,IY) = REAL(AMAT(INDX,2), real64) * INV_D
+            s_a6(IX,IY) = REAL(AMAT(INDX,4), real64) * INV_D
+            s_a7(IX,IY) = REAL(AMAT(INDX,7), real64) * INV_D
+            s_a8(IX,IY) = REAL(AMAT(INDX,9), real64) * INV_D
+            s_b(IX,IY)  = REAL(RHS(INDX), real64) * INV_D
+            s_x(IX,IY)  = REAL(SETUP(INDX), real64)
+            IF (s_a5(IX,IY).NE.0.0_real64 .OR. s_a6(IX,IY).NE.0.0_real64 .OR. &
+               s_a7(IX,IY).NE.0.0_real64 .OR. s_a8(IX,IY).NE.0.0_real64) ROW_NON5 = .TRUE.
          ELSE
-            s_a8(:,IX,IY) = 0.0_real64
-            s_b(IX,IY)    = 0.0_real64
-            s_x(IX,IY)    = 0.0_real64
+            s_d(IX,IY)  = 0.0_real64
+            s_a1(IX,IY) = 0.0_real64; s_a2(IX,IY) = 0.0_real64
+            s_a3(IX,IY) = 0.0_real64; s_a4(IX,IY) = 0.0_real64
+            s_a5(IX,IY) = 0.0_real64; s_a6(IX,IY) = 0.0_real64
+            s_a7(IX,IY) = 0.0_real64; s_a8(IX,IY) = 0.0_real64
+            s_b(IX,IY)  = 0.0_real64
+            s_x(IX,IY)  = 0.0_real64
          END IF
       END DO
       row_dot_a(IY) = MERGE(1.0_real64, 0.0_real64, ROW_NON5)
    END DO
    !$OMP END DO
 
-   !$OMP MASTER
-   setup_five_pt_s = ALL(row_dot_a(1:MYC) .EQ. 0.0_real64)
-   !$OMP END MASTER
-   !$OMP BARRIER
-
-   FIVE_PT = setup_five_pt_s
+   FIVE_PT = ALL(row_dot_a(1:MYC) .EQ. 0.0_real64)
+   IS_SYM = .FALSE.
+   IF (FIVE_PT .AND. LSETUP.EQ.1) THEN
+      !$OMP DO SCHEDULE(STATIC)
+      DO IY = 1, MYC
+         ROW_NON5 = .FALSE.
+         DO IX = 1, MXC
+            IF (s_d(IX,IY).LT.0.0_real64) THEN
+               ROW_NON5 = .TRUE.
+            ELSE IF (s_d(IX,IY).GT.0.0_real64) THEN
+               IF (IX.LT.MXC) THEN
+                  IF (ABS(s_d(IX,IY)*s_a3(IX,IY) - s_d(IX+1,IY)*s_a2(IX+1,IY)) .GT. &
+                     1.0E-4_real64 * (ABS(s_d(IX,IY)*s_a3(IX,IY)) + ABS(s_d(IX+1,IY)*s_a2(IX+1,IY)) + 1.0E-20_real64)) &
+                     ROW_NON5 = .TRUE.
+               END IF
+               IF (IY.LT.MYC) THEN
+                  IF (ABS(s_d(IX,IY)*s_a4(IX,IY) - s_d(IX,IY+1)*s_a1(IX,IY+1)) .GT. &
+                     1.0E-4_real64 * (ABS(s_d(IX,IY)*s_a4(IX,IY)) + ABS(s_d(IX,IY+1)*s_a1(IX,IY+1)) + 1.0E-20_real64)) &
+                     ROW_NON5 = .TRUE.
+               END IF
+            END IF
+         END DO
+         row_dot_b(IY) = MERGE(1.0_real64, 0.0_real64, ROW_NON5)
+      END DO
+      !$OMP END DO
+      IS_SYM = ALL(row_dot_b(1:MYC) .EQ. 0.0_real64)
+   END IF
 
 !     --- set parameters for the solver
 
@@ -2133,9 +2188,6 @@ SUBROUTINE SETUP2D ( SETUP , XCGRID, YCGRID, WFRCX, WFRCY, &
       END IF
    END DO
    solver_resm_s = solver_resm0_s
-   solver_rho_old_s = 1.0_real64
-   solver_alpha_s   = 1.0_real64
-   solver_omega_s   = 1.0_real64
    IF (solver_resm0_s.LE.REPS_KRY) THEN
       solver_done_s = .TRUE.
       solver_it_s = 1
@@ -2150,11 +2202,13 @@ SUBROUTINE SETUP2D ( SETUP , XCGRID, YCGRID, WFRCX, WFRCY, &
    !$OMP END MASTER
    !$OMP BARRIER
 
-!     --- solve the linear system with OpenMP-parallel, thread-deterministic
-!         BiCGSTAB in double precision preconditioned by Red-Black (5-point)
-!         or 4-color (9-point) Symmetric Gauss-Seidel. For small grids
-!         (MXC*MYC < 4000), run the identical algorithm on master to avoid
-!         OpenMP barrier overhead when many threads share few rows.
+!     --- solve the linear system in double precision. Small grids
+!         (MXC*MYC < 4000) run serial SoA BiCGSTAB on master with zero
+!         OpenMP barriers. Larger symmetric 5-point Neumann grids solve the
+!         reduced Red-only Schur complement with parallel PCG (4 barriers
+!         per iteration on half the grid), and non-symmetric, 9-point or
+!         Dirichlet grids use fused parallel SoA BiCGSTAB (9 barriers/iter
+!         for 5-point). Every route is thread-deterministic.
    MAXIT_KRY = MIN(MAXIT, 250)
    IF (MXC * MYC .LT. 4000) THEN
       !$OMP MASTER
@@ -2164,222 +2218,11 @@ SUBROUTINE SETUP2D ( SETUP , XCGRID, YCGRID, WFRCX, WFRCY, &
       !$OMP END MASTER
       !$OMP BARRIER
    ELSE IF (.NOT.solver_done_s .AND. .NOT.solver_fallback_s .AND. MAXIT_KRY.GT.0) THEN
-      bicg_loop: DO IT = 1, MAXIT_KRY
-!        rho = dot(r0, r)
-         !$OMP DO SCHEDULE(STATIC)
-         DO IY = 1, MYC
-            DOTA_ROW = 0.0_real64
-            !$OMP SIMD REDUCTION(+:DOTA_ROW)
-            DO IX = 1, MXC
-               DOTA_ROW = DOTA_ROW + s_r0(IX,IY) * s_r(IX,IY)
-            END DO
-            row_dot_a(IY) = DOTA_ROW
-         END DO
-         !$OMP END DO
-
-         !$OMP MASTER
-         RHO_D = 0.0_real64
-         DO IY = 1, MYC
-            RHO_D = RHO_D + row_dot_a(IY)
-         END DO
-         solver_rho_s = RHO_D
-         IF (.NOT.(ABS(RHO_D).GT.1.0E-30_real64) .OR. .NOT.(ABS(RHO_D).LT.HUGE(1.0_real64))) THEN
-            solver_fallback_s = .TRUE.
-         ELSE IF (IT.GT.1) THEN
-            solver_beta_s = (RHO_D / solver_rho_old_s) * (solver_alpha_s / solver_omega_s)
-            IF (.NOT.(ABS(solver_beta_s).LT.HUGE(1.0_real64))) solver_fallback_s = .TRUE.
-         END IF
-         !$OMP END MASTER
-         !$OMP BARRIER
-         IF (solver_fallback_s) EXIT bicg_loop
-
-         IF (IT.EQ.1) THEN
-            !$OMP DO SCHEDULE(STATIC)
-            DO IY = 1, MYC
-               !$OMP SIMD
-               DO IX = 1, MXC
-                  s_p(IX,IY) = s_r(IX,IY)
-               END DO
-            END DO
-            !$OMP END DO
-         ELSE
-            BETA = solver_beta_s
-            OMEGA = solver_omega_s
-            !$OMP DO SCHEDULE(STATIC)
-            DO IY = 1, MYC
-               !$OMP SIMD
-               DO IX = 1, MXC
-                  s_p(IX,IY) = s_r(IX,IY) + BETA * (s_p(IX,IY) - OMEGA * s_v(IX,IY))
-               END DO
-            END DO
-            !$OMP END DO
-         END IF
-
-!        z = M^{-1} p,  v = A_s * z,  denom = dot(r0, v)
-         CALL setup2d_ssor_precond(MXC, MYC, FIVE_PT, s_p, s_z)
-         CALL setup2d_spmv(MXC, MYC, FIVE_PT, s_z, s_v, SUB_FROM_B=.FALSE.)
-
-         !$OMP DO SCHEDULE(STATIC)
-         DO IY = 1, MYC
-            DOTA_ROW = 0.0_real64
-            !$OMP SIMD REDUCTION(+:DOTA_ROW)
-            DO IX = 1, MXC
-               DOTA_ROW = DOTA_ROW + s_r0(IX,IY) * s_v(IX,IY)
-            END DO
-            row_dot_a(IY) = DOTA_ROW
-         END DO
-         !$OMP END DO
-
-         !$OMP MASTER
-         DENOM = 0.0_real64
-         DO IY = 1, MYC
-            DENOM = DENOM + row_dot_a(IY)
-         END DO
-         IF (.NOT.(ABS(DENOM).GT.1.0E-30_real64) .OR. .NOT.(ABS(DENOM).LT.HUGE(1.0_real64))) THEN
-            solver_fallback_s = .TRUE.
-         ELSE
-            solver_alpha_s = solver_rho_s / DENOM
-            IF (.NOT.(ABS(solver_alpha_s).LT.HUGE(1.0_real64))) solver_fallback_s = .TRUE.
-         END IF
-         !$OMP END MASTER
-         !$OMP BARRIER
-         IF (solver_fallback_s) EXIT bicg_loop
-
-!        x = x + alpha * z,  s = r - alpha * v,  check half-step residual
-         ALPHA = solver_alpha_s
-         !$OMP DO SCHEDULE(STATIC)
-         DO IY = 1, MYC
-            RMAX_ROW = 0.0_real64
-            IXINF_ROW = 0
-            DO IX = 1, MXC
-               s_x(IX,IY) = s_x(IX,IY) + ALPHA * s_z(IX,IY)
-               RV = s_r(IX,IY) - ALPHA * s_v(IX,IY)
-               s_s(IX,IY) = RV
-               IF (ABS(RV).GT.RMAX_ROW) THEN
-                  RMAX_ROW = ABS(RV)
-                  IXINF_ROW = IX
-               END IF
-            END DO
-            row_rmax(IY) = RMAX_ROW
-            row_ixinf(IY) = IXINF_ROW
-         END DO
-         !$OMP END DO
-
-         !$OMP MASTER
-         solver_resm_s = 0.0_real64
-         solver_ixinf_s = 0
-         solver_iyinf_s = 0
-         DO IY = 1, MYC
-            IF (row_rmax(IY).GT.solver_resm_s) THEN
-               solver_resm_s = row_rmax(IY)
-               solver_ixinf_s = row_ixinf(IY)
-               solver_iyinf_s = IY
-            END IF
-         END DO
-         solver_it_s = IT
-         IF (solver_resm_s.LE.REPS_KRY) THEN
-            solver_done_s = .TRUE.
-            IF (IAMOUT.EQ.2) THEN
-               WRITE (PRINTF,'(A,I3,A,E12.6,A,I3,A,I3,A)') &
-                  ' ++ SETUP2D: iter = ',IT,'    res = ',REAL(solver_resm_s), &
-                  ' in (IX,IY) = (',solver_ixinf_s,',',solver_iyinf_s,')'
-            END IF
-         END IF
-         !$OMP END MASTER
-         !$OMP BARRIER
-         IF (solver_done_s) EXIT bicg_loop
-
-!        z = M^{-1} s,  t = A_s * z,  omega = dot(t, s) / dot(t, t)
-         CALL setup2d_ssor_precond(MXC, MYC, FIVE_PT, s_s, s_z)
-         CALL setup2d_spmv(MXC, MYC, FIVE_PT, s_z, s_t, SUB_FROM_B=.FALSE.)
-
-         !$OMP DO SCHEDULE(STATIC)
-         DO IY = 1, MYC
-            DOTA_ROW = 0.0_real64
-            DOTB_ROW = 0.0_real64
-            !$OMP SIMD REDUCTION(+:DOTA_ROW, DOTB_ROW)
-            DO IX = 1, MXC
-               DOTA_ROW = DOTA_ROW + s_t(IX,IY) * s_t(IX,IY)
-               DOTB_ROW = DOTB_ROW + s_t(IX,IY) * s_s(IX,IY)
-            END DO
-            row_dot_a(IY) = DOTA_ROW
-            row_dot_b(IY) = DOTB_ROW
-         END DO
-         !$OMP END DO
-
-         !$OMP MASTER
-         TT = 0.0_real64
-         TS = 0.0_real64
-         DO IY = 1, MYC
-            TT = TT + row_dot_a(IY)
-            TS = TS + row_dot_b(IY)
-         END DO
-         IF (.NOT.(TT.GT.1.0E-30_real64) .OR. .NOT.(TT.LT.HUGE(1.0_real64))) THEN
-            solver_fallback_s = .TRUE.
-         ELSE
-            solver_omega_s = TS / TT
-            IF (.NOT.(ABS(solver_omega_s).GT.1.0E-30_real64) .OR. &
-               .NOT.(ABS(solver_omega_s).LT.HUGE(1.0_real64))) THEN
-               solver_fallback_s = .TRUE.
-            END IF
-         END IF
-         !$OMP END MASTER
-         !$OMP BARRIER
-         IF (solver_fallback_s) EXIT bicg_loop
-
-!        x = x + omega * z,  r = s - omega * t,  check residual inf-norm
-         OMEGA = solver_omega_s
-         !$OMP DO SCHEDULE(STATIC)
-         DO IY = 1, MYC
-            RMAX_ROW = 0.0_real64
-            IXINF_ROW = 0
-            DO IX = 1, MXC
-               s_x(IX,IY) = s_x(IX,IY) + OMEGA * s_z(IX,IY)
-               RV = s_s(IX,IY) - OMEGA * s_t(IX,IY)
-               s_r(IX,IY) = RV
-               IF (ABS(RV).GT.RMAX_ROW) THEN
-                  RMAX_ROW = ABS(RV)
-                  IXINF_ROW = IX
-               END IF
-            END DO
-            row_rmax(IY) = RMAX_ROW
-            row_ixinf(IY) = IXINF_ROW
-         END DO
-         !$OMP END DO
-
-         !$OMP MASTER
-         solver_resm_s = 0.0_real64
-         solver_ixinf_s = 0
-         solver_iyinf_s = 0
-         DO IY = 1, MYC
-            IF (row_rmax(IY).GT.solver_resm_s) THEN
-               solver_resm_s = row_rmax(IY)
-               solver_ixinf_s = row_ixinf(IY)
-               solver_iyinf_s = IY
-            END IF
-         END DO
-         solver_rho_old_s = solver_rho_s
-         solver_it_s = IT
-         IF (IAMOUT.EQ.2) THEN
-            WRITE (PRINTF,'(A,I3,A,E12.6,A,I3,A,I3,A)') &
-               ' ++ SETUP2D: iter = ',IT,'    res = ',REAL(solver_resm_s), &
-               ' in (IX,IY) = (',solver_ixinf_s,',',solver_iyinf_s,')'
-         END IF
-         IF (solver_resm_s.LE.REPS_KRY) THEN
-            solver_done_s = .TRUE.
-         ELSE IF (.NOT.(solver_resm_s.LE.1.0E8_real64)) THEN
-            solver_fallback_s = .TRUE.
-         END IF
-         !$OMP END MASTER
-         !$OMP BARRIER
-         IF (solver_done_s .OR. solver_fallback_s) EXIT bicg_loop
-      END DO bicg_loop
-      !$OMP MASTER
-      IF (.NOT.solver_done_s .AND. .NOT.solver_fallback_s .AND. solver_resm_s.LE.REPS_D) THEN
-         solver_done_s = .TRUE.
+      IF (IS_SYM) THEN
+         CALL setup2d_schur_pcg_parallel(MXC, MYC, MAXIT_KRY, REPS_D, REPS_KRY, IAMOUT)
+      ELSE
+         CALL setup2d_bicgstab_parallel(MXC, MYC, FIVE_PT, MAXIT_KRY, REPS_D, REPS_KRY, IAMOUT)
       END IF
-      !$OMP END MASTER
-      !$OMP BARRIER
    END IF
 
 !     --- fallback: parallel Red-Black (5-point) or 4-color (9-point) SOR
@@ -2445,8 +2288,8 @@ SUBROUTINE SETUP2D ( SETUP , XCGRID, YCGRID, WFRCX, WFRCY, &
                   IX0 = 1 + MOD(IY + COLOR, 2)
                   DO IX = IX0, MXC, 2
                      SETPI_D = XOM_D * (s_b(IX,IY) &
-                        - s_a8(1,IX,IY)*s_x(IX,IY-1) - s_a8(2,IX,IY)*s_x(IX-1,IY) &
-                        - s_a8(3,IX,IY)*s_x(IX+1,IY) - s_a8(4,IX,IY)*s_x(IX,IY+1)) &
+                        - s_a1(IX,IY)*s_x(IX,IY-1) - s_a2(IX,IY)*s_x(IX-1,IY) &
+                        - s_a3(IX,IY)*s_x(IX+1,IY) - s_a4(IX,IY)*s_x(IX,IY+1)) &
                         + XOM1_D * s_x(IX,IY)
                      RES_D = ABS(s_x(IX,IY) - SETPI_D)
                      IF (RES_D.GT.RMAX_ROW) THEN
@@ -2472,10 +2315,10 @@ SUBROUTINE SETUP2D ( SETUP , XCGRID, YCGRID, WFRCX, WFRCY, &
                   IXINF_ROW = row_ixinf(IY)
                   DO IX = IX0, MXC, 2
                      SETPI_D = XOM_D * (s_b(IX,IY) &
-                        - s_a8(1,IX,IY)*s_x(IX,IY-1)   - s_a8(2,IX,IY)*s_x(IX-1,IY) &
-                        - s_a8(3,IX,IY)*s_x(IX+1,IY)   - s_a8(4,IX,IY)*s_x(IX,IY+1) &
-                        - s_a8(5,IX,IY)*s_x(IX-1,IY-1) - s_a8(6,IX,IY)*s_x(IX+1,IY-1) &
-                        - s_a8(7,IX,IY)*s_x(IX-1,IY+1) - s_a8(8,IX,IY)*s_x(IX+1,IY+1)) &
+                        - s_a1(IX,IY)*s_x(IX,IY-1)   - s_a2(IX,IY)*s_x(IX-1,IY) &
+                        - s_a3(IX,IY)*s_x(IX+1,IY)   - s_a4(IX,IY)*s_x(IX,IY+1) &
+                        - s_a5(IX,IY)*s_x(IX-1,IY-1) - s_a6(IX,IY)*s_x(IX+1,IY-1) &
+                        - s_a7(IX,IY)*s_x(IX-1,IY+1) - s_a8(IX,IY)*s_x(IX+1,IY+1)) &
                         + XOM1_D * s_x(IX,IY)
                      RES_D = ABS(s_x(IX,IY) - SETPI_D)
                      IF (RES_D.GT.RMAX_ROW) THEN
@@ -2597,7 +2440,7 @@ end subroutine SETUP2D
 subroutine setup2d_spmv(nx, ny, five_pt, x_in, y_out, sub_from_b)
 !  Apply the row-scaled 2D stencil A_s to x_in (with 1-cell zero halo):
 !  y_out = b - A_s * x_in when sub_from_b is true, else y_out = A_s * x_in.
-!  Executed cooperatively by all threads inside SWCOMP's OpenMP region.
+!  Executed cooperatively by all threads inside SWCOMP OpenMP region.
    integer, intent(in) :: nx, ny
    logical, intent(in) :: five_pt, sub_from_b
    real(real64), intent(in) :: x_in(0:nx+1, 0:ny+1)
@@ -2612,8 +2455,8 @@ subroutine setup2d_spmv(nx, ny, five_pt, x_in, y_out, sub_from_b)
             !$OMP SIMD PRIVATE(ax)
             do ix = 1, nx
                ax = x_in(ix,iy) &
-                  + s_a8(1,ix,iy)*x_in(ix,iy-1) + s_a8(2,ix,iy)*x_in(ix-1,iy) &
-                  + s_a8(3,ix,iy)*x_in(ix+1,iy) + s_a8(4,ix,iy)*x_in(ix,iy+1)
+                  + s_a1(ix,iy)*x_in(ix,iy-1) + s_a2(ix,iy)*x_in(ix-1,iy) &
+                  + s_a3(ix,iy)*x_in(ix+1,iy) + s_a4(ix,iy)*x_in(ix,iy+1)
                y_out(ix,iy) = s_b(ix,iy) - ax
             end do
          end do
@@ -2624,8 +2467,8 @@ subroutine setup2d_spmv(nx, ny, five_pt, x_in, y_out, sub_from_b)
             !$OMP SIMD
             do ix = 1, nx
                y_out(ix,iy) = x_in(ix,iy) &
-                  + s_a8(1,ix,iy)*x_in(ix,iy-1) + s_a8(2,ix,iy)*x_in(ix-1,iy) &
-                  + s_a8(3,ix,iy)*x_in(ix+1,iy) + s_a8(4,ix,iy)*x_in(ix,iy+1)
+                  + s_a1(ix,iy)*x_in(ix,iy-1) + s_a2(ix,iy)*x_in(ix-1,iy) &
+                  + s_a3(ix,iy)*x_in(ix+1,iy) + s_a4(ix,iy)*x_in(ix,iy+1)
             end do
          end do
          !$OMP END DO
@@ -2637,10 +2480,10 @@ subroutine setup2d_spmv(nx, ny, five_pt, x_in, y_out, sub_from_b)
             !$OMP SIMD PRIVATE(ax)
             do ix = 1, nx
                ax = x_in(ix,iy) &
-                  + s_a8(1,ix,iy)*x_in(ix,iy-1)   + s_a8(2,ix,iy)*x_in(ix-1,iy) &
-                  + s_a8(3,ix,iy)*x_in(ix+1,iy)   + s_a8(4,ix,iy)*x_in(ix,iy+1) &
-                  + s_a8(5,ix,iy)*x_in(ix-1,iy-1) + s_a8(6,ix,iy)*x_in(ix+1,iy-1) &
-                  + s_a8(7,ix,iy)*x_in(ix-1,iy+1) + s_a8(8,ix,iy)*x_in(ix+1,iy+1)
+                  + s_a1(ix,iy)*x_in(ix,iy-1)   + s_a2(ix,iy)*x_in(ix-1,iy) &
+                  + s_a3(ix,iy)*x_in(ix+1,iy)   + s_a4(ix,iy)*x_in(ix,iy+1) &
+                  + s_a5(ix,iy)*x_in(ix-1,iy-1) + s_a6(ix,iy)*x_in(ix+1,iy-1) &
+                  + s_a7(ix,iy)*x_in(ix-1,iy+1) + s_a8(ix,iy)*x_in(ix+1,iy+1)
                y_out(ix,iy) = s_b(ix,iy) - ax
             end do
          end do
@@ -2651,10 +2494,10 @@ subroutine setup2d_spmv(nx, ny, five_pt, x_in, y_out, sub_from_b)
             !$OMP SIMD
             do ix = 1, nx
                y_out(ix,iy) = x_in(ix,iy) &
-                  + s_a8(1,ix,iy)*x_in(ix,iy-1)   + s_a8(2,ix,iy)*x_in(ix-1,iy) &
-                  + s_a8(3,ix,iy)*x_in(ix+1,iy)   + s_a8(4,ix,iy)*x_in(ix,iy+1) &
-                  + s_a8(5,ix,iy)*x_in(ix-1,iy-1) + s_a8(6,ix,iy)*x_in(ix+1,iy-1) &
-                  + s_a8(7,ix,iy)*x_in(ix-1,iy+1) + s_a8(8,ix,iy)*x_in(ix+1,iy+1)
+                  + s_a1(ix,iy)*x_in(ix,iy-1)   + s_a2(ix,iy)*x_in(ix-1,iy) &
+                  + s_a3(ix,iy)*x_in(ix+1,iy)   + s_a4(ix,iy)*x_in(ix,iy+1) &
+                  + s_a5(ix,iy)*x_in(ix-1,iy-1) + s_a6(ix,iy)*x_in(ix+1,iy-1) &
+                  + s_a7(ix,iy)*x_in(ix-1,iy+1) + s_a8(ix,iy)*x_in(ix+1,iy+1)
             end do
          end do
          !$OMP END DO
@@ -2662,61 +2505,332 @@ subroutine setup2d_spmv(nx, ny, five_pt, x_in, y_out, sub_from_b)
    end if
 end subroutine setup2d_spmv
 
-subroutine setup2d_ssor_precond(nx, ny, five_pt, r_in, z_out)
-!  Apply one symmetric Gauss-Seidel (SSOR with omega = 1) preconditioner step
-!  z_out = M^{-1} r_in starting from z_out = 0: Red-Black (2 colors) for
-!  5-point orthogonal grids and 4-color ordering for 9-point curvilinear
-!  grids. Each color has no intra-color dependencies and runs in parallel
-!  with SIMD.
-   integer, intent(in) :: nx, ny
-   logical, intent(in) :: five_pt
-   real(real64), intent(in) :: r_in(nx, ny)
-   real(real64), intent(inout) :: z_out(0:nx+1, 0:ny+1)
-   integer :: ix, iy, ix0, iy0, ic, ix_c, iy_c
+subroutine setup2d_schur_pcg_parallel(nx, ny, maxit_kry, reps_d, reps_kry, iamout)
+!  OpenMP-parallel, thread-deterministic diagonally-preconditioned Conjugate
+!  Gradient on the reduced Red-only Schur complement S x_R = f_R for symmetric
+!  5-point systems (LSETUP = 1). Eliminating Black points exactly halves the
+!  system size and condition number, and every PCG iteration takes only 4
+!  OpenMP barriers on half the grid (with deterministic row-order sums
+!  computed locally by each thread, avoiding master-only barriers).
+   use swan_io_units, only: PRINTF
+   integer, intent(in) :: nx, ny, maxit_kry, iamout
+   real(real64), intent(in) :: reps_d, reps_kry
+   integer :: it, ix, iy, ix0, ixinf_r, ixinf_g, iyinf_g
+   real(real64) :: diag_s, rz_row, pv_row, rz, rz_new, pv, alpha, beta
+   real(real64) :: rmax_row, rmax_g, res_s, rv, tv, zv
 
-   if (five_pt) then
-!     For 2-color Red-Black symmetric Gauss-Seidel starting from z = 0, the
-!     backward black pass sees unchanged red neighbours and is a no-op:
-!     Step 1 (forward red): z_R = r_R.
+!  Precompute Black elimination of initial guess and RHS:
+!  t_B = s_b_B - A_BR x_R (= exact x_B for current x_R)
+   !$OMP DO SCHEDULE(STATIC)
+   do iy = 1, ny
+      ix0 = 1 + mod(iy + 1, 2)
+      !$OMP SIMD
+      do ix = ix0, nx, 2
+         s_t(ix,iy) = s_b(ix,iy) &
+            - s_a1(ix,iy)*s_x(ix,iy-1) - s_a2(ix,iy)*s_x(ix-1,iy) &
+            - s_a3(ix,iy)*s_x(ix+1,iy) - s_a4(ix,iy)*s_x(ix,iy+1)
+      end do
+   end do
+   !$OMP END DO
+
+!  Compute Red residual r_R = W_R D_R (s_b_R - x_R - A_RB t_B), diagonal
+!  preconditioner inv_ms = 1 / diag(S), initial search direction p_R = z_R,
+!  and rz = dot(r_R, z_R).
+   !$OMP DO SCHEDULE(STATIC)
+   do iy = 1, ny
+      ix0 = 1 + mod(iy, 2)
+      rz_row = 0.0_real64
+      rmax_row = 0.0_real64
+      ixinf_r = 0
+      do ix = ix0, nx, 2
+         if (s_d(ix,iy) .gt. 0.0_real64) then
+            diag_s = s_d(ix,iy) * (1.0_real64 &
+               - s_a1(ix,iy)*s_a4(ix,iy-1) - s_a2(ix,iy)*s_a3(ix-1,iy) &
+               - s_a3(ix,iy)*s_a2(ix+1,iy) - s_a4(ix,iy)*s_a1(ix,iy+1))
+            if (diag_s .gt. 1.0e-30_real64) then
+               s_msinv(ix,iy) = 1.0_real64 / diag_s
+            else
+               s_msinv(ix,iy) = 0.0_real64
+            end if
+            res_s = s_b(ix,iy) - (s_x(ix,iy) &
+               + s_a1(ix,iy)*s_t(ix,iy-1) + s_a2(ix,iy)*s_t(ix-1,iy) &
+               + s_a3(ix,iy)*s_t(ix+1,iy) + s_a4(ix,iy)*s_t(ix,iy+1))
+            rv = s_d(ix,iy) * res_s
+            s_r(ix,iy) = rv
+            zv = s_msinv(ix,iy) * rv
+            s_p(ix,iy) = zv
+            rz_row = rz_row + rv * zv
+            if (abs(res_s) .gt. rmax_row) then
+               rmax_row = abs(res_s)
+               ixinf_r = ix
+            end if
+         else
+            s_msinv(ix,iy) = 0.0_real64
+            s_r(ix,iy) = 0.0_real64
+            s_p(ix,iy) = 0.0_real64
+         end if
+      end do
+      row_dot_b(iy) = rz_row
+      row_rmax(iy) = rmax_row
+      row_ixinf(iy) = ixinf_r
+   end do
+   !$OMP END DO
+
+   rz = 0.0_real64
+   rmax_g = 0.0_real64
+   ixinf_g = 0
+   iyinf_g = 0
+   do iy = 1, ny
+      rz = rz + row_dot_b(iy)
+      if (row_rmax(iy) .gt. rmax_g) then
+         rmax_g = row_rmax(iy)
+         ixinf_g = row_ixinf(iy)
+         iyinf_g = iy
+      end if
+   end do
+
+   if (rmax_g .le. reps_kry) then
+      !$OMP DO SCHEDULE(STATIC)
+      do iy = 1, ny
+         ix0 = 1 + mod(iy + 1, 2)
+         !$OMP SIMD
+         do ix = ix0, nx, 2
+            s_x(ix,iy) = s_t(ix,iy)
+         end do
+      end do
+      !$OMP END DO
+      !$OMP MASTER
+      solver_resm_s = rmax_g
+      solver_ixinf_s = ixinf_g
+      solver_iyinf_s = iyinf_g
+      solver_it_s = 1
+      solver_done_s = .true.
+      !$OMP END MASTER
+      !$OMP BARRIER
+      return
+   end if
+
+   pcg_loop: do it = 1, maxit_kry
+      if (.not.(rz .gt. 1.0e-60_real64) .or. .not.(rz .lt. huge(1.0_real64))) then
+         !$OMP MASTER
+         solver_fallback_s = .true.
+         !$OMP END MASTER
+         !$OMP BARRIER
+         exit pcg_loop
+      end if
+
+!     Barrier 1: t_B = D_B^{-1} A_BR p_R (Black points only)
+      !$OMP DO SCHEDULE(STATIC)
+      do iy = 1, ny
+         ix0 = 1 + mod(iy + 1, 2)
+         !$OMP SIMD
+         do ix = ix0, nx, 2
+            s_t(ix,iy) = s_a1(ix,iy)*s_p(ix,iy-1) + s_a2(ix,iy)*s_p(ix-1,iy) &
+               + s_a3(ix,iy)*s_p(ix+1,iy) + s_a4(ix,iy)*s_p(ix,iy+1)
+         end do
+      end do
+      !$OMP END DO
+
+!     Barrier 2: v_R = S p_R = W_R D_R (p_R - A_RB t_B) and pv = dot(p_R, v_R)
+      !$OMP DO SCHEDULE(STATIC)
+      do iy = 1, ny
+         ix0 = 1 + mod(iy, 2)
+         pv_row = 0.0_real64
+         !$OMP SIMD PRIVATE(tv) REDUCTION(+:pv_row)
+         do ix = ix0, nx, 2
+            tv = s_d(ix,iy) * (s_p(ix,iy) &
+               - (s_a1(ix,iy)*s_t(ix,iy-1) + s_a2(ix,iy)*s_t(ix-1,iy) &
+               + s_a3(ix,iy)*s_t(ix+1,iy) + s_a4(ix,iy)*s_t(ix,iy+1)))
+            s_v(ix,iy) = tv
+            pv_row = pv_row + s_p(ix,iy) * tv
+         end do
+         row_dot_a(iy) = pv_row
+      end do
+      !$OMP END DO
+
+      pv = 0.0_real64
+      do iy = 1, ny
+         pv = pv + row_dot_a(iy)
+      end do
+      if (.not.(pv .gt. 1.0e-60_real64) .or. .not.(pv .lt. huge(1.0_real64))) then
+         !$OMP MASTER
+         solver_fallback_s = .true.
+         !$OMP END MASTER
+         !$OMP BARRIER
+         exit pcg_loop
+      end if
+      alpha = rz / pv
+
+!     Barrier 3: x_R += alpha*p_R, r_R -= alpha*v_R, z_R = M_R^{-1} r_R,
+!     rz_new = dot(r_R, z_R), and scaled residual inf-norm ||D_R^{-1} r_R||_inf
+      !$OMP DO SCHEDULE(STATIC)
+      do iy = 1, ny
+         ix0 = 1 + mod(iy, 2)
+         rz_row = 0.0_real64
+         rmax_row = 0.0_real64
+         ixinf_r = 0
+         do ix = ix0, nx, 2
+            s_x(ix,iy) = s_x(ix,iy) + alpha * s_p(ix,iy)
+            rv = s_r(ix,iy) - alpha * s_v(ix,iy)
+            s_r(ix,iy) = rv
+            zv = s_msinv(ix,iy) * rv
+            s_z(ix,iy) = zv
+            rz_row = rz_row + rv * zv
+            if (s_d(ix,iy) .gt. 0.0_real64) then
+               res_s = abs(rv) / s_d(ix,iy)
+               if (res_s .gt. rmax_row) then
+                  rmax_row = res_s
+                  ixinf_r = ix
+               end if
+            end if
+         end do
+         row_dot_b(iy) = rz_row
+         row_rmax(iy) = rmax_row
+         row_ixinf(iy) = ixinf_r
+      end do
+      !$OMP END DO
+
+      rz_new = 0.0_real64
+      rmax_g = 0.0_real64
+      ixinf_g = 0
+      iyinf_g = 0
+      do iy = 1, ny
+         rz_new = rz_new + row_dot_b(iy)
+         if (row_rmax(iy) .gt. rmax_g) then
+            rmax_g = row_rmax(iy)
+            ixinf_g = row_ixinf(iy)
+            iyinf_g = iy
+         end if
+      end do
+
+      if (iamout .eq. 2) then
+         !$OMP MASTER
+         write (PRINTF,'(A,I3,A,E12.6,A,I3,A,I3,A)') &
+            ' ++ SETUP2D: iter = ',it,'    res = ',real(rmax_g), &
+            ' in (IX,IY) = (',ixinf_g,',',iyinf_g,')'
+         !$OMP END MASTER
+      end if
+
+      if (rmax_g .le. reps_kry) then
+         !$OMP MASTER
+         solver_resm_s = rmax_g
+         solver_ixinf_s = ixinf_g
+         solver_iyinf_s = iyinf_g
+         solver_it_s = it
+         solver_done_s = .true.
+         !$OMP END MASTER
+         !$OMP BARRIER
+         exit pcg_loop
+      else if (.not.(rmax_g .le. 1.0e8_real64)) then
+         !$OMP MASTER
+         solver_resm_s = rmax_g
+         solver_it_s = it
+         solver_fallback_s = .true.
+         !$OMP END MASTER
+         !$OMP BARRIER
+         exit pcg_loop
+      end if
+
+      beta = rz_new / rz
+      rz = rz_new
+
+!     Barrier 4: p_R = z_R + beta * p_R (Red points only)
       !$OMP DO SCHEDULE(STATIC)
       do iy = 1, ny
          ix0 = 1 + mod(iy, 2)
          !$OMP SIMD
          do ix = ix0, nx, 2
-            z_out(ix,iy) = r_in(ix,iy)
+            s_p(ix,iy) = s_z(ix,iy) + beta * s_p(ix,iy)
          end do
       end do
       !$OMP END DO
+   end do pcg_loop
 
-!     Step 2 (black): z_B = r_B - A_BR * z_R.
+   !$OMP MASTER
+   if (.not.solver_done_s .and. .not.solver_fallback_s) then
+      solver_resm_s = rmax_g
+      solver_ixinf_s = ixinf_g
+      solver_iyinf_s = iyinf_g
+      solver_it_s = maxit_kry
+      if (rmax_g .le. reps_d) solver_done_s = .true.
+   end if
+   !$OMP END MASTER
+   !$OMP BARRIER
+
+!  Recover exact Black solution x_B = s_b_B - A_BR x_R whenever x_R stayed finite
+   if (solver_done_s .or. solver_resm_s .le. 1.0e8_real64) then
+      !$OMP DO SCHEDULE(STATIC)
+      do iy = 1, ny
+         ix0 = 1 + mod(iy + 1, 2)
+         !$OMP SIMD
+         do ix = ix0, nx, 2
+            s_x(ix,iy) = s_b(ix,iy) &
+               - s_a1(ix,iy)*s_x(ix,iy-1) - s_a2(ix,iy)*s_x(ix-1,iy) &
+               - s_a3(ix,iy)*s_x(ix+1,iy) - s_a4(ix,iy)*s_x(ix,iy+1)
+         end do
+      end do
+      !$OMP END DO
+   end if
+end subroutine setup2d_schur_pcg_parallel
+
+subroutine setup2d_ssor_precond(nx, ny, five_pt, r_in, z_out, pre_copied)
+!  Apply one symmetric Gauss-Seidel (SSOR with omega = 1) preconditioner step
+!  z_out = M^{-1} r_in starting from z_out = 0: Red-Black (2 colors) for
+!  5-point orthogonal grids and 4-color ordering for 9-point curvilinear grids.
+!  When pre_copied is true and five_pt is true, Red points of z_out already
+!  hold r_in (fused into the preceding vector update loop), saving 1 barrier.
+   integer, intent(in) :: nx, ny
+   logical, intent(in) :: five_pt
+   logical, intent(in), optional :: pre_copied
+!  r_in takes its shape from the caller. One caller passes the inner part of
+!  an array with a halo, s_p(1:nx,1:ny). With the shape (nx,ny) written
+!  here, the compiler copied that part to a new array at every call, on
+!  every thread that takes part in the loops below.
+   real(real64), intent(in) :: r_in(:, :)
+   real(real64), intent(inout) :: z_out(0:nx+1, 0:ny+1)
+   integer :: ix, iy, ix0, iy0, ic, ix_c, iy_c
+   logical :: skip_copy
+
+   skip_copy = .false.
+   if (present(pre_copied)) skip_copy = pre_copied
+
+   if (five_pt) then
+      if (.not. skip_copy) then
+         !$OMP DO SCHEDULE(STATIC)
+         do iy = 1, ny
+            ix0 = 1 + mod(iy, 2)
+            !$OMP SIMD
+            do ix = ix0, nx, 2
+               z_out(ix,iy) = r_in(ix,iy)
+            end do
+         end do
+         !$OMP END DO
+      end if
+
       !$OMP DO SCHEDULE(STATIC)
       do iy = 1, ny
          ix0 = 1 + mod(iy + 1, 2)
          !$OMP SIMD
          do ix = ix0, nx, 2
             z_out(ix,iy) = r_in(ix,iy) &
-               - s_a8(1,ix,iy)*z_out(ix,iy-1) - s_a8(2,ix,iy)*z_out(ix-1,iy) &
-               - s_a8(3,ix,iy)*z_out(ix+1,iy) - s_a8(4,ix,iy)*z_out(ix,iy+1)
+               - s_a1(ix,iy)*z_out(ix,iy-1) - s_a2(ix,iy)*z_out(ix-1,iy) &
+               - s_a3(ix,iy)*z_out(ix+1,iy) - s_a4(ix,iy)*z_out(ix,iy+1)
          end do
       end do
       !$OMP END DO
 
-!     Step 3 (backward red): z_R = r_R - A_RB * z_B (z_R still holds r_R).
       !$OMP DO SCHEDULE(STATIC)
       do iy = 1, ny
          ix0 = 1 + mod(iy, 2)
          !$OMP SIMD
          do ix = ix0, nx, 2
             z_out(ix,iy) = z_out(ix,iy) &
-               - s_a8(1,ix,iy)*z_out(ix,iy-1) - s_a8(2,ix,iy)*z_out(ix-1,iy) &
-               - s_a8(3,ix,iy)*z_out(ix+1,iy) - s_a8(4,ix,iy)*z_out(ix,iy+1)
+               - s_a1(ix,iy)*z_out(ix,iy-1) - s_a2(ix,iy)*z_out(ix-1,iy) &
+               - s_a3(ix,iy)*z_out(ix+1,iy) - s_a4(ix,iy)*z_out(ix,iy+1)
          end do
       end do
       !$OMP END DO
    else
-!     4-color symmetric Gauss-Seidel for 9-point curvilinear stencils: zero
-!     interior first, sweep colors 0..3 forward, then colors 2..0 backward
-!     (color 3 backward is a no-op since its neighbours 0..2 are unchanged).
       !$OMP DO SCHEDULE(STATIC)
       do iy = 1, ny
          !$OMP SIMD
@@ -2736,10 +2850,10 @@ subroutine setup2d_ssor_precond(nx, ny, five_pt, r_in, z_out)
             !$OMP SIMD
             do ix = ix0, nx, 2
                z_out(ix,iy) = r_in(ix,iy) &
-                  - s_a8(1,ix,iy)*z_out(ix,iy-1)   - s_a8(2,ix,iy)*z_out(ix-1,iy) &
-                  - s_a8(3,ix,iy)*z_out(ix+1,iy)   - s_a8(4,ix,iy)*z_out(ix,iy+1) &
-                  - s_a8(5,ix,iy)*z_out(ix-1,iy-1) - s_a8(6,ix,iy)*z_out(ix+1,iy-1) &
-                  - s_a8(7,ix,iy)*z_out(ix-1,iy+1) - s_a8(8,ix,iy)*z_out(ix+1,iy+1)
+                  - s_a1(ix,iy)*z_out(ix,iy-1)   - s_a2(ix,iy)*z_out(ix-1,iy) &
+                  - s_a3(ix,iy)*z_out(ix+1,iy)   - s_a4(ix,iy)*z_out(ix,iy+1) &
+                  - s_a5(ix,iy)*z_out(ix-1,iy-1) - s_a6(ix,iy)*z_out(ix+1,iy-1) &
+                  - s_a7(ix,iy)*z_out(ix-1,iy+1) - s_a8(ix,iy)*z_out(ix+1,iy+1)
             end do
          end do
          !$OMP END DO
@@ -2755,10 +2869,10 @@ subroutine setup2d_ssor_precond(nx, ny, five_pt, r_in, z_out)
             !$OMP SIMD
             do ix = ix0, nx, 2
                z_out(ix,iy) = r_in(ix,iy) &
-                  - s_a8(1,ix,iy)*z_out(ix,iy-1)   - s_a8(2,ix,iy)*z_out(ix-1,iy) &
-                  - s_a8(3,ix,iy)*z_out(ix+1,iy)   - s_a8(4,ix,iy)*z_out(ix,iy+1) &
-                  - s_a8(5,ix,iy)*z_out(ix-1,iy-1) - s_a8(6,ix,iy)*z_out(ix+1,iy-1) &
-                  - s_a8(7,ix,iy)*z_out(ix-1,iy+1) - s_a8(8,ix,iy)*z_out(ix+1,iy+1)
+                  - s_a1(ix,iy)*z_out(ix,iy-1)   - s_a2(ix,iy)*z_out(ix-1,iy) &
+                  - s_a3(ix,iy)*z_out(ix+1,iy)   - s_a4(ix,iy)*z_out(ix,iy+1) &
+                  - s_a5(ix,iy)*z_out(ix-1,iy-1) - s_a6(ix,iy)*z_out(ix+1,iy-1) &
+                  - s_a7(ix,iy)*z_out(ix-1,iy+1) - s_a8(ix,iy)*z_out(ix+1,iy+1)
             end do
          end do
          !$OMP END DO
@@ -2766,10 +2880,330 @@ subroutine setup2d_ssor_precond(nx, ny, five_pt, r_in, z_out)
    end if
 end subroutine setup2d_ssor_precond
 
+subroutine setup2d_bicgstab_parallel(nx, ny, five_pt, maxit_kry, reps_d, reps_kry, iamout)
+!  Fused OpenMP-parallel, thread-deterministic BiCGSTAB with Red-Black / 4-color
+!  SGS preconditioning for general (non-symmetric, 9-point or LSETUP=2) grids.
+!  Fuses dot products into SpMV and residual updates, fuses Red-copy into p/s
+!  updates, and reduces the small row arrays locally on every thread in fixed
+!  row order, cutting 5-point barrier count from 19 down to 9 per iteration.
+   use swan_io_units, only: PRINTF
+   integer, intent(in) :: nx, ny, maxit_kry, iamout
+   logical, intent(in) :: five_pt
+   real(real64), intent(in) :: reps_d, reps_kry
+   integer :: it, ix, iy, ixinf_r, ixinf_g, iyinf_g
+   real(real64) :: rho_d, rho_old, alpha, omega, beta, denom, tt, ts
+   real(real64) :: dota_row, dotb_row, rmax_row, rmax_g, rv, tv
+
+   rho_old = 1.0_real64
+   alpha   = 1.0_real64
+   omega   = 1.0_real64
+   rmax_g  = 0.0_real64
+
+!  Initial rho = dot(r0, r)
+   !$OMP DO SCHEDULE(STATIC)
+   do iy = 1, ny
+      dota_row = 0.0_real64
+      !$OMP SIMD REDUCTION(+:dota_row)
+      do ix = 1, nx
+         dota_row = dota_row + s_r0(ix,iy) * s_r(ix,iy)
+      end do
+      row_dot_a(iy) = dota_row
+   end do
+   !$OMP END DO
+
+   rho_d = 0.0_real64
+   do iy = 1, ny
+      rho_d = rho_d + row_dot_a(iy)
+   end do
+
+   bicg_loop: do it = 1, maxit_kry
+      if (.not.(abs(rho_d).gt.1.0e-30_real64) .or. .not.(abs(rho_d).lt.huge(1.0_real64))) then
+         !$OMP MASTER
+         solver_fallback_s = .true.
+         !$OMP END MASTER
+         !$OMP BARRIER
+         exit bicg_loop
+      end if
+
+      if (it .eq. 1) then
+         !$OMP DO SCHEDULE(STATIC)
+         do iy = 1, ny
+            !$OMP SIMD
+            do ix = 1, nx
+               s_p(ix,iy) = s_r(ix,iy)
+               if (five_pt) s_z(ix,iy) = s_r(ix,iy)
+            end do
+         end do
+         !$OMP END DO
+      else
+         beta = (rho_d / rho_old) * (alpha / omega)
+         if (.not.(abs(beta).lt.huge(1.0_real64))) then
+            !$OMP MASTER
+            solver_fallback_s = .true.
+            !$OMP END MASTER
+            !$OMP BARRIER
+            exit bicg_loop
+         end if
+         !$OMP DO SCHEDULE(STATIC)
+         do iy = 1, ny
+            !$OMP SIMD PRIVATE(tv)
+            do ix = 1, nx
+               tv = s_r(ix,iy) + beta * (s_p(ix,iy) - omega * s_v(ix,iy))
+               s_p(ix,iy) = tv
+               if (five_pt) s_z(ix,iy) = tv
+            end do
+         end do
+         !$OMP END DO
+      end if
+
+      call setup2d_ssor_precond(nx, ny, five_pt, s_p(1:nx, 1:ny), s_z, pre_copied=five_pt)
+
+!     Fused v = A_s * z and denom = dot(r0, v)
+      if (five_pt) then
+         !$OMP DO SCHEDULE(STATIC)
+         do iy = 1, ny
+            dota_row = 0.0_real64
+            !$OMP SIMD PRIVATE(tv) REDUCTION(+:dota_row)
+            do ix = 1, nx
+               tv = s_z(ix,iy) &
+                  + s_a1(ix,iy)*s_z(ix,iy-1) + s_a2(ix,iy)*s_z(ix-1,iy) &
+                  + s_a3(ix,iy)*s_z(ix+1,iy) + s_a4(ix,iy)*s_z(ix,iy+1)
+               s_v(ix,iy) = tv
+               dota_row = dota_row + s_r0(ix,iy) * tv
+            end do
+            row_dot_a(iy) = dota_row
+         end do
+         !$OMP END DO
+      else
+         !$OMP DO SCHEDULE(STATIC)
+         do iy = 1, ny
+            dota_row = 0.0_real64
+            !$OMP SIMD PRIVATE(tv) REDUCTION(+:dota_row)
+            do ix = 1, nx
+               tv = s_z(ix,iy) &
+                  + s_a1(ix,iy)*s_z(ix,iy-1)   + s_a2(ix,iy)*s_z(ix-1,iy) &
+                  + s_a3(ix,iy)*s_z(ix+1,iy)   + s_a4(ix,iy)*s_z(ix,iy+1) &
+                  + s_a5(ix,iy)*s_z(ix-1,iy-1) + s_a6(ix,iy)*s_z(ix+1,iy-1) &
+                  + s_a7(ix,iy)*s_z(ix-1,iy+1) + s_a8(ix,iy)*s_z(ix+1,iy+1)
+               s_v(ix,iy) = tv
+               dota_row = dota_row + s_r0(ix,iy) * tv
+            end do
+            row_dot_a(iy) = dota_row
+         end do
+         !$OMP END DO
+      end if
+
+      denom = 0.0_real64
+      do iy = 1, ny
+         denom = denom + row_dot_a(iy)
+      end do
+      if (.not.(abs(denom).gt.1.0e-30_real64) .or. .not.(abs(denom).lt.huge(1.0_real64))) then
+         !$OMP MASTER
+         solver_fallback_s = .true.
+         !$OMP END MASTER
+         !$OMP BARRIER
+         exit bicg_loop
+      end if
+      alpha = rho_d / denom
+      if (.not.(abs(alpha).lt.huge(1.0_real64))) then
+         !$OMP MASTER
+         solver_fallback_s = .true.
+         !$OMP END MASTER
+         !$OMP BARRIER
+         exit bicg_loop
+      end if
+
+!     Fused x += alpha*z, s = r - alpha*v, rmax, and z = s (for 5-pt SGS step 1)
+      !$OMP DO SCHEDULE(STATIC)
+      do iy = 1, ny
+         rmax_row = 0.0_real64
+         ixinf_r = 0
+         do ix = 1, nx
+            s_x(ix,iy) = s_x(ix,iy) + alpha * s_z(ix,iy)
+            rv = s_r(ix,iy) - alpha * s_v(ix,iy)
+            s_s(ix,iy) = rv
+            if (five_pt) s_z(ix,iy) = rv
+            if (abs(rv) .gt. rmax_row) then
+               rmax_row = abs(rv)
+               ixinf_r = ix
+            end if
+         end do
+         row_rmax(iy) = rmax_row
+         row_ixinf(iy) = ixinf_r
+      end do
+      !$OMP END DO
+
+      rmax_g = 0.0_real64
+      ixinf_g = 0
+      iyinf_g = 0
+      do iy = 1, ny
+         if (row_rmax(iy) .gt. rmax_g) then
+            rmax_g = row_rmax(iy)
+            ixinf_g = row_ixinf(iy)
+            iyinf_g = iy
+         end if
+      end do
+      if (rmax_g .le. reps_kry) then
+         !$OMP MASTER
+         solver_resm_s = rmax_g
+         solver_ixinf_s = ixinf_g
+         solver_iyinf_s = iyinf_g
+         solver_it_s = it
+         solver_done_s = .true.
+         if (iamout .eq. 2) then
+            write (PRINTF,'(A,I3,A,E12.6,A,I3,A,I3,A)') &
+               ' ++ SETUP2D: iter = ',it,'    res = ',real(rmax_g), &
+               ' in (IX,IY) = (',ixinf_g,',',iyinf_g,')'
+         end if
+         !$OMP END MASTER
+         !$OMP BARRIER
+         exit bicg_loop
+      end if
+
+      call setup2d_ssor_precond(nx, ny, five_pt, s_s, s_z, pre_copied=five_pt)
+
+!     Fused t = A_s * z, tt = dot(t, t), ts = dot(t, s)
+      if (five_pt) then
+         !$OMP DO SCHEDULE(STATIC)
+         do iy = 1, ny
+            dota_row = 0.0_real64
+            dotb_row = 0.0_real64
+            !$OMP SIMD PRIVATE(tv) REDUCTION(+:dota_row, dotb_row)
+            do ix = 1, nx
+               tv = s_z(ix,iy) &
+                  + s_a1(ix,iy)*s_z(ix,iy-1) + s_a2(ix,iy)*s_z(ix-1,iy) &
+                  + s_a3(ix,iy)*s_z(ix+1,iy) + s_a4(ix,iy)*s_z(ix,iy+1)
+               s_t(ix,iy) = tv
+               dota_row = dota_row + tv * tv
+               dotb_row = dotb_row + tv * s_s(ix,iy)
+            end do
+            row_dot_a(iy) = dota_row
+            row_dot_b(iy) = dotb_row
+         end do
+         !$OMP END DO
+      else
+         !$OMP DO SCHEDULE(STATIC)
+         do iy = 1, ny
+            dota_row = 0.0_real64
+            dotb_row = 0.0_real64
+            !$OMP SIMD PRIVATE(tv) REDUCTION(+:dota_row, dotb_row)
+            do ix = 1, nx
+               tv = s_z(ix,iy) &
+                  + s_a1(ix,iy)*s_z(ix,iy-1)   + s_a2(ix,iy)*s_z(ix-1,iy) &
+                  + s_a3(ix,iy)*s_z(ix+1,iy)   + s_a4(ix,iy)*s_z(ix,iy+1) &
+                  + s_a5(ix,iy)*s_z(ix-1,iy-1) + s_a6(ix,iy)*s_z(ix+1,iy-1) &
+                  + s_a7(ix,iy)*s_z(ix-1,iy+1) + s_a8(ix,iy)*s_z(ix+1,iy+1)
+               s_t(ix,iy) = tv
+               dota_row = dota_row + tv * tv
+               dotb_row = dotb_row + tv * s_s(ix,iy)
+            end do
+            row_dot_a(iy) = dota_row
+            row_dot_b(iy) = dotb_row
+         end do
+         !$OMP END DO
+      end if
+
+      tt = 0.0_real64
+      ts = 0.0_real64
+      do iy = 1, ny
+         tt = tt + row_dot_a(iy)
+         ts = ts + row_dot_b(iy)
+      end do
+      if (.not.(tt.gt.1.0e-30_real64) .or. .not.(tt.lt.huge(1.0_real64))) then
+         !$OMP MASTER
+         solver_fallback_s = .true.
+         !$OMP END MASTER
+         !$OMP BARRIER
+         exit bicg_loop
+      end if
+      omega = ts / tt
+      if (.not.(abs(omega).gt.1.0e-30_real64) .or. .not.(abs(omega).lt.huge(1.0_real64))) then
+         !$OMP MASTER
+         solver_fallback_s = .true.
+         !$OMP END MASTER
+         !$OMP BARRIER
+         exit bicg_loop
+      end if
+
+!     Fused x += omega*z, r = s - omega*t, rmax, and next rho = dot(r0, r)
+      !$OMP DO SCHEDULE(STATIC)
+      do iy = 1, ny
+         rmax_row = 0.0_real64
+         ixinf_r = 0
+         dota_row = 0.0_real64
+         do ix = 1, nx
+            s_x(ix,iy) = s_x(ix,iy) + omega * s_z(ix,iy)
+            rv = s_s(ix,iy) - omega * s_t(ix,iy)
+            s_r(ix,iy) = rv
+            dota_row = dota_row + s_r0(ix,iy) * rv
+            if (abs(rv) .gt. rmax_row) then
+               rmax_row = abs(rv)
+               ixinf_r = ix
+            end if
+         end do
+         row_dot_c(iy) = dota_row
+         row_rmax(iy) = rmax_row
+         row_ixinf(iy) = ixinf_r
+      end do
+      !$OMP END DO
+
+      rho_old = rho_d
+      rho_d = 0.0_real64
+      rmax_g = 0.0_real64
+      ixinf_g = 0
+      iyinf_g = 0
+      do iy = 1, ny
+         rho_d = rho_d + row_dot_c(iy)
+         if (row_rmax(iy) .gt. rmax_g) then
+            rmax_g = row_rmax(iy)
+            ixinf_g = row_ixinf(iy)
+            iyinf_g = iy
+         end if
+      end do
+
+      if (iamout .eq. 2) then
+         !$OMP MASTER
+         write (PRINTF,'(A,I3,A,E12.6,A,I3,A,I3,A)') &
+            ' ++ SETUP2D: iter = ',it,'    res = ',real(rmax_g), &
+            ' in (IX,IY) = (',ixinf_g,',',iyinf_g,')'
+         !$OMP END MASTER
+      end if
+
+      if (rmax_g .le. reps_kry) then
+         !$OMP MASTER
+         solver_resm_s = rmax_g
+         solver_ixinf_s = ixinf_g
+         solver_iyinf_s = iyinf_g
+         solver_it_s = it
+         solver_done_s = .true.
+         !$OMP END MASTER
+         !$OMP BARRIER
+         exit bicg_loop
+      else if (.not.(rmax_g .le. 1.0e8_real64)) then
+         !$OMP MASTER
+         solver_resm_s = rmax_g
+         solver_it_s = it
+         solver_fallback_s = .true.
+         !$OMP END MASTER
+         !$OMP BARRIER
+         exit bicg_loop
+      end if
+   end do bicg_loop
+
+   !$OMP MASTER
+   if (.not.solver_done_s .and. .not.solver_fallback_s) then
+      solver_resm_s = rmax_g
+      solver_ixinf_s = ixinf_g
+      solver_iyinf_s = iyinf_g
+      solver_it_s = maxit_kry
+      if (rmax_g .le. reps_d) solver_done_s = .true.
+   end if
+   !$OMP END MASTER
+   !$OMP BARRIER
+end subroutine setup2d_bicgstab_parallel
+
 subroutine setup2d_bicgstab_serial(nx, ny, five_pt, maxit_kry, reps_d, reps_kry, iamout)
-!  Serial twin of the BiCGSTAB + Red-Black / 4-color Symmetric Gauss-Seidel
-!  solver in SETUP2D, run on master for small grids (nx*ny < 4000) to avoid
-!  OpenMP barrier overhead while keeping bit-identical arithmetic.
+!  Serial twin of setup2d_bicgstab_parallel for small grids (nx*ny < 4000).
    use swan_io_units, only: PRINTF
    integer, intent(in) :: nx, ny, maxit_kry, iamout
    logical, intent(in) :: five_pt
@@ -2817,7 +3251,7 @@ subroutine setup2d_bicgstab_serial(nx, ny, five_pt, maxit_kry, reps_d, reps_kry,
          end do
       end if
 
-      call sgs_serial(s_p, s_z)
+      call sgs_serial(s_p(1:nx, 1:ny), s_z)
       call spmv_serial(s_z, s_v)
 
       denom = 0.0_real64
@@ -2869,7 +3303,7 @@ subroutine setup2d_bicgstab_serial(nx, ny, five_pt, maxit_kry, reps_d, reps_kry,
       end if
 
       call sgs_serial(s_s, s_z)
-      call spmv_serial(s_z, s_t)
+      call spmv_serial(s_z, s_t(1:nx, 1:ny))
 
       tt = 0.0_real64
       ts = 0.0_real64
@@ -2933,14 +3367,17 @@ contains
 
 subroutine spmv_serial(x_in, y_out)
    real(real64), intent(in) :: x_in(0:nx+1, 0:ny+1)
-   real(real64), intent(out) :: y_out(nx, ny)
+!  y_out and, in sgs_serial, r_in take their shape from the caller, which
+!  passes the inner part of an array with a halo for them; see
+!  setup2d_ssor_precond.
+   real(real64), intent(out) :: y_out(:, :)
    if (five_pt) then
       do iy = 1, ny
          !$OMP SIMD
          do ix = 1, nx
             y_out(ix,iy) = x_in(ix,iy) &
-               + s_a8(1,ix,iy)*x_in(ix,iy-1) + s_a8(2,ix,iy)*x_in(ix-1,iy) &
-               + s_a8(3,ix,iy)*x_in(ix+1,iy) + s_a8(4,ix,iy)*x_in(ix,iy+1)
+               + s_a1(ix,iy)*x_in(ix,iy-1) + s_a2(ix,iy)*x_in(ix-1,iy) &
+               + s_a3(ix,iy)*x_in(ix+1,iy) + s_a4(ix,iy)*x_in(ix,iy+1)
          end do
       end do
    else
@@ -2948,17 +3385,17 @@ subroutine spmv_serial(x_in, y_out)
          !$OMP SIMD
          do ix = 1, nx
             y_out(ix,iy) = x_in(ix,iy) &
-               + s_a8(1,ix,iy)*x_in(ix,iy-1)   + s_a8(2,ix,iy)*x_in(ix-1,iy) &
-               + s_a8(3,ix,iy)*x_in(ix+1,iy)   + s_a8(4,ix,iy)*x_in(ix,iy+1) &
-               + s_a8(5,ix,iy)*x_in(ix-1,iy-1) + s_a8(6,ix,iy)*x_in(ix+1,iy-1) &
-               + s_a8(7,ix,iy)*x_in(ix-1,iy+1) + s_a8(8,ix,iy)*x_in(ix+1,iy+1)
+               + s_a1(ix,iy)*x_in(ix,iy-1)   + s_a2(ix,iy)*x_in(ix-1,iy) &
+               + s_a3(ix,iy)*x_in(ix+1,iy)   + s_a4(ix,iy)*x_in(ix,iy+1) &
+               + s_a5(ix,iy)*x_in(ix-1,iy-1) + s_a6(ix,iy)*x_in(ix+1,iy-1) &
+               + s_a7(ix,iy)*x_in(ix-1,iy+1) + s_a8(ix,iy)*x_in(ix+1,iy+1)
          end do
       end do
    end if
 end subroutine spmv_serial
 
 subroutine sgs_serial(r_in, z_out)
-   real(real64), intent(in) :: r_in(nx, ny)
+   real(real64), intent(in) :: r_in(:, :)
    real(real64), intent(inout) :: z_out(0:nx+1, 0:ny+1)
    if (five_pt) then
       do iy = 1, ny
@@ -2973,8 +3410,8 @@ subroutine sgs_serial(r_in, z_out)
          !$OMP SIMD
          do ix = ix0, nx, 2
             z_out(ix,iy) = r_in(ix,iy) &
-               - s_a8(1,ix,iy)*z_out(ix,iy-1) - s_a8(2,ix,iy)*z_out(ix-1,iy) &
-               - s_a8(3,ix,iy)*z_out(ix+1,iy) - s_a8(4,ix,iy)*z_out(ix,iy+1)
+               - s_a1(ix,iy)*z_out(ix,iy-1) - s_a2(ix,iy)*z_out(ix-1,iy) &
+               - s_a3(ix,iy)*z_out(ix+1,iy) - s_a4(ix,iy)*z_out(ix,iy+1)
          end do
       end do
       do iy = 1, ny
@@ -2982,8 +3419,8 @@ subroutine sgs_serial(r_in, z_out)
          !$OMP SIMD
          do ix = ix0, nx, 2
             z_out(ix,iy) = z_out(ix,iy) &
-               - s_a8(1,ix,iy)*z_out(ix,iy-1) - s_a8(2,ix,iy)*z_out(ix-1,iy) &
-               - s_a8(3,ix,iy)*z_out(ix+1,iy) - s_a8(4,ix,iy)*z_out(ix,iy+1)
+               - s_a1(ix,iy)*z_out(ix,iy-1) - s_a2(ix,iy)*z_out(ix-1,iy) &
+               - s_a3(ix,iy)*z_out(ix+1,iy) - s_a4(ix,iy)*z_out(ix,iy+1)
          end do
       end do
    else
@@ -3002,10 +3439,10 @@ subroutine sgs_serial(r_in, z_out)
             !$OMP SIMD
             do ix = ix0, nx, 2
                z_out(ix,iy) = r_in(ix,iy) &
-                  - s_a8(1,ix,iy)*z_out(ix,iy-1)   - s_a8(2,ix,iy)*z_out(ix-1,iy) &
-                  - s_a8(3,ix,iy)*z_out(ix+1,iy)   - s_a8(4,ix,iy)*z_out(ix,iy+1) &
-                  - s_a8(5,ix,iy)*z_out(ix-1,iy-1) - s_a8(6,ix,iy)*z_out(ix+1,iy-1) &
-                  - s_a8(7,ix,iy)*z_out(ix-1,iy+1) - s_a8(8,ix,iy)*z_out(ix+1,iy+1)
+                  - s_a1(ix,iy)*z_out(ix,iy-1)   - s_a2(ix,iy)*z_out(ix-1,iy) &
+                  - s_a3(ix,iy)*z_out(ix+1,iy)   - s_a4(ix,iy)*z_out(ix,iy+1) &
+                  - s_a5(ix,iy)*z_out(ix-1,iy-1) - s_a6(ix,iy)*z_out(ix+1,iy-1) &
+                  - s_a7(ix,iy)*z_out(ix-1,iy+1) - s_a8(ix,iy)*z_out(ix+1,iy+1)
             end do
          end do
       end do
@@ -3018,10 +3455,10 @@ subroutine sgs_serial(r_in, z_out)
             !$OMP SIMD
             do ix = ix0, nx, 2
                z_out(ix,iy) = r_in(ix,iy) &
-                  - s_a8(1,ix,iy)*z_out(ix,iy-1)   - s_a8(2,ix,iy)*z_out(ix-1,iy) &
-                  - s_a8(3,ix,iy)*z_out(ix+1,iy)   - s_a8(4,ix,iy)*z_out(ix,iy+1) &
-                  - s_a8(5,ix,iy)*z_out(ix-1,iy-1) - s_a8(6,ix,iy)*z_out(ix+1,iy-1) &
-                  - s_a8(7,ix,iy)*z_out(ix-1,iy+1) - s_a8(8,ix,iy)*z_out(ix+1,iy+1)
+                  - s_a1(ix,iy)*z_out(ix,iy-1)   - s_a2(ix,iy)*z_out(ix-1,iy) &
+                  - s_a3(ix,iy)*z_out(ix+1,iy)   - s_a4(ix,iy)*z_out(ix,iy+1) &
+                  - s_a5(ix,iy)*z_out(ix-1,iy-1) - s_a6(ix,iy)*z_out(ix+1,iy-1) &
+                  - s_a7(ix,iy)*z_out(ix-1,iy+1) - s_a8(ix,iy)*z_out(ix+1,iy+1)
             end do
          end do
       end do

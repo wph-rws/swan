@@ -8981,7 +8981,7 @@ SUBROUTINE SWAPRE_REFRESH_IN_PARALLEL ( DEP, MUDL, SPCSIG )
    IF (.NOT.prop_cache_valid) RETURN
    NEED_MUD = IMUD.EQ.1
 
-   !$OMP DO SCHEDULE(STATIC)
+   !$OMP DO SCHEDULE(STATIC, 16)
    DO IP = 1, MCGRD
       DEPLOC = DEP(IP)
       IF (NEED_MUD) THEN
@@ -9807,10 +9807,11 @@ SUBROUTINE SWP_CACHE_REFRESH_IN_PARALLEL ( KGRPNT, XCGRID, YCGRID, DEP1, DEP2, &
    REAL :: CG1, CAX1, CAY1, CAXMID, CAYMID
    REAL :: CLOC1, CLOC_XP, CLOC_XM, CLOC_YP, CLOC_YM, FAC, KD1, VLSINH
    REAL :: DXI_D, DETA_D, FRLIM, PP
-   REAL :: LCTON_FAC(MSC)
+   REAL :: LCTON_FAC(MSC), SINH_60
 
    IF (.NOT.swp_cache_valid .OR. .NOT.prop_cache_valid) RETURN
 
+   SINH_60 = SINH(60.)
    IGRADK = INT(PNUMS(PNUMS_GRADK))
    NEED_REFR_TABLE = IREFR.NE.0 .AND. ALLOCATED(swp_refr)
    NEED_ALL5_CHECK = NEED_REFR_TABLE .OR. (NSTATC.GT.0 .AND. swp_cache_dyndep .AND. ITFRE.NE.0)
@@ -9825,7 +9826,7 @@ SUBROUTINE SWP_CACHE_REFRESH_IN_PARALLEL ( KGRPNT, XCGRID, YCGRID, DEP1, DEP2, &
    END IF
    NKC_STOR = SIZE(swp_kc, 1)
 
-   !$OMP DO SCHEDULE(STATIC)
+   !$OMP DO SCHEDULE(STATIC, 1)
    DO IY = 1, MYC
       DO IX = 1, MXC
          IP = KGRPNT(IX, IY)
@@ -9886,8 +9887,12 @@ SUBROUTINE SWP_CACHE_REFRESH_IN_PARALLEL ( KGRPNT, XCGRID, YCGRID, DEP1, DEP2, &
                      IF (USE_SINH_CACHE) THEN
                         VLSINH = prop_sinh2kd(IS, IP)
                      ELSE
-                        KD1 = MIN(30., prop_kwave(IS, IP) * DEP2(IP))
-                        VLSINH = SINH(2. * KD1)
+                        KD1 = prop_kwave(IS, IP) * DEP2(IP)
+                        IF (KD1.GE.30.) THEN
+                           VLSINH = SINH_60
+                        ELSE
+                           VLSINH = SINH(2. * KD1)
+                        END IF
                      END IF
                      FAC = SPCSIG(IS) / VLSINH
                      IF (USE_LCTON) FAC = FAC * LCTON_FAC(IS)
