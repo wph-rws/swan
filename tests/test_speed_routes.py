@@ -151,3 +151,14 @@ def test_mdia_preparation_is_safe_on_six_threads(tmp_path: Path):
     six = _run(tmp_path / "mdia_six", deck, threads=6)
     assert max(one) > 1.0
     assert one == six
+
+
+def test_st6_tail_can_exceed_one_hundred_frequencies(tmp_path: Path):
+    physics = SD.PHYSICS.replace(
+        "GEN3 KOMEN",
+        "GEN3 ST6 4.7E-7 6.6E-6 4.0 4.0 UP HWANG VECTAU U10PROXY 28.0 AGROW\n"
+        "SSWELL ZIEGER")
+    deck = SD.stationary(physics).replace("CIRCLE 36 0.04 1.0 24",
+                                         "CIRCLE 36 0.03 1.0 60")
+    height = _run(tmp_path / "st6_tail", deck)
+    assert max(height) > 1.0

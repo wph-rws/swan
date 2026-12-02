@@ -32,5 +32,5 @@ module swan_stencil
 !                     thread puts its last value back here. This is how
 !                     upstream behaves, where RDFSIN is one array per
 !                     thread for the whole program.
-   real :: RDFSIN_MASTER(100)
+   real, allocatable :: RDFSIN_MASTER(:)
 end module swan_stencil

@@ -3940,6 +3940,7 @@ SUBROUTINE SWPREP ( BSPECS, BGRIDP, CROSS , XCGRID ,YCGRID , &
 !     - this array contains at most 100 frequencies (see module SWCOMM3)
 !     - this factor will be assigned to LFACTOR in SdsBabanin.f90
 !     - the solvers give every thread a copy of it (see swan_stencil)
+   IF (.NOT.ALLOCATED(RDFSIN_MASTER)) ALLOCATE(RDFSIN_MASTER(0))
    RDFSIN_MASTER = 0.
 
 !     check negative wind input, if appropriate

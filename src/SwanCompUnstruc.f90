@@ -384,7 +384,7 @@ subroutine SwanCompUnstruc ( ac2, ac1, compda, spcsig, spcdir, xytst, cross, it,
    ! thread puts its copy back there.
    logical                               :: TESTFL ! whether the present vertex is a test point
    integer                               :: IPTST ! sequence number of that test point
-   real, dimension(100)                  :: RDFSIN ! reduction factor per frequency for the ST6 wind input;
+   real, allocatable                     :: RDFSIN(:) ! reduction factor per frequency for the ST6 wind input;
                                                    ! SWIND_DBYB computes it in a vertex and
                                                    ! SURF_ROUGH_ECMWF reads it in the next
 
@@ -562,7 +562,12 @@ subroutine SwanCompUnstruc ( ac2, ac1, compda, spcsig, spcdir, xytst, cross, it,
    ! wind input that the previous computation left
    !
    TESTFL = TESTFL_MASTER
-   RDFSIN = RDFSIN_MASTER
+   allocate(RDFSIN(MSC+100))
+   RDFSIN = 0.
+   if (allocated(RDFSIN_MASTER)) then
+      RDFSIN(1:min(size(RDFSIN),size(RDFSIN_MASTER))) = &
+         RDFSIN_MASTER(1:min(size(RDFSIN),size(RDFSIN_MASTER)))
+   end if
    !
    ! wave number, group velocity and mud dissipation depend only on the depth:
    ! store them once per vertex when the depth is fixed during this computation
