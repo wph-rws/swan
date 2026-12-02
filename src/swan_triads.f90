@@ -171,9 +171,12 @@ SUBROUTINE TCOEF ( W1, W2, W12, K1, K2, K12, DEP, R, S )
       KLM  = K2 + K12
       WLM2 = GRAV * KLM * TANH(KLM*DEP)
 
-      FAC1 = ABS(KLM) * DEP * ( ABS(KLM)/ABS(K1) )**A1
-      FAC2 = EXP( -(FAC1/A3)**A2 )
-      IF (ITRF.EQ.3) FAC2 = 1.
+      IF (ITRF.EQ.3) THEN
+         FAC2 = 1.
+      ELSE
+         FAC1 = ABS(KLM) * DEP * ( ABS(KLM)/ABS(K1) )
+         FAC2 = EXP( -(FAC1/A3)**A2 )
+      ENDIF
 
 !         to avoid NaN when W2*W12=0, adapt product of W2 and W12
       PROD = SIGN(MAX(1.E-20, ABS(W2*W12)),W2*W12)

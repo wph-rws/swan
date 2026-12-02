@@ -1607,12 +1607,9 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
    END IF
 !     *** triads ***                                                      42.01
    IF ( ITRIAD.GT.0 ) THEN
-      IF (ITRIAD.EQ.1 .OR. ITRIAD.EQ.11) THEN
+      IF (ITRIAD.EQ.1 .OR. ITRIAD.EQ.11 .OR. ITRIAD.EQ.2 .OR. ITRIAD.EQ.3) THEN
          ALLOCATE(QTL1(  0,0))
-         ALLOCATE(QTL2(MSC,2))
-      ELSE IF (ITRIAD.EQ.2 .OR. ITRIAD.EQ.3) THEN
-         ALLOCATE(QTL1(TRIADS%frequency_dimension,2))
-         ALLOCATE(QTL2(TRIADS%frequency_dimension,4))
+         ALLOCATE(QTL2(  0,0))
       ELSE IF (ITRIAD.EQ.5) THEN
          ALLOCATE(QTL1(TRIADS%frequency_dimension,2))
          ALLOCATE(QTL2(TRIADS%frequency_dimension,2))
@@ -4386,17 +4383,10 @@ SUBROUTINE SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, DT, XIS, SWTSDA, INOCNV, 
 !       *** fill in the triad interpolation and scaling factors           42.01
 !           for current grid point                                        42.01
 
-!     The LTA (ITRIAD 1 and 11) reads its factors in SWLTA from TRIADS
-!     itself, only where the Ursell number lets it compute; copying them
-!     to QTL2 at every visit took 1.4% of the so-rp run.
-      IF (ITRIAD.EQ.2 .OR. ITRIAD.EQ.3) THEN
-         QTL1(:,1) = TRIADS%interpolation(:,1)
-         QTL1(:,2) = TRIADS%interpolation(:,2)
-         QTL2(:,1) = TRIADS%scaling(:,st_kc(1),1)
-         QTL2(:,2) = TRIADS%scaling(:,st_kc(1),2)
-         QTL2(:,3) = TRIADS%scaling(:,st_kc(1),3)
-         QTL2(:,4) = TRIADS%scaling(:,st_kc(1),4)
-      ELSE IF (ITRIAD.EQ.5) THEN
+!     LTA (ITRIAD 1 and 11) and SPB/FTIM (ITRIAD 2 and 3) read their
+!     factors directly from TRIADS after the Ursell check; copying them
+!     to QTL1/QTL2 at every visit took up to 30% of SPB/FTIM runs.
+      IF (ITRIAD.EQ.5) THEN
          QTL1(:,1) = TRIADS%interpolation(:,1)
          QTL1(:,2) = TRIADS%interpolation(:,2)
          QTL2(:,1) = TRIADS%scaling(:,st_kc(1),1)
@@ -8750,8 +8740,11 @@ SUBROUTINE SOURCE (ITER, IX, IY, SWPDIR, KWAVE, SPCSIG, ECOS, ESIN, AC2, DEP2, I
                   POINT_INTEGRALS%ursell, POINT_INTEGRALS%biphas, TRIADS, IGP, TESTFL, IPTST)
          ELSEIF (ITRIAD.EQ.2 .OR. ITRIAD.EQ.3) THEN
 !             SPB or FTIM
-            CALL SWFTIM (AC2, SPCSIG, IMATRA, IMATDA, SOURCE_BUDGET%redc0, SOURCE_BUDGET%redc1, &
-                  WINDOW, TEST_OUTPUT%pltri, POINT_INTEGRALS%ursell, POINT_INTEGRALS%biphas, QTL1, QTL2, IGP, TESTFL, IPTST)
+            IF (.NOT. POINT_INTEGRALS%ursell(IGP).LT.PTRIAD(5)) THEN
+               CALL SWFTIM (AC2, SPCSIG, IMATRA, IMATDA, SOURCE_BUDGET%redc0, SOURCE_BUDGET%redc1, &
+                     WINDOW, TEST_OUTPUT%pltri, POINT_INTEGRALS%ursell, POINT_INTEGRALS%biphas, TRIADS, &
+                     IGP, TESTFL, IPTST, STORE_REDS=WANT_REDS)
+            ENDIF
          ELSEIF (ITRIAD.EQ.5) THEN
 !             DCTA
             IF ( TRIADS%collinear ) THEN
@@ -8847,7 +8840,7 @@ SUBROUTINE SOURCE (ITER, IX, IY, SWPDIR, KWAVE, SPCSIG, ECOS, ESIN, AC2, DEP2, I
 !         *** that fall within a sweep and store in right hand vector ***
 
          CALL FILNL3 (WINDOW, IMATRA, IMATDA, AC2, MEMNL4, TEST_OUTPUT%plnl4s, SOURCE_BUDGET%redc0, &
-               SOURCE_BUDGET%redc1, IGP, TESTFL, IPTST)
+               SOURCE_BUDGET%redc1, IGP, TESTFL, IPTST, STORE_REDS=WANT_REDS)
 
       ELSE IF (IQUAD .EQ. 4) THEN
 
@@ -8882,7 +8875,7 @@ SUBROUTINE SOURCE (ITER, IX, IY, SWPDIR, KWAVE, SPCSIG, ECOS, ESIN, AC2, DEP2, I
 !         only once per iteration
 
          CALL FILNL3 (WINDOW, IMATRA, IMATDA, AC2, MEMNL4, TEST_OUTPUT%plnl4s, SOURCE_BUDGET%redc0, &
-               SOURCE_BUDGET%redc1, IGP, TESTFL, IPTST)
+               SOURCE_BUDGET%redc1, IGP, TESTFL, IPTST, STORE_REDS=WANT_REDS)
 
       ELSE IF ( IQUAD .EQ. 8) THEN
 
@@ -8917,7 +8910,7 @@ SUBROUTINE SOURCE (ITER, IX, IY, SWPDIR, KWAVE, SPCSIG, ECOS, ESIN, AC2, DEP2, I
 !         *** that fall within a sweep and store in right hand vector ***
 
          CALL FILNL3 (WINDOW, IMATRA, IMATDA, AC2, MEMNL4, TEST_OUTPUT%plnl4s, SOURCE_BUDGET%redc0, &
-               SOURCE_BUDGET%redc1, IGP, TESTFL, IPTST)
+               SOURCE_BUDGET%redc1, IGP, TESTFL, IPTST, STORE_REDS=WANT_REDS)
 
       ELSEIF ((IQUAD.EQ.51).OR.(IQUAD.EQ.52).OR.(IQUAD.EQ.53)) THEN
 
@@ -8956,7 +8949,7 @@ SUBROUTINE SOURCE (ITER, IX, IY, SWPDIR, KWAVE, SPCSIG, ECOS, ESIN, AC2, DEP2, I
          ENDIF
 
          CALL FILNL3 (WINDOW, IMATRA, IMATDA, AC2, MEMNL4, TEST_OUTPUT%plnl4s, SOURCE_BUDGET%redc0, &
-               SOURCE_BUDGET%redc1, IGP, TESTFL, IPTST)
+               SOURCE_BUDGET%redc1, IGP, TESTFL, IPTST, STORE_REDS=WANT_REDS)
 
          IF (ITEST.GE.30) THEN
             WRITE (PRTEST,*) '+SOURCE: ITER, IQUAD, SWPDIR, IQERR: ', &

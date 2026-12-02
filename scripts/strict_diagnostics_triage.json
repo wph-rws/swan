@@ -655,15 +655,6 @@
   {
    "category": "maybe-uninitialized",
    "file": "swancom4.f90",
-   "routine": "swftim",
-   "message": "‘sinbph’ may be used uninitialized",
-   "count": 1,
-   "verdict": "harmless",
-   "reason": "SWFTIM is only called for ITRIAD 2 or 3 (swancom1), and use falls within the same Ursell condition."
-  },
-  {
-   "category": "maybe-uninitialized",
-   "file": "swancom4.f90",
    "routine": "swpre4w",
    "message": "‘ma4d’ may be used uninitialized",
    "count": 1,
