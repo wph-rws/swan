@@ -141,3 +141,13 @@ def test_mud_field_change_rebuilds_sweep_cache(tmp_path: Path):
     # With the cache of the first mud field this point is 1.669 m after
     # the mud change; a rebuilt cache gives 0.001726 m.
     assert height[19614] < 0.1
+
+
+def test_mdia_preparation_is_safe_on_six_threads(tmp_path: Path):
+    physics = SD.PHYSICS.replace("GEN3 KOMEN", "GEN3 WESTHUYSEN")
+    physics += "\nQUADRUPLET 4\nMDIA LAMBDA 0.20 0.25 0.30 CNL4 0.66 0.66 0.66"
+    deck = SD.stationary(physics)
+    one = _run(tmp_path / "mdia_one", deck)
+    six = _run(tmp_path / "mdia_six", deck, threads=6)
+    assert max(one) > 1.0
+    assert one == six
