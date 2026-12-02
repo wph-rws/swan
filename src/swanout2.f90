@@ -514,6 +514,14 @@ SUBROUTINE SBLKPT (IPD, NREF, DFAC, PSNAME, QUNIT, &
    INTEGER   II, IP, ISP, IXK, IXP1, IXP2, IYK
    REAL      RPDFAC
    LOGICAL   BPRN
+   INTEGER   NPER, FWIDTH, NDEC, LEAD_SP, CELL_W, LINE_LEN, LAST_LEN
+   INTEGER   NVALS, NLINES, NLINES_ROW, REM, B_LINES, B_ROWS
+   INTEGER   L0, L1, NTHIS, L, ISTART, IEND, NV, R0, R1, NROWS_THIS
+   INTEGER   IR, IROW_IDX, IL, IDX_BUF, POS, K
+   INTEGER, PARAMETER :: MAX_LINE_BUFFER_BYTES = 4 * 1024 * 1024
+   LOGICAL   FAST_OK, USE_OMP_FMT
+   CHARACTER(LEN=24) :: FMT_ONE
+   CHARACTER(LEN=:), ALLOCATABLE :: LINE_BUF(:)
    IF (LTRACE) CALL STRACE (IENT,'SBLKPT')
 
    IF (ITEST.GE.150) WRITE (PRTEST, "(' SBLKPT', 4(I6))") NREF,IPD,MXK,MYK
@@ -577,7 +585,93 @@ SUBROUTINE SBLKPT (IPD, NREF, DFAC, PSNAME, QUNIT, &
 !       ***** output to datafile *****
 
       ISP=6
-      IF (IDLA.EQ.4) THEN
+      CALL SBLKPT_PARSE_FMT (FLT_BLOCK, NPER, FWIDTH, NDEC, LEAD_SP, FMT_ONE, FAST_OK)
+      IF (FAST_OK .AND. MXK.GT.0 .AND. MYK.GT.0) THEN
+         CELL_W   = LEAD_SP + FWIDTH
+         LINE_LEN = NPER * CELL_W
+         IF (IDLA.EQ.4) THEN
+            NVALS   = MXK * MYK
+            NLINES  = (NVALS + NPER - 1) / NPER
+            REM     = NVALS - (NLINES - 1) * NPER
+            LAST_LEN = REM * CELL_W
+!           Bound temporary text storage even when the format has a wide line.
+            B_LINES = MIN(NLINES, MAX(1, MAX_LINE_BUFFER_BYTES / LINE_LEN))
+            ALLOCATE(CHARACTER(LEN=LINE_LEN) :: LINE_BUF(B_LINES))
+            DO L0 = 1, NLINES, B_LINES
+               L1    = MIN(NLINES, L0 + B_LINES - 1)
+               NTHIS = L1 - L0 + 1
+               USE_OMP_FMT = (NTHIS .GE. 32 .AND. .NOT.LTRACE)
+               !$OMP PARALLEL DO DEFAULT(SHARED) &
+                  !$OMP PRIVATE(L, ISTART, IEND, NV, K, POS) &
+                  !$OMP SCHEDULE(STATIC) IF(USE_OMP_FMT)
+               DO L = 1, NTHIS
+                  ISTART = (L0 + L - 2) * NPER + 1
+                  IEND   = MIN(NVALS, ISTART + NPER - 1)
+                  NV     = IEND - ISTART + 1
+                  DO K = 1, NV
+                     POS = (K - 1) * CELL_W + 1
+                     CALL SBLKPT_FMT_E (OQVALS(ISTART + K - 1), FWIDTH, NDEC, &
+                        LEAD_SP, FMT_ONE, LINE_BUF(L)(POS:POS+CELL_W-1))
+                  END DO
+               END DO
+               !$OMP END PARALLEL DO
+               IF (L1 .LT. NLINES .OR. REM .EQ. NPER) THEN
+                  WRITE (NREF, '(A)') (LINE_BUF(L), L = 1, NTHIS)
+               ELSE
+                  IF (NTHIS .GT. 1) WRITE (NREF, '(A)') (LINE_BUF(L), L = 1, NTHIS - 1)
+                  WRITE (NREF, '(A)') LINE_BUF(NTHIS)(1:LAST_LEN)
+               END IF
+            END DO
+            DEALLOCATE(LINE_BUF)
+         ELSE
+            NLINES_ROW = (MXK + NPER - 1) / NPER
+            REM        = MXK - (NLINES_ROW - 1) * NPER
+            LAST_LEN   = REM * CELL_W
+            B_ROWS     = MIN(MYK, MAX(1, (MAX_LINE_BUFFER_BYTES / LINE_LEN) / NLINES_ROW))
+            ALLOCATE(CHARACTER(LEN=LINE_LEN) :: LINE_BUF(B_ROWS * NLINES_ROW))
+            DO R0 = 1, MYK, B_ROWS
+               R1         = MIN(MYK, R0 + B_ROWS - 1)
+               NROWS_THIS = R1 - R0 + 1
+               USE_OMP_FMT = (NROWS_THIS * NLINES_ROW .GE. 32 .AND. .NOT.LTRACE)
+               !$OMP PARALLEL DO DEFAULT(SHARED) &
+                  !$OMP PRIVATE(IR, IROW_IDX, IP, IL, IDX_BUF, ISTART, IEND, NV, K, POS) &
+                  !$OMP SCHEDULE(STATIC) IF(USE_OMP_FMT)
+               DO IR = 1, NROWS_THIS
+                  IROW_IDX = R0 + IR - 1
+                  IF (IDLA.EQ.3) THEN
+                     IP = (IROW_IDX - 1) * MXK
+                  ELSE
+                     IP = (MYK - IROW_IDX) * MXK
+                  END IF
+                  DO IL = 1, NLINES_ROW
+                     IDX_BUF = (IR - 1) * NLINES_ROW + IL
+                     ISTART  = (IL - 1) * NPER + 1
+                     IEND    = MIN(MXK, ISTART + NPER - 1)
+                     NV      = IEND - ISTART + 1
+                     DO K = 1, NV
+                        POS = (K - 1) * CELL_W + 1
+                        CALL SBLKPT_FMT_E (OQVALS(IP + ISTART + K - 1), FWIDTH, &
+                           NDEC, LEAD_SP, FMT_ONE, &
+                           LINE_BUF(IDX_BUF)(POS:POS+CELL_W-1))
+                     END DO
+                  END DO
+               END DO
+               !$OMP END PARALLEL DO
+               IF (REM .EQ. NPER) THEN
+                  WRITE (NREF, '(A)') (LINE_BUF(L), L = 1, NROWS_THIS * NLINES_ROW)
+               ELSE
+                  DO IR = 1, NROWS_THIS
+                     IDX_BUF = (IR - 1) * NLINES_ROW
+                     IF (NLINES_ROW .GT. 1) THEN
+                        WRITE (NREF, '(A)') (LINE_BUF(IDX_BUF + IL), IL = 1, NLINES_ROW - 1)
+                     END IF
+                     WRITE (NREF, '(A)') LINE_BUF(IDX_BUF + NLINES_ROW)(1:LAST_LEN)
+                  END DO
+               END IF
+            END DO
+            DEALLOCATE(LINE_BUF)
+         END IF
+      ELSE IF (IDLA.EQ.4) THEN
          WRITE (NREF, FLT_BLOCK) (OQVALS(IP), IP=1, MXK*MYK)
       ELSE
          do IYK = 1, MYK
@@ -594,6 +688,218 @@ SUBROUTINE SBLKPT (IPD, NREF, DFAC, PSNAME, QUNIT, &
    RETURN
 ! * end of subroutine SBLKPT *
 end subroutine SBLKPT
+
+SUBROUTINE SBLKPT_PARSE_FMT (FMT, NPER, FWIDTH, NDEC, LEAD_SP, FMT_ONE, OK)
+   CHARACTER(LEN=*), INTENT(IN)  :: FMT
+   INTEGER, INTENT(OUT)          :: NPER, FWIDTH, NDEC, LEAD_SP
+   CHARACTER(LEN=24), INTENT(OUT) :: FMT_ONE
+   LOGICAL, INTENT(OUT)          :: OK
+
+   CHARACTER(LEN=LEN(FMT)) :: S
+   INTEGER :: I, N, P, IOS, E_POS, DOT_POS
+
+   OK      = .FALSE.
+   NPER    = 0
+   FWIDTH  = 0
+   NDEC    = 0
+   LEAD_SP = 0
+   FMT_ONE = ' '
+
+!  Compact out spaces and convert to uppercase.
+   N = 0
+   DO I = 1, LEN_TRIM(FMT)
+      IF (FMT(I:I) .NE. ' ') THEN
+         N = N + 1
+         IF (FMT(I:I) .GE. 'a' .AND. FMT(I:I) .LE. 'z') THEN
+            S(N:N) = ACHAR(IACHAR(FMT(I:I)) - 32)
+         ELSE
+            S(N:N) = FMT(I:I)
+         END IF
+      END IF
+   END DO
+
+   IF (N .LT. 7) RETURN
+   IF (S(1:1) .NE. '(' .OR. S(N:N) .NE. ')') RETURN
+
+!  Parse leading repeat count NPER.
+   P = 2
+   DO WHILE (P .LE. N .AND. S(P:P) .GE. '0' .AND. S(P:P) .LE. '9')
+      P = P + 1
+   END DO
+   IF (P .EQ. 2) RETURN
+   READ (S(2:P-1), *, IOSTAT=IOS) NPER
+   IF (IOS .NE. 0 .OR. NPER .LT. 1 .OR. NPER .GT. 9999) RETURN
+
+!  Recognize either E<W>.<D>) or (1X,E<W>.<D>)).
+   IF (S(P:P) .EQ. 'E') THEN
+      LEAD_SP = 0
+      E_POS   = P
+      IF (S(N:N) .NE. ')') RETURN
+      DOT_POS = INDEX(S(E_POS+1:N-1), '.')
+      IF (DOT_POS .LE. 1) RETURN
+      DOT_POS = E_POS + DOT_POS
+      READ (S(E_POS+1:DOT_POS-1), *, IOSTAT=IOS) FWIDTH
+      IF (IOS .NE. 0) RETURN
+      READ (S(DOT_POS+1:N-1), *, IOSTAT=IOS) NDEC
+      IF (IOS .NE. 0) RETURN
+   ELSE IF (P + 4 .LE. N .AND. S(P:P+4) .EQ. '(1X,E' .AND. S(N-1:N) .EQ. '))') THEN
+      LEAD_SP = 1
+      E_POS   = P + 4
+      DOT_POS = INDEX(S(E_POS+1:N-2), '.')
+      IF (DOT_POS .LE. 1) RETURN
+      DOT_POS = E_POS + DOT_POS
+      READ (S(E_POS+1:DOT_POS-1), *, IOSTAT=IOS) FWIDTH
+      IF (IOS .NE. 0) RETURN
+      READ (S(DOT_POS+1:N-2), *, IOSTAT=IOS) NDEC
+      IF (IOS .NE. 0) RETURN
+   ELSE
+      RETURN
+   END IF
+
+   IF (NDEC .LT. 1 .OR. NDEC .GT. 8) RETURN
+   IF (FWIDTH .LT. NDEC + 7 .OR. FWIDTH .GT. 32) RETURN
+
+   IF (LEAD_SP .EQ. 0) THEN
+      WRITE (FMT_ONE, "('(E', I0, '.', I0, ')')") FWIDTH, NDEC
+   ELSE
+      WRITE (FMT_ONE, "('(1X,E', I0, '.', I0, ')')") FWIDTH, NDEC
+   END IF
+   OK = .TRUE.
+end subroutine SBLKPT_PARSE_FMT
+
+SUBROUTINE SBLKPT_FMT_E (VAL, FWIDTH, NDEC, LEAD_SP, FMT_ONE, OUT_STR)
+   REAL, INTENT(IN)               :: VAL
+   INTEGER, INTENT(IN)            :: FWIDTH, NDEC, LEAD_SP
+   CHARACTER(LEN=24), INTENT(IN)  :: FMT_ONE
+   CHARACTER(LEN=*), INTENT(OUT)  :: OUT_STR
+
+   CHARACTER(LEN=2), PARAMETER :: DIG2(0:99) = [ &
+      '00','01','02','03','04','05','06','07','08','09', &
+      '10','11','12','13','14','15','16','17','18','19', &
+      '20','21','22','23','24','25','26','27','28','29', &
+      '30','31','32','33','34','35','36','37','38','39', &
+      '40','41','42','43','44','45','46','47','48','49', &
+      '50','51','52','53','54','55','56','57','58','59', &
+      '60','61','62','63','64','65','66','67','68','69', &
+      '70','71','72','73','74','75','76','77','78','79', &
+      '80','81','82','83','84','85','86','87','88','89', &
+      '90','91','92','93','94','95','96','97','98','99' ]
+   DOUBLE PRECISION, PARAMETER :: POW10_INV(-36:36) = [ &
+      1.D+36, 1.D+35, 1.D+34, 1.D+33, 1.D+32, 1.D+31, 1.D+30, 1.D+29, 1.D+28, &
+      1.D+27, 1.D+26, 1.D+25, 1.D+24, 1.D+23, 1.D+22, 1.D+21, 1.D+20, 1.D+19, &
+      1.D+18, 1.D+17, 1.D+16, 1.D+15, 1.D+14, 1.D+13, 1.D+12, 1.D+11, 1.D+10, &
+      1.D+09, 1.D+08, 1.D+07, 1.D+06, 1.D+05, 1.D+04, 1.D+03, 1.D+02, 1.D+01, &
+      1.D+00, &
+      1.D-01, 1.D-02, 1.D-03, 1.D-04, 1.D-05, 1.D-06, 1.D-07, 1.D-08, 1.D-09, &
+      1.D-10, 1.D-11, 1.D-12, 1.D-13, 1.D-14, 1.D-15, 1.D-16, 1.D-17, 1.D-18, &
+      1.D-19, 1.D-20, 1.D-21, 1.D-22, 1.D-23, 1.D-24, 1.D-25, 1.D-26, 1.D-27, &
+      1.D-28, 1.D-29, 1.D-30, 1.D-31, 1.D-32, 1.D-33, 1.D-34, 1.D-35, 1.D-36 ]
+   INTEGER, PARAMETER :: POW10_INT(0:8) = [ &
+      1, 10, 100, 1000, 10000, 100000, 1000000, 10000000, 100000000 ]
+
+   INTEGER          :: NPAD, IEXP, IDIG, IDIG_FL, HI, LO, POS, I, REM_D, LIM10
+   DOUBLE PRECISION :: VAL8, MANT, SCALED, FRAC
+
+   NPAD = LEAD_SP + FWIDTH - (NDEC + 7)
+
+   IF (VAL .EQ. 0.0) THEN
+      IF (SIGN(1.0, VAL) .LT. 0.0) THEN
+         WRITE (OUT_STR, FMT_ONE) VAL
+         RETURN
+      END IF
+      IF (NPAD .GT. 0) OUT_STR(1:NPAD) = ' '
+      OUT_STR(NPAD+1:NPAD+3) = ' 0.'
+      DO I = 1, NDEC
+         OUT_STR(NPAD+3+I:NPAD+3+I) = '0'
+      END DO
+      POS = NPAD + 4 + NDEC
+      OUT_STR(POS:POS+3) = 'E+00'
+      RETURN
+   END IF
+
+   IF (.NOT.(VAL .EQ. VAL)) THEN
+      WRITE (OUT_STR, FMT_ONE) VAL
+      RETURN
+   END IF
+
+   VAL8 = ABS(DBLE(VAL))
+   IF (VAL8 .GT. 1.D+34 .OR. VAL8 .LT. 1.D-34) THEN
+      WRITE (OUT_STR, FMT_ONE) VAL
+      RETURN
+   END IF
+
+   IEXP = INT(FLOOR(DBLE(EXPONENT(VAL)) * 0.3010299956639812D0)) + 1
+   IF (IEXP .LT. -35) IEXP = -35
+   IF (IEXP .GT.  35) IEXP =  35
+   MANT = VAL8 * POW10_INV(IEXP)
+   DO WHILE (MANT .GE. 1.0D0)
+      IEXP = IEXP + 1
+      MANT = VAL8 * POW10_INV(IEXP)
+   END DO
+   DO WHILE (MANT .LT. 0.1D0)
+      IEXP = IEXP - 1
+      MANT = VAL8 * POW10_INV(IEXP)
+   END DO
+
+   LIM10   = POW10_INT(NDEC)
+   SCALED  = MANT * DBLE(LIM10)
+   IDIG_FL = INT(SCALED)
+   FRAC    = SCALED - DBLE(IDIG_FL)
+
+!  Near exact half-way ties, defer to Fortran's own formatter so rounding
+!  matches bit-for-bit.
+   IF (ABS(FRAC - 0.5D0) .LT. 1.0D-4) THEN
+      WRITE (OUT_STR, FMT_ONE) VAL
+      RETURN
+   END IF
+
+   IF (FRAC .GT. 0.5D0) THEN
+      IDIG = IDIG_FL + 1
+   ELSE
+      IDIG = IDIG_FL
+   END IF
+
+   IF (IDIG .GE. LIM10) THEN
+      IDIG = POW10_INT(NDEC - 1)
+      IEXP = IEXP + 1
+   END IF
+
+   IF (ABS(IEXP) .GT. 99) THEN
+      WRITE (OUT_STR, FMT_ONE) VAL
+      RETURN
+   END IF
+
+   IF (NPAD .GT. 0) OUT_STR(1:NPAD) = ' '
+   IF (VAL .LT. 0.0) THEN
+      OUT_STR(NPAD+1:NPAD+3) = '-0.'
+   ELSE
+      OUT_STR(NPAD+1:NPAD+3) = ' 0.'
+   END IF
+
+   IF (NDEC .EQ. 4) THEN
+      HI = IDIG / 100
+      LO = IDIG - HI * 100
+      OUT_STR(NPAD+4:NPAD+5) = DIG2(HI)
+      OUT_STR(NPAD+6:NPAD+7) = DIG2(LO)
+      POS = NPAD + 8
+   ELSE
+      REM_D = IDIG
+      DO I = NDEC, 1, -1
+         LO = MOD(REM_D, 10)
+         REM_D = REM_D / 10
+         OUT_STR(NPAD+3+I:NPAD+3+I) = ACHAR(48 + LO)
+      END DO
+      POS = NPAD + 4 + NDEC
+   END IF
+
+   IF (IEXP .GE. 0) THEN
+      OUT_STR(POS:POS+1)   = 'E+'
+      OUT_STR(POS+2:POS+3) = DIG2(IEXP)
+   ELSE
+      OUT_STR(POS:POS+1)   = 'E-'
+      OUT_STR(POS+2:POS+3) = DIG2(-IEXP)
+   END IF
+end subroutine SBLKPT_FMT_E
 !****************************************************************
 
 SUBROUTINE SWBLKP ( OQI   , IVTYP, MXK  , MYK, VOQR, VOQ, &

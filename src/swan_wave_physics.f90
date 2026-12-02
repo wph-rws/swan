@@ -76,15 +76,17 @@ pure subroutine kscip1_kernel(frequency_count, frequencies, depth, gravity, &
          fac1 = 2.0_swan_real * knd / sinh(2.0_swan_real * knd)
          group_number_value = 0.5_swan_real * (1.0_swan_real + fac1)
          group_velocity_value = group_number_value * c
-         fac2 = snd2 / knd
-         fac3 = 2.0_swan_real * fac2 / (1.0_swan_real + fac2 * fac2)
-         fac2 = -wave_number(frequency_index) * &
-            (2.0_swan_real * group_number_value - 1.0_swan_real) / &
-            (2.0_swan_real * depth * group_number_value)
-         nd_value = fac1 * &
-            (0.5_swan_real / depth - wave_number(frequency_index) / fac3 + &
-             fac2 * (0.5_swan_real / wave_number(frequency_index) - &
-                     depth / fac3))
+         if (present(group_number_depth_derivative)) then
+            fac2 = snd2 / knd
+            fac3 = 2.0_swan_real * fac2 / (1.0_swan_real + fac2 * fac2)
+            fac2 = -wave_number(frequency_index) * &
+               (2.0_swan_real * group_number_value - 1.0_swan_real) / &
+               (2.0_swan_real * depth * group_number_value)
+            nd_value = fac1 * &
+               (0.5_swan_real / depth - wave_number(frequency_index) / fac3 + &
+                fac2 * (0.5_swan_real / wave_number(frequency_index) - &
+                        depth / fac3))
+         end if
       end if
 
       if (present(group_velocity)) then

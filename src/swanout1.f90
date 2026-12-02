@@ -3015,6 +3015,8 @@ SUBROUTINE SWOEXA (OQPROC     ,BKC        , &
    USE SWPARTMD
    USE W3ODATMD, ONLY: WSCUT
    USE SwanIEM, ONLY: ntf, Ebig
+   USE m_propcache, ONLY: prop_cache_valid, prop_imud_cached, &
+      prop_grav_cached, prop_kwave, prop_cgo, prop_dep
 
 !   --|-----------------------------------------------------------|--
 !     | Delft University of Technology                            |
@@ -3202,28 +3204,84 @@ SUBROUTINE SWOEXA (OQPROC     ,BKC        , &
 
    REAL, ALLOCATABLE :: FLUX(:,:,:), FLOC(:,:)
    REAL, ALLOCATABLE :: EBLOC(:,:)
+   REAL, ALLOCATABLE :: E_IS(:), EAD_DIR(:)
    REAL              :: SIG_P(MSC)
 
    LOGICAL    OQPROC(*)
    LOGICAL :: EXCPT, VALID_OUTPUT ! interpolation status for this point
-   LOGICAL :: DO_PART, USE_OMP
-   INTEGER    NOSWLL
+   LOGICAL :: DO_PART, USE_OMP, USE_PROPCACHE, SKIP_FLUX_ARRAY
+   LOGICAL :: NEED_E_IS, NEED_DIR_INT, NEED_WKCG, DIRECT_NODE, UNIT_OUTP3
+   INTEGER :: NOSWLL, IGP_NODE, IX_NODE, IY_NODE
+   REAL    :: DIR_ETOT, DIR_EEX, DIR_EEY, DS_HALF, W_IS, W_ISM1, INV_OUTP3
+   REAL    :: WLEN_ETOT, WLEN_EKTOT
+   LOGICAL :: HAVE_WLEN
    IF (LTRACE) CALL STRACE (IENT, 'SWOEXA')
+
+   USE_PROPCACHE = prop_cache_valid .AND. IMUD.EQ.0 .AND. &
+      prop_imud_cached.EQ.0 .AND. prop_grav_cached.EQ.GRAV .AND. &
+      ALLOCATED(prop_kwave) .AND. ALLOCATED(prop_cgo) .AND. &
+      ALLOCATED(prop_dep)
+   IF (USE_PROPCACHE) THEN
+      USE_PROPCACHE = (SIZE(prop_kwave, 1).EQ.MSC .AND. &
+         SIZE(prop_kwave, 2).EQ.MCGRD .AND. &
+         SIZE(prop_cgo, 1).EQ.MSC .AND. SIZE(prop_cgo, 2).EQ.MCGRD .AND. &
+         SIZE(prop_dep).EQ.MCGRD)
+   ENDIF
+
+!     Skip the full-grid FLUX(MDC,MSC,MCGRD) allocation on structured COMPGRID
+!     when all in-domain output points coincide with grid vertices and full-band
+!     integration is used: CG(IS)*ACLOC(:,IS) is evaluated on the fly instead.
+
+   SKIP_FLUX_ARRAY = .FALSE.
+   IF ((OQPROC(15).OR.OQPROC(19)) .AND. LCOMPGRD .AND. OPTG.NE.5 .AND. &
+       KREPTX.EQ.0 .AND. .NOT.ONED .AND. ITEST.LT.10 .AND. &
+       OUTPAR(9).EQ.0. .AND. OUTPAR(13).EQ.0.) THEN
+      SKIP_FLUX_ARRAY = .TRUE.
+      DO IP = 1, MIP
+         IF (XC(IP).GE.-0.01 .AND. XC(IP).LE.REAL(MXC-1)+0.01 .AND. &
+             YC(IP).GE.-0.01 .AND. YC(IP).LE.REAL(MYC-1)+0.01) THEN
+            IX_NODE = NINT(XC(IP))
+            IY_NODE = NINT(YC(IP))
+            IF (ABS(XC(IP) - REAL(IX_NODE)).GE.1.E-5 .OR. &
+                ABS(YC(IP) - REAL(IY_NODE)).GE.1.E-5) THEN
+               SKIP_FLUX_ARRAY = .FALSE.
+               EXIT
+            ENDIF
+            IF (IX_NODE.GE.0 .AND. IX_NODE.LE.MXC-1 .AND. &
+                IY_NODE.GE.0 .AND. IY_NODE.LE.MYC-1) THEN
+               IGP_NODE = KGRPNT(IX_NODE+1, IY_NODE+1)
+               IF (IGP_NODE.GT.1 .AND. VOQ(IP,VOQR(4)).GT.0. .AND. &
+                   .NOT.EQREAL(VOQ(IP,VOQR(4)),OVEXCV(4))) THEN
+                  IF (VOQ(IP,VOQR(4)).NE.DEPXY(IGP_NODE)) THEN
+                     SKIP_FLUX_ARRAY = .FALSE.
+                     EXIT
+                  ENDIF
+               ENDIF
+            ENDIF
+         ENDIF
+      ENDDO
+   ENDIF
 
 !     in case of transport of energy, compute the energy flux in all grid points
 !     (energy flux will then be interpolated at output points!)
 
-   IF (OQPROC(15).OR.OQPROC(19)) THEN
+   IF ((OQPROC(15).OR.OQPROC(19)) .AND. .NOT.SKIP_FLUX_ARRAY) THEN
       IF(.NOT.ALLOCATED(FLUX)) ALLOCATE(FLUX(MDC,MSC,MCGRD))
       !$OMP PARALLEL DO DEFAULT(SHARED) &
-         !$OMP PRIVATE(IP, DEPLOC, WK, CG, NE, NED, IS) &
+         !$OMP PRIVATE(IP, DEPLOC, WK, CG, IS) &
          !$OMP SCHEDULE(STATIC) IF(MCGRD.GE.64 .AND. .NOT.LTRACE)
       DO IP=1, MCGRD
          DEPLOC = DEPXY(IP)
-         CALL KSCIP1 (MSC, SPCSIG, DEPLOC, WK, CG, NE, NED)
-         DO IS=1, MSC
-            FLUX(:,IS,IP) = CG(IS)*AC2(:,IS,IP)
-         ENDDO
+         IF (USE_PROPCACHE .AND. DEPLOC.EQ.prop_dep(IP)) THEN
+            DO IS=1, MSC
+               FLUX(:,IS,IP) = prop_cgo(IS,IP)*AC2(:,IS,IP)
+            ENDDO
+         ELSE
+            CALL KSCIP1 (MSC, SPCSIG, DEPLOC, WK, CG)
+            DO IS=1, MSC
+               FLUX(:,IS,IP) = CG(IS)*AC2(:,IS,IP)
+            ENDDO
+         ENDIF
       ENDDO
       !$OMP END PARALLEL DO
    ENDIF
@@ -3249,6 +3307,34 @@ SUBROUTINE SWOEXA (OQPROC     ,BKC        , &
       ENDDO
    ENDIF
 
+   NEED_E_IS = (OQPROC(10).AND.OUTPAR(6).EQ.0.) .OR. &
+      (OQPROC(28).AND.OUTPAR(14).EQ.0.) .OR. &
+      (ICUR.EQ.0.AND.OQPROC(11).AND.OUTPAR(7).EQ.0.) .OR. &
+      (OQPROC(43).AND.OUTPAR(18).EQ.0.) .OR. &
+      (ICUR.EQ.0.AND.OQPROC(42).AND.OUTPAR(17).EQ.0.) .OR. &
+      OQPROC(12) .OR. OQPROC(53) .OR. &
+      (OQPROC(48).AND.OUTPAR(20).EQ.0.) .OR. &
+      (ICUR.EQ.0.AND.OQPROC(47).AND.OUTPAR(19).EQ.0.) .OR. &
+      OQPROC(58) .OR. &
+      (OQPROC(17).AND.OUTPAR(11).EQ.0.) .OR. &
+      (OQPROC(18).AND.OUTPAR(12).EQ.0.) .OR. &
+      (ICUR.EQ.0.AND.OQPROC(32).AND.OUTPAR(15).EQ.0.) .OR. &
+      OQPROC(71)
+
+   NEED_DIR_INT = (OQPROC(13).AND.OUTPAR(8).EQ.0.) .OR. &
+      (OQPROC(16).AND.OUTPAR(10).EQ.0.)
+
+   NEED_WKCG = (ITEST.GE.100 .OR. IOUTES.GE.20) .OR. &
+      OQPROC(15) .OR. OQPROC(19) .OR. OQPROC(17) .OR. OQPROC(18) .OR. &
+      OQPROC(71) .OR. DO_PART .OR. &
+      (ICUR.GT.0 .AND. (OQPROC(11).OR.OQPROC(42).OR.OQPROC(32).OR. &
+                        OQPROC(33).OR.OQPROC(47))) .OR. &
+      (OQPROC(32).AND.OUTPAR(15).NE.0.)
+
+   UNIT_OUTP3 = (OUTPAR(3) .EQ. 1.)
+   INV_OUTP3  = 1.
+   IF (.NOT.UNIT_OUTP3) INV_OUTP3 = 1. / OUTPAR(3)
+
    USE_OMP = (MIP.GE.64) .AND. (.NOT.LTRACE) .AND. (ITEST.LT.10) .AND. &
       (IOUTES.LT.20) .AND. (.NOT.(LSRFB .AND. OQPROC(81))) .AND. &
       (OPTG.NE.5 .OR. LCOMPGRD)
@@ -3256,9 +3342,12 @@ SUBROUTINE SWOEXA (OQPROC     ,BKC        , &
 !     loop over all output points
 
    !$OMP PARALLEL DEFAULT(SHARED) &
-      !$OMP PRIVATE(ACLOC, WK, CG, NE, NED, ECS, FLOC, XPT, &
+      !$OMP PRIVATE(ACLOC, WK, CG, NE, NED, ECS, FLOC, XPT, E_IS, EAD_DIR, &
       !$OMP NP, ITMP1, ID, IDIRM, II, IP, IPT, IPTSW, IS, ISC, ISIGM, &
-      !$OMP ITP, IVTYPE, NOSWLL, UABS, UDIR, A, AHFR, APTAIL, APTOT, &
+      !$OMP ITP, IVTYPE, NOSWLL, IGP_NODE, IX_NODE, IY_NODE, DIRECT_NODE, &
+      !$OMP DIR_ETOT, DIR_EEX, DIR_EEY, DS_HALF, W_IS, W_ISM1, &
+      !$OMP WLEN_ETOT, WLEN_EKTOT, HAVE_WLEN, &
+      !$OMP UABS, UDIR, A, AHFR, APTAIL, APTOT, &
       !$OMP CETAIL, CEX, CEY, CGE, CIA, CIAC, CIAS, CIB, CIBC, CIBS, &
       !$OMP CKTAIL, COSFN1, COSFN2, COSFND, CTAIL, DEP, DEPLOC, DIRDEG, &
       !$OMP DS, DSIG, DSSW, E1, E2, E3, EAD, EADD, ECTAIL, ECTOT, ED, &
@@ -3269,1523 +3358,1617 @@ SUBROUTINE SWOEXA (OQPROC     ,BKC        , &
       !$OMP SINFN1, SINFN2, SINFND, SKK, STPNS, SX, SY, T, THETA, TM02, &
       !$OMP TPER, UXD, UXLOC, UYLOC, WLMEAN, XP, YP, EXCPT, VALID_OUTPUT) &
       !$OMP IF(USE_OMP)
-   IF (OQPROC(15).OR.OQPROC(19)) ALLOCATE(FLOC(MDC,MSC))
-   ALLOCATE(XPT(7,0:DIMXPT))
-   !$OMP DO SCHEDULE(DYNAMIC, 64)
-   do IP=1,MIP
-      VALID_OUTPUT = .FALSE.
-      point_output: BLOCK
-         DEP = VOQ(IP,VOQR(4))
+   omp_part_ws: BLOCK
+      TYPE(swpart_ws_t) :: PART_WS
+      IF ((OQPROC(15).OR.OQPROC(19)) .AND. .NOT.SKIP_FLUX_ARRAY) ALLOCATE(FLOC(MDC,MSC))
+      IF (DO_PART) THEN
+         ALLOCATE(XPT(7,0:DIMXPT))
+         CALL SWPART_WS_ENSURE (PART_WS, MSC, MDC, DIMXPT)
+      ENDIF
+      IF (NEED_E_IS) ALLOCATE(E_IS(MSC))
+      IF (NEED_DIR_INT) ALLOCATE(EAD_DIR(MDC))
+      !$OMP DO SCHEDULE(DYNAMIC, 64)
+      do IP=1,MIP
+         VALID_OUTPUT = .FALSE.
+         point_output: BLOCK
+            DEP = VOQ(IP,VOQR(4))
 
 !       assign exception value if depth is negative or point is outside grid
 
-         IF (DEP.LE.0.)                    EXIT point_output
-         IF (EQREAL(DEP,OVEXCV(4)))        EXIT point_output
-         IF (OPTG.NE.5) THEN
-            IF (KREPTX.EQ.0) THEN
+            IF (DEP.LE.0.)                    EXIT point_output
+            IF (EQREAL(DEP,OVEXCV(4)))        EXIT point_output
+            IF (OPTG.NE.5) THEN
+               IF (KREPTX.EQ.0) THEN
 !            non-repeating grid                                           40.13
-               IF (XC(IP) .LT. -0.01)            EXIT point_output
-               IF (XC(IP) .GT. REAL(MXC-1)+0.01) EXIT point_output
+                  IF (XC(IP) .LT. -0.01)            EXIT point_output
+                  IF (XC(IP) .GT. REAL(MXC-1)+0.01) EXIT point_output
+               ENDIF
+               IF (YC(IP) .LT. -0.01)            EXIT point_output
+               IF (YC(IP) .GT. REAL(MYC-1)+0.01) EXIT point_output
             ENDIF
-            IF (YC(IP) .LT. -0.01)            EXIT point_output
-            IF (YC(IP) .GT. REAL(MYC-1)+0.01) EXIT point_output
-         ENDIF
 
 !       first the action density spectrum is interpolated
 
-         IF (OPTG.NE.5) THEN
-            CALL SWOINA (XC(IP), YC(IP), AC2, ACLOC, KGRPNT, DEPXY, &
-               CROSS(1,IP), EXCPT)
-            IF (OQPROC(15).OR.OQPROC(19)) &
-               CALL SWOINA (XC(IP), YC(IP), FLUX, FLOC, KGRPNT, DEPXY, &
-               CROSS(1,IP), EXCPT)
-            IF (LSRFB.AND.OQPROC(81)) THEN
-               ITMP1 = MSC
-               MSC   = ntf
-               CALL SWOINA (XC(IP), YC(IP), Ebig, EBLOC, KGRPNT, DEPXY, &
-                  CROSS(1,IP), EXCPT)
-               MSC = ITMP1
-            ENDIF
-         ELSE
-            IF (.NOT.LCOMPGRD) THEN
-               IF (.NOT.EQREAL(VOQ(IP,1),OVEXCV(1))) XP=VOQ(IP,1)-XOFFS
-               IF (.NOT.EQREAL(VOQ(IP,2),OVEXCV(2))) YP=VOQ(IP,2)-YOFFS
-               CALL SwanInterpolateAc ( ACLOC, XP, YP, AC2, EXCPT )
-               IF (OQPROC(15).OR.OQPROC(19)) &
-                  CALL SwanInterpolateAc ( FLOC, XP, YP, FLUX, EXCPT )
+            DIRECT_NODE = .FALSE.
+            IGP_NODE    = 0
+            DIR_ETOT    = 0.
+            DIR_EEX     = 0.
+            DIR_EEY     = 0.
+            IF (OPTG.NE.5) THEN
+               IF (KREPTX.EQ.0 .AND. .NOT.ONED .AND. ITEST.LT.10) THEN
+                  IX_NODE = NINT(XC(IP))
+                  IY_NODE = NINT(YC(IP))
+                  IF (IX_NODE.GE.0 .AND. IX_NODE.LE.MXC-1 .AND. &
+                      IY_NODE.GE.0 .AND. IY_NODE.LE.MYC-1) THEN
+                     IF (ABS(XC(IP) - REAL(IX_NODE)).LT.1.E-5 .AND. &
+                         ABS(YC(IP) - REAL(IY_NODE)).LT.1.E-5) THEN
+                        IGP_NODE    = KGRPNT(IX_NODE+1, IY_NODE+1)
+                        DIRECT_NODE = .TRUE.
+                     ENDIF
+                  ENDIF
+               ENDIF
+               IF (DIRECT_NODE) THEN
+                  IF (IGP_NODE.LE.1 .OR. DEPXY(IGP_NODE).LE.DEPMIN) THEN
+                     EXCPT = .TRUE.
+                  ELSE
+                     EXCPT = .FALSE.
+                     ACLOC(:,:) = AC2(:,:,IGP_NODE)
+                     IF ((OQPROC(15).OR.OQPROC(19)) .AND. .NOT.SKIP_FLUX_ARRAY) &
+                        FLOC(:,:) = FLUX(:,:,IGP_NODE)
+                     IF (LSRFB.AND.OQPROC(81)) EBLOC(:,:) = Ebig(:,:,IGP_NODE)
+                  ENDIF
+               ELSE
+                  CALL SWOINA (XC(IP), YC(IP), AC2, ACLOC, KGRPNT, DEPXY, &
+                     CROSS(1,IP), EXCPT)
+                  IF (OQPROC(15).OR.OQPROC(19)) &
+                     CALL SWOINA (XC(IP), YC(IP), FLUX, FLOC, KGRPNT, DEPXY, &
+                     CROSS(1,IP), EXCPT)
+                  IF (LSRFB.AND.OQPROC(81)) THEN
+                     ITMP1 = MSC
+                     MSC   = ntf
+                     CALL SWOINA (XC(IP), YC(IP), Ebig, EBLOC, KGRPNT, DEPXY, &
+                        CROSS(1,IP), EXCPT)
+                     MSC = ITMP1
+                  ENDIF
+               ENDIF
             ELSE
-               ACLOC(:,:) = AC2(:,:,IP)
-               IF (OQPROC(15).OR.OQPROC(19)) FLOC(:,:) = FLUX(:,:,IP)
-               EXCPT = .FALSE.
+               IF (.NOT.LCOMPGRD) THEN
+                  IF (.NOT.EQREAL(VOQ(IP,1),OVEXCV(1))) XP=VOQ(IP,1)-XOFFS
+                  IF (.NOT.EQREAL(VOQ(IP,2),OVEXCV(2))) YP=VOQ(IP,2)-YOFFS
+                  CALL SwanInterpolateAc ( ACLOC, XP, YP, AC2, EXCPT )
+                  IF (OQPROC(15).OR.OQPROC(19)) &
+                     CALL SwanInterpolateAc ( FLOC, XP, YP, FLUX, EXCPT )
+               ELSE
+                  IGP_NODE    = IP
+                  DIRECT_NODE = .TRUE.
+                  ACLOC(:,:) = AC2(:,:,IP)
+                  IF (OQPROC(15).OR.OQPROC(19)) FLOC(:,:) = FLUX(:,:,IP)
+                  EXCPT = .FALSE.
+               ENDIF
             ENDIF
-         ENDIF
 !       check variance on negativity in case of QCM
-         IF (IQCM.NE.0) THEN
-            ETOT = 0.
-            DO IS = 1, MSC
-               DO ID = 1, MDC
-                  ETOT = ETOT + SPCSIG(IS)**2 * ACLOC(ID,IS)
+            IF (IQCM.NE.0) THEN
+               ETOT = 0.
+               DO IS = 1, MSC
+                  SIG2 = SPCSIG(IS)**2
+                  DO ID = 1, MDC
+                     ETOT = ETOT + SIG2 * ACLOC(ID,IS)
+                  ENDDO
                ENDDO
-            ENDDO
-            IF (ETOT.LT.0.) EXCPT = .TRUE.
-         ENDIF
-         IF (EXCPT) EXIT point_output
+               IF (ETOT.LT.0.) EXCPT = .TRUE.
+            ENDIF
+            IF (EXCPT) EXIT point_output
+
+!       precompute directional sums per frequency once for all frequency-only integrals
+            IF (NEED_E_IS) THEN
+               DO IS = 1, MSC
+                  ETD = 0.
+                  !$OMP SIMD REDUCTION(+:ETD)
+                  DO ID = 1, MDC
+                     ETD = ETD + ACLOC(ID,IS)
+                  ENDDO
+                  E_IS(IS) = ETD
+               ENDDO
+            ENDIF
 
 !       coefficient for high frequency tail
 
-         EFTAIL = 1. / (PWTAIL(1) - 1.)
+            EFTAIL = 1. / (PWTAIL(1) - 1.)
+
+!       precompute full-band directional energy vector once for DIR and DSPR
+            IF (NEED_DIR_INT) THEN
+               EAD_DIR = 0.
+               DO IS = 2, MSC
+                  DS_HALF = 0.5 * (SPCSIG(IS) - SPCSIG(IS-1))
+                  W_IS    = DS_HALF * SPCSIG(IS)
+                  W_ISM1  = DS_HALF * SPCSIG(IS-1)
+                  !$OMP SIMD
+                  DO ID = 1, MDC
+                     EAD_DIR(ID) = EAD_DIR(ID) + W_IS*ACLOC(ID,IS) + W_ISM1*ACLOC(ID,IS-1)
+                  ENDDO
+               ENDDO
+               IF (MSC .GT. 3) THEN
+                  W_IS = SPCSIG(MSC) * SPCSIG(MSC) * EFTAIL
+                  !$OMP SIMD
+                  DO ID = 1, MDC
+                     EAD_DIR(ID) = EAD_DIR(ID) + W_IS * ACLOC(ID,MSC)
+                  ENDDO
+               ENDIF
+               DIR_ETOT = 0.
+               DIR_EEX  = 0.
+               DIR_EEY  = 0.
+               !$OMP SIMD REDUCTION(+:DIR_ETOT, DIR_EEX, DIR_EEY)
+               DO ID = 1, MDC
+                  EAD      = EAD_DIR(ID) * DDIR
+                  DIR_ETOT = DIR_ETOT + EAD
+                  DIR_EEX  = DIR_EEX  + EAD * SPCDIR(ID,2)
+                  DIR_EEY  = DIR_EEY  + EAD * SPCDIR(ID,3)
+               ENDDO
+            ENDIF
 
 !       significant wave height
 
-         IVTYPE = 10
-         IF (OQPROC(IVTYPE)) THEN
-            IF (OUTPAR(6).EQ.0.) THEN
+            IVTYPE = 10
+            IF (OQPROC(IVTYPE)) THEN
+               IF (OUTPAR(6).EQ.0.) THEN
 !            integration over [0,inf]                                     40.87
-               ETOT = 0.
+                  ETOT = 0.
 !            trapezoidal rule is applied
-               DO ID=1, MDC
                   DO IS=2,MSC
-                     DS=SPCSIG(IS)-SPCSIG(IS-1)
-                     EAD = 0.5*(SPCSIG(IS)*ACLOC(ID,IS)+ &
-                        SPCSIG(IS-1)*ACLOC(ID,IS-1))*DS*DDIR
-                     ETOT = ETOT + EAD
+                     DS = SPCSIG(IS)-SPCSIG(IS-1)
+                     ETOT = ETOT + 0.5*(SPCSIG(IS)*E_IS(IS) + &
+                        SPCSIG(IS-1)*E_IS(IS-1))*DS*DDIR
                   ENDDO
                   IF (MSC .GT. 3) THEN
 !                contribution of tail to total energy density
-                     EHFR = ACLOC(ID,MSC) * SPCSIG(MSC)
-                     ETOT = ETOT + DDIR * EHFR * SPCSIG(MSC) * EFTAIL
+                     ETOT = ETOT + DDIR * (E_IS(MSC) * SPCSIG(MSC)) * SPCSIG(MSC) * EFTAIL
                   ENDIF
-               ENDDO
-            ELSE
+               ELSE
 !            integration over [fmin,fmax]                                 40.87
-               FMIN = PI2*OUTPAR(21)
-               FMAX = PI2*OUTPAR(36)
-               ECS  = 1.
-               ETOT = SwanIntgratSpc(0. , FMIN, FMAX, SPCSIG, SPCDIR(1,1), &
-                  WK , ECS , 0.  , 0.    , ACLOC      , &
-                  1  )
+                  FMIN = PI2*OUTPAR(21)
+                  FMAX = PI2*OUTPAR(36)
+                  ECS  = 1.
+                  ETOT = SwanIntgratSpc(0. , FMIN, FMAX, SPCSIG, SPCDIR(1,1), &
+                     WK , ECS , 0.  , 0.    , ACLOC      , &
+                     1  )
+               ENDIF
+               IF (ETOT .GE. 0.) THEN
+                  VOQ(IP,VOQR(IVTYPE)) = 4.*SQRT(ETOT)
+               ELSE
+                  VOQ(IP,VOQR(IVTYPE)) = 0.
+               ENDIF
+               IF (ITEST.GE.100) THEN
+                  WRITE(PRINTF, "(' SWOEXA: POINT ', I5, 2X, A, 1X, E12.4)") IP, OVSNAM(IVTYPE), VOQ(IP,VOQR(IVTYPE))
+               ENDIF
             ENDIF
-            IF (ETOT .GE. 0.) THEN
-               VOQ(IP,VOQR(IVTYPE)) = 4.*SQRT(ETOT)
-            ELSE
-               VOQ(IP,VOQR(IVTYPE)) = 0.
-            ENDIF
-            IF (ITEST.GE.100) THEN
-               WRITE(PRINTF, "(' SWOEXA: POINT ', I5, 2X, A, 1X, E12.4)") IP, OVSNAM(IVTYPE), VOQ(IP,VOQR(IVTYPE))
-            ENDIF
-         ENDIF
 
 !       swell wave height
 
-         IVTYPE = 44
-         IF (OQPROC(IVTYPE)) THEN
-            ETOT = 0.
-            FSWELL = PI2 * OUTPAR(5)
+            IVTYPE = 44
+            IF (OQPROC(IVTYPE)) THEN
+               ETOT = 0.
+               FSWELL = PI2 * OUTPAR(5)
 !         trapezoidal rule is applied
-            DO IS = 2, MSC
-               DS = SPCSIG(IS)-SPCSIG(IS-1)
-               IF (SPCSIG(IS).LE.FSWELL) THEN
-                  CIA = 0.5 * SPCSIG(IS-1) * DS * DDIR
-                  CIB = 0.5 * SPCSIG(IS  ) * DS * DDIR
+               DO IS = 2, MSC
+                  DS = SPCSIG(IS)-SPCSIG(IS-1)
+                  IF (SPCSIG(IS).LE.FSWELL) THEN
+                     CIA = 0.5 * SPCSIG(IS-1) * DS * DDIR
+                     CIB = 0.5 * SPCSIG(IS  ) * DS * DDIR
+                  ELSE
+                     DSSW = FSWELL-SPCSIG(IS-1)
+                     CIB = 0.5 * FSWELL * DDIR * DSSW**2 / DS
+                     CIA = 0.5 * (SPCSIG(IS-1)+FSWELL) * DSSW * DDIR - CIB
+                  ENDIF
+                  DO ID = 1, MDC
+                     EAD = CIA * ACLOC(ID,IS-1) + CIB * ACLOC(ID,IS)
+                     ETOT = ETOT + EAD
+                  ENDDO
+                  IF (SPCSIG(IS).GT.FSWELL) EXIT
+               ENDDO
+               IF (ETOT .GE. 0.) THEN
+                  VOQ(IP,VOQR(IVTYPE)) = 4.*SQRT(ETOT)
                ELSE
-                  DSSW = FSWELL-SPCSIG(IS-1)
-                  CIB = 0.5 * FSWELL * DDIR * DSSW**2 / DS
-                  CIA = 0.5 * (SPCSIG(IS-1)+FSWELL) * DSSW * DDIR - CIB
+                  VOQ(IP,VOQR(IVTYPE)) = 0.
                ENDIF
-               DO ID = 1, MDC
-                  EAD = CIA * ACLOC(ID,IS-1) + CIB * ACLOC(ID,IS)
-                  ETOT = ETOT + EAD
-               ENDDO
-               IF (SPCSIG(IS).GT.FSWELL) EXIT
-            ENDDO
-            IF (ETOT .GE. 0.) THEN
-               VOQ(IP,VOQR(IVTYPE)) = 4.*SQRT(ETOT)
-            ELSE
-               VOQ(IP,VOQR(IVTYPE)) = 0.
+               IF (ITEST.GE.100) THEN
+                  WRITE(PRINTF, "(' SWOEXA: POINT ', I5, 2X, A, 1X, E12.4)") IP, OVSNAM(IVTYPE), VOQ(IP,VOQR(IVTYPE))
+               ENDIF
             ENDIF
-            IF (ITEST.GE.100) THEN
-               WRITE(PRINTF, "(' SWOEXA: POINT ', I5, 2X, A, 1X, E12.4)") IP, OVSNAM(IVTYPE), VOQ(IP,VOQR(IVTYPE))
-            ENDIF
-         ENDIF
 
 !       average relative period                              modified 10.09
 
-         IVTYPE = 28
-         IF (OQPROC(IVTYPE)) THEN
-            IF (OUTPAR(14).EQ.0.) THEN
+            IVTYPE = 28
+            IF (OQPROC(IVTYPE)) THEN
+               IF (OUTPAR(14).EQ.0.) THEN
 !             integration over [0,inf]                                    40.87
-               APTOT = 0.
-               EPTOT = 0.
-               DO ID=1, MDC
+                  APTOT = 0.
+                  EPTOT = 0.
                   DO IS=1,MSC
                      SIG2P = SPCSIG(IS) ** 2
-                     APTOT = APTOT + SIG2P * ACLOC(ID,IS)
-                     EPTOT = EPTOT + SPCSIG(IS) * SIG2P * ACLOC(ID,IS)
+                     APTOT = APTOT + SIG2P * E_IS(IS)
+                     EPTOT = EPTOT + SPCSIG(IS) * SIG2P * E_IS(IS)
                   ENDDO
-               ENDDO
-               APTOT = APTOT * FRINTF
-               EPTOT = EPTOT * FRINTF
-               IF (MSC .GT. 3) THEN
-                  PPTAIL = PWTAIL(1) - 1.
-                  APTAIL = 1. / (PPTAIL * (1. + PPTAIL * (FRINTH-1.)))
-                  PPTAIL = PWTAIL(1) - 2.
-                  EPTAIL = 1. / (PPTAIL * (1. + PPTAIL * (FRINTH-1.)))
-                  DO ID = 1, MDC
-!                  contribution of tail to total energy density
-                     AHFR = SIG2P * ACLOC(ID,MSC)
+                  APTOT = APTOT * FRINTF
+                  EPTOT = EPTOT * FRINTF
+                  IF (MSC .GT. 3) THEN
+                     PPTAIL = PWTAIL(1) - 1.
+                     APTAIL = 1. / (PPTAIL * (1. + PPTAIL * (FRINTH-1.)))
+                     PPTAIL = PWTAIL(1) - 2.
+                     EPTAIL = 1. / (PPTAIL * (1. + PPTAIL * (FRINTH-1.)))
+                     AHFR  = SIG2P * E_IS(MSC)
                      APTOT = APTOT + APTAIL * AHFR
-                     EHFR = SPCSIG(MSC) * AHFR
+                     EHFR  = SPCSIG(MSC) * AHFR
                      EPTOT = EPTOT + EPTAIL * EHFR
-                  ENDDO
-               ENDIF
-            ELSE
+                  ENDIF
+               ELSE
 !             integration over [fmin,fmax]                                40.87
-               FMIN = PI2*OUTPAR(29)
-               FMAX = PI2*OUTPAR(44)
-               ECS  = 1.
-               APTOT=SwanIntgratSpc(0. , FMIN, FMAX, SPCSIG, SPCDIR(1,1), &
-                  WK , ECS , 0.  , 0.    , ACLOC      , &
-                  1  )
-               EPTOT=SwanIntgratSpc(1. , FMIN, FMAX, SPCSIG, SPCDIR(1,1), &
-                  WK , ECS , 0.  , 0.    , ACLOC      , &
-                  1  )
+                  FMIN = PI2*OUTPAR(29)
+                  FMAX = PI2*OUTPAR(44)
+                  ECS  = 1.
+                  APTOT=SwanIntgratSpc(0. , FMIN, FMAX, SPCSIG, SPCDIR(1,1), &
+                     WK , ECS , 0.  , 0.    , ACLOC      , &
+                     1  )
+                  EPTOT=SwanIntgratSpc(1. , FMIN, FMAX, SPCSIG, SPCDIR(1,1), &
+                     WK , ECS , 0.  , 0.    , ACLOC      , &
+                     1  )
+               ENDIF
+               IF (EPTOT.GT.0.) THEN
+                  TPER = 2.*PI * APTOT / EPTOT
+                  VOQ(IP,VOQR(IVTYPE)) = TPER
+               ELSE
+                  VOQ(IP,VOQR(IVTYPE)) = OVEXCV(IVTYPE)
+               ENDIF
             ENDIF
-            IF (EPTOT.GT.0.) THEN
-               TPER = 2.*PI * APTOT / EPTOT
-               VOQ(IP,VOQR(IVTYPE)) = TPER
-            ELSE
-               VOQ(IP,VOQR(IVTYPE)) = OVEXCV(IVTYPE)
-            ENDIF
-         ENDIF
 
-         IVTYPE = 11
-         IF (ICUR.EQ.0.AND.OQPROC(IVTYPE)) THEN
-            IF (OUTPAR(7).EQ.0.) THEN
+            IVTYPE = 11
+            IF (ICUR.EQ.0.AND.OQPROC(IVTYPE)) THEN
+               IF (OUTPAR(7).EQ.0.) THEN
 !             integration over [0,inf]                                    40.87
-               APTOT = 0.
-               EPTOT = 0.
-               DO ID=1, MDC
+                  APTOT = 0.
+                  EPTOT = 0.
                   DO IS=1,MSC
                      SIG2P = SPCSIG(IS) ** 2
-                     APTOT = APTOT + SIG2P * ACLOC(ID,IS)
-                     EPTOT = EPTOT + SPCSIG(IS) * SIG2P * ACLOC(ID,IS)
+                     APTOT = APTOT + SIG2P * E_IS(IS)
+                     EPTOT = EPTOT + SPCSIG(IS) * SIG2P * E_IS(IS)
                   ENDDO
-               ENDDO
-               APTOT = APTOT * FRINTF
-               EPTOT = EPTOT * FRINTF
-               IF (MSC .GT. 3) THEN
-                  PPTAIL = PWTAIL(1) - 1.
-                  APTAIL = 1. / (PPTAIL * (1. + PPTAIL * (FRINTH-1.)))
-                  PPTAIL = PWTAIL(1) - 2.
-                  EPTAIL = 1. / (PPTAIL * (1. + PPTAIL * (FRINTH-1.)))
-                  DO ID = 1, MDC
-!                  contribution of tail to total energy density
-                     AHFR = SIG2P * ACLOC(ID,MSC)
+                  APTOT = APTOT * FRINTF
+                  EPTOT = EPTOT * FRINTF
+                  IF (MSC .GT. 3) THEN
+                     PPTAIL = PWTAIL(1) - 1.
+                     APTAIL = 1. / (PPTAIL * (1. + PPTAIL * (FRINTH-1.)))
+                     PPTAIL = PWTAIL(1) - 2.
+                     EPTAIL = 1. / (PPTAIL * (1. + PPTAIL * (FRINTH-1.)))
+                     AHFR  = SIG2P * E_IS(MSC)
                      APTOT = APTOT + APTAIL * AHFR
-                     EHFR = SPCSIG(MSC) * AHFR
+                     EHFR  = SPCSIG(MSC) * AHFR
                      EPTOT = EPTOT + EPTAIL * EHFR
-                  ENDDO
-               ENDIF
-            ELSE
+                  ENDIF
+               ELSE
 !             integration over [fmin,fmax]                                40.87
-               FMIN = PI2*OUTPAR(22)
-               FMAX = PI2*OUTPAR(37)
-               ECS  = 1.
-               APTOT=SwanIntgratSpc(0. , FMIN, FMAX, SPCSIG, SPCDIR(1,1), &
-                  WK , ECS , 0.  , 0.    , ACLOC      , &
-                  1  )
-               EPTOT=SwanIntgratSpc(1. , FMIN, FMAX, SPCSIG, SPCDIR(1,1), &
-                  WK , ECS , 0.  , 0.    , ACLOC      , &
-                  1  )
+                  FMIN = PI2*OUTPAR(22)
+                  FMAX = PI2*OUTPAR(37)
+                  ECS  = 1.
+                  APTOT=SwanIntgratSpc(0. , FMIN, FMAX, SPCSIG, SPCDIR(1,1), &
+                     WK , ECS , 0.  , 0.    , ACLOC      , &
+                     1  )
+                  EPTOT=SwanIntgratSpc(1. , FMIN, FMAX, SPCSIG, SPCDIR(1,1), &
+                     WK , ECS , 0.  , 0.    , ACLOC      , &
+                     1  )
+               ENDIF
+               IF (EPTOT.GT.0.) THEN
+                  TPER = 2.*PI * APTOT / EPTOT
+                  VOQ(IP,VOQR(IVTYPE)) = TPER
+               ELSE
+                  VOQ(IP,VOQR(IVTYPE)) = OVEXCV(IVTYPE)
+               ENDIF
             ENDIF
-            IF (EPTOT.GT.0.) THEN
-               TPER = 2.*PI * APTOT / EPTOT
-               VOQ(IP,VOQR(IVTYPE)) = TPER
-            ELSE
-               VOQ(IP,VOQR(IVTYPE)) = OVEXCV(IVTYPE)
-            ENDIF
-         ENDIF
 
 !       average relative period                              modified 10.09
 
-         IVTYPE = 43
-         IF (OQPROC(IVTYPE)) THEN
-            IF (OUTPAR(18).EQ.0.) THEN
+            IVTYPE = 43
+            IF (OQPROC(IVTYPE)) THEN
+               IF (OUTPAR(18).EQ.0.) THEN
 !             integration over [0,inf]                                    40.87
-               APTOT = 0.
-               EPTOT = 0.
-               DO ID=1, MDC
-                  DO IS=1,MSC
-                     SIG2P = SIG_P(IS)
-                     APTOT = APTOT + SIG2P * ACLOC(ID,IS)
-                     EPTOT = EPTOT + SPCSIG(IS) * SIG2P * ACLOC(ID,IS)
+                  APTOT = 0.
+                  EPTOT = 0.
+                  DO ID=1, MDC
+                     DO IS=1,MSC
+                        SIG2P = SIG_P(IS)
+                        APTOT = APTOT + SIG2P * ACLOC(ID,IS)
+                        EPTOT = EPTOT + SPCSIG(IS) * SIG2P * ACLOC(ID,IS)
+                     ENDDO
                   ENDDO
-               ENDDO
-               APTOT = APTOT * FRINTF
-               EPTOT = EPTOT * FRINTF
-               IF (MSC .GT. 3) THEN
-                  PPTAIL = PWTAIL(1) - OUTPAR(2)
-                  APTAIL = 1. / (PPTAIL * (1. + PPTAIL * (FRINTH-1.)))
-                  PPTAIL = PWTAIL(1) - OUTPAR(2) - 1.
-                  EPTAIL = 1. / (PPTAIL * (1. + PPTAIL * (FRINTH-1.)))
-                  DO ID = 1, MDC
+                  APTOT = APTOT * FRINTF
+                  EPTOT = EPTOT * FRINTF
+                  IF (MSC .GT. 3) THEN
+                     PPTAIL = PWTAIL(1) - OUTPAR(2)
+                     APTAIL = 1. / (PPTAIL * (1. + PPTAIL * (FRINTH-1.)))
+                     PPTAIL = PWTAIL(1) - OUTPAR(2) - 1.
+                     EPTAIL = 1. / (PPTAIL * (1. + PPTAIL * (FRINTH-1.)))
+                     DO ID = 1, MDC
 !                  contribution of tail to total energy density
-                     AHFR = SIG2P * ACLOC(ID,MSC)
-                     APTOT = APTOT + APTAIL * AHFR
-                     EHFR = SPCSIG(MSC) * AHFR
-                     EPTOT = EPTOT + EPTAIL * EHFR
-                  ENDDO
-               ENDIF
-            ELSE
+                        AHFR = SIG2P * ACLOC(ID,MSC)
+                        APTOT = APTOT + APTAIL * AHFR
+                        EHFR = SPCSIG(MSC) * AHFR
+                        EPTOT = EPTOT + EPTAIL * EHFR
+                     ENDDO
+                  ENDIF
+               ELSE
 !             integration over [fmin,fmax]                                40.87
-               FMIN = PI2*OUTPAR(33)
-               FMAX = PI2*OUTPAR(48)
-               ECS  = 1.
-               APTOT = SwanIntgratSpc(OUTPAR(2)-1., FMIN , FMAX, SPCSIG, &
-                  SPCDIR(1,1) , WK   , ECS , 0.    , &
-                  0.          , ACLOC, 1   )
-               EPTOT = SwanIntgratSpc(OUTPAR(2)   , FMIN , FMAX, SPCSIG, &
-                  SPCDIR(1,1) , WK   , ECS , 0.    , &
-                  0.          , ACLOC, 1   )
+                  FMIN = PI2*OUTPAR(33)
+                  FMAX = PI2*OUTPAR(48)
+                  ECS  = 1.
+                  APTOT = SwanIntgratSpc(OUTPAR(2)-1., FMIN , FMAX, SPCSIG, &
+                     SPCDIR(1,1) , WK   , ECS , 0.    , &
+                     0.          , ACLOC, 1   )
+                  EPTOT = SwanIntgratSpc(OUTPAR(2)   , FMIN , FMAX, SPCSIG, &
+                     SPCDIR(1,1) , WK   , ECS , 0.    , &
+                     0.          , ACLOC, 1   )
+               ENDIF
+               IF (EPTOT.GT.0.) THEN
+                  TPER = 2.*PI * APTOT / EPTOT
+                  VOQ(IP,VOQR(IVTYPE)) = TPER
+               ELSE
+                  VOQ(IP,VOQR(IVTYPE)) = OVEXCV(IVTYPE)
+               ENDIF
             ENDIF
-            IF (EPTOT.GT.0.) THEN
-               TPER = 2.*PI * APTOT / EPTOT
-               VOQ(IP,VOQR(IVTYPE)) = TPER
-            ELSE
-               VOQ(IP,VOQR(IVTYPE)) = OVEXCV(IVTYPE)
-            ENDIF
-         ENDIF
 
-         IVTYPE = 42
-         IF (ICUR.EQ.0.AND.OQPROC(IVTYPE)) THEN
-            IF (OUTPAR(17).EQ.0.) THEN
+            IVTYPE = 42
+            IF (ICUR.EQ.0.AND.OQPROC(IVTYPE)) THEN
+               IF (OUTPAR(17).EQ.0.) THEN
 !             integration over [0,inf]                                    40.87
-               APTOT = 0.
-               EPTOT = 0.
-               DO ID=1, MDC
-                  DO IS=1,MSC
-                     SIG2P = SIG_P(IS)
-                     APTOT = APTOT + SIG2P * ACLOC(ID,IS)
-                     EPTOT = EPTOT + SPCSIG(IS) * SIG2P * ACLOC(ID,IS)
+                  APTOT = 0.
+                  EPTOT = 0.
+                  DO ID=1, MDC
+                     DO IS=1,MSC
+                        SIG2P = SIG_P(IS)
+                        APTOT = APTOT + SIG2P * ACLOC(ID,IS)
+                        EPTOT = EPTOT + SPCSIG(IS) * SIG2P * ACLOC(ID,IS)
+                     ENDDO
                   ENDDO
-               ENDDO
-               APTOT = APTOT * FRINTF
-               EPTOT = EPTOT * FRINTF
-               IF (MSC .GT. 3) THEN
-                  PPTAIL = PWTAIL(1) - OUTPAR(2)
-                  APTAIL = 1. / (PPTAIL * (1. + PPTAIL * (FRINTH-1.)))
-                  PPTAIL = PWTAIL(1) - OUTPAR(2) - 1.
-                  EPTAIL = 1. / (PPTAIL * (1. + PPTAIL * (FRINTH-1.)))
-                  DO ID = 1, MDC
+                  APTOT = APTOT * FRINTF
+                  EPTOT = EPTOT * FRINTF
+                  IF (MSC .GT. 3) THEN
+                     PPTAIL = PWTAIL(1) - OUTPAR(2)
+                     APTAIL = 1. / (PPTAIL * (1. + PPTAIL * (FRINTH-1.)))
+                     PPTAIL = PWTAIL(1) - OUTPAR(2) - 1.
+                     EPTAIL = 1. / (PPTAIL * (1. + PPTAIL * (FRINTH-1.)))
+                     DO ID = 1, MDC
 !                  contribution of tail to total energy density
-                     AHFR = SIG2P * ACLOC(ID,MSC)
-                     APTOT = APTOT + APTAIL * AHFR
-                     EHFR = SPCSIG(MSC) * AHFR
-                     EPTOT = EPTOT + EPTAIL * EHFR
-                  ENDDO
-               ENDIF
-            ELSE
+                        AHFR = SIG2P * ACLOC(ID,MSC)
+                        APTOT = APTOT + APTAIL * AHFR
+                        EHFR = SPCSIG(MSC) * AHFR
+                        EPTOT = EPTOT + EPTAIL * EHFR
+                     ENDDO
+                  ENDIF
+               ELSE
 !             integration over [fmin,fmax]                                40.87
-               FMIN = PI2*OUTPAR(32)
-               FMAX = PI2*OUTPAR(47)
-               ECS  = 1.
-               APTOT = SwanIntgratSpc(OUTPAR(2)-1., FMIN , FMAX, SPCSIG, &
-                  SPCDIR(1,1) , WK   , ECS , 0.    , &
-                  0.          , ACLOC, 1   )
-               EPTOT = SwanIntgratSpc(OUTPAR(2)   , FMIN , FMAX, SPCSIG, &
-                  SPCDIR(1,1) , WK   , ECS , 0.    , &
-                  0.          , ACLOC, 1   )
+                  FMIN = PI2*OUTPAR(32)
+                  FMAX = PI2*OUTPAR(47)
+                  ECS  = 1.
+                  APTOT = SwanIntgratSpc(OUTPAR(2)-1., FMIN , FMAX, SPCSIG, &
+                     SPCDIR(1,1) , WK   , ECS , 0.    , &
+                     0.          , ACLOC, 1   )
+                  EPTOT = SwanIntgratSpc(OUTPAR(2)   , FMIN , FMAX, SPCSIG, &
+                     SPCDIR(1,1) , WK   , ECS , 0.    , &
+                     0.          , ACLOC, 1   )
+               ENDIF
+               IF (EPTOT.GT.0.) THEN
+                  TPER = 2.*PI * APTOT / EPTOT
+                  VOQ(IP,VOQR(IVTYPE)) = TPER
+               ELSE
+                  VOQ(IP,VOQR(IVTYPE)) = OVEXCV(IVTYPE)
+               ENDIF
             ENDIF
-            IF (EPTOT.GT.0.) THEN
-               TPER = 2.*PI * APTOT / EPTOT
-               VOQ(IP,VOQR(IVTYPE)) = TPER
-            ELSE
-               VOQ(IP,VOQR(IVTYPE)) = OVEXCV(IVTYPE)
-            ENDIF
-         ENDIF
 
 !       peak period
 
-         IVTYPE = 12
-         IF (OQPROC(IVTYPE)) THEN
-            EMAX = 0.
-            ISIGM = -1
-            DO IS = 1, MSC
-               ETD = 0.
-               DO ID = 1, MDC
-                  ETD = ETD + SPCSIG(IS)*ACLOC(ID,IS)*DDIR
+            IVTYPE = 12
+            IF (OQPROC(IVTYPE)) THEN
+               EMAX = 0.
+               ISIGM = -1
+               DO IS = 1, MSC
+                  ETD = SPCSIG(IS) * E_IS(IS) * DDIR
+                  IF (ETD.GT.EMAX) THEN
+                     EMAX  = ETD
+                     ISIGM = IS
+                  ENDIF
                ENDDO
-               IF (ETD.GT.EMAX) THEN
-                  EMAX  = ETD
-                  ISIGM = IS
+               IF (ISIGM.GT.0) THEN
+                  VOQ(IP,VOQR(IVTYPE)) = 2.*PI/SPCSIG(ISIGM)
+               ELSE
+                  VOQ(IP,VOQR(IVTYPE)) = OVEXCV(IVTYPE)
                ENDIF
-            ENDDO
-            IF (ISIGM.GT.0) THEN
-               VOQ(IP,VOQR(IVTYPE)) = 2.*PI/SPCSIG(ISIGM)
-            ELSE
-               VOQ(IP,VOQR(IVTYPE)) = OVEXCV(IVTYPE)
             ENDIF
-         ENDIF
 
 !       peak period based on parabolic fitting                            40.51
 
-         IVTYPE = 53
-         IF (OQPROC(IVTYPE)) THEN
-            EMAX = 0.
-            ETD  = 0.
-            ISIGM = -1
-            DO IS = 1, MSC
-               ED  = ETD
-               ETD = 0.
-               DO ID = 1, MDC
-                  ETD = ETD + SPCSIG(IS)*ACLOC(ID,IS)*DDIR
-               END DO
-               IF (ETD.GT.EMAX) THEN
-                  EMAX  = ETD
-                  ISIGM = IS
-                  EMAXD = ED
-                  EMAXU = 0.
-                  IF (IS.LT.MSC) THEN
-                     DO ID = 1, MDC
-                        EMAXU = EMAXU + SPCSIG(IS+1)*ACLOC(ID,IS+1)*DDIR
-                     END DO
-                  ELSE
-                     EMAXU = EMAX
+            IVTYPE = 53
+            IF (OQPROC(IVTYPE)) THEN
+               EMAX = 0.
+               ETD  = 0.
+               ISIGM = -1
+               DO IS = 1, MSC
+                  ED  = ETD
+                  ETD = SPCSIG(IS) * E_IS(IS) * DDIR
+                  IF (ETD.GT.EMAX) THEN
+                     EMAX  = ETD
+                     ISIGM = IS
+                     EMAXD = ED
+                     IF (IS.LT.MSC) THEN
+                        EMAXU = SPCSIG(IS+1) * E_IS(IS+1) * DDIR
+                     ELSE
+                        EMAXU = EMAX
+                     END IF
                   END IF
-               END IF
-            END DO
-            IF (ISIGM.GT.1 .AND. ISIGM.LT.MSC) THEN
-               SIG1 = SPCSIG(ISIGM-1)
-               SIG2 = SPCSIG(ISIGM+1)
-               SIG3 = SPCSIG(ISIGM  )
-               E1   = EMAXD
-               E2   = EMAXU
-               E3   = EMAX
-               P    = SIG1+SIG2
-               Q    = (E1-E2)/(SIG1-SIG2)
-               R    = SIG1+SIG3
-               T    = (E1-E3)/(SIG1-SIG3)
-               A    = (T-Q)/(R-P)
-               IF (A.LT.0) THEN
-                  SIGP = (-Q+P*A)/(2.*A)
+               END DO
+               IF (ISIGM.GT.1 .AND. ISIGM.LT.MSC) THEN
+                  SIG1 = SPCSIG(ISIGM-1)
+                  SIG2 = SPCSIG(ISIGM+1)
+                  SIG3 = SPCSIG(ISIGM  )
+                  E1   = EMAXD
+                  E2   = EMAXU
+                  E3   = EMAX
+                  P    = SIG1+SIG2
+                  Q    = (E1-E2)/(SIG1-SIG2)
+                  R    = SIG1+SIG3
+                  T    = (E1-E3)/(SIG1-SIG3)
+                  A    = (T-Q)/(R-P)
+                  IF (A.LT.0) THEN
+                     SIGP = (-Q+P*A)/(2.*A)
+                  ELSE
+                     SIGP = SIG3
+                  END IF
+                  VOQ(IP,VOQR(IVTYPE)) = 2.*PI/SIGP
+               ELSE IF (ISIGM.EQ.1) THEN
+                  VOQ(IP,VOQR(IVTYPE)) = 2.*PI/SPCSIG(1)
                ELSE
-                  SIGP = SIG3
+                  VOQ(IP,VOQR(IVTYPE)) = OVEXCV(IVTYPE)
                END IF
-               VOQ(IP,VOQR(IVTYPE)) = 2.*PI/SIGP
-            ELSE IF (ISIGM.EQ.1) THEN
-               VOQ(IP,VOQR(IVTYPE)) = 2.*PI/SPCSIG(1)
-            ELSE
-               VOQ(IP,VOQR(IVTYPE)) = OVEXCV(IVTYPE)
             END IF
-         END IF
 
 !       peak direction
 
-         IVTYPE = 14
-         IF (OQPROC(IVTYPE)) THEN
-            EMAX = 0.
-            IDIRM = -1
-            DO ID = 1, MDC
-               ETF = 0.
-               DO IS = 2, MSC
-                  DS = SPCSIG(IS)-SPCSIG(IS-1)
-                  E1 = SPCSIG(IS-1)*ACLOC(ID,IS-1)
-                  E2 = SPCSIG(IS)*ACLOC(ID,IS)
-                  ETF = ETF + DS * (E1+E2)
+            IVTYPE = 14
+            IF (OQPROC(IVTYPE)) THEN
+               EMAX = 0.
+               IDIRM = -1
+               DO ID = 1, MDC
+                  ETF = 0.
+                  DO IS = 2, MSC
+                     DS = SPCSIG(IS)-SPCSIG(IS-1)
+                     E1 = SPCSIG(IS-1)*ACLOC(ID,IS-1)
+                     E2 = SPCSIG(IS)*ACLOC(ID,IS)
+                     ETF = ETF + DS * (E1+E2)
+                  ENDDO
+                  IF (ETF.GT.EMAX) THEN
+                     EMAX  = ETF
+                     IDIRM = ID
+                  ENDIF
                ENDDO
-               IF (ETF.GT.EMAX) THEN
-                  EMAX  = ETF
-                  IDIRM = ID
-               ENDIF
-            ENDDO
-            IF (IDIRM.GT.0) THEN
+               IF (IDIRM.GT.0) THEN
 
 !            *** Convert (if necessary) from nautical degrees ***         32.01
 !            *** to cartesian degrees                         ***         32.01
 
-               IF (BNAUT) THEN
-                  VOQ(IP,VOQR(IVTYPE)) = ANGDEG( SPCDIR(IDIRM,1) )
-               ELSE
-                  VOQ(IP,VOQR(IVTYPE)) = ANGDEG( (ALCQ + SPCDIR(IDIRM,1)) )
-               ENDIF
-               VOQ(IP,VOQR(IVTYPE)) = DEGCNV( VOQ(IP,VOQR(IVTYPE)) )
+                  IF (BNAUT) THEN
+                     VOQ(IP,VOQR(IVTYPE)) = ANGDEG( SPCDIR(IDIRM,1) )
+                  ELSE
+                     VOQ(IP,VOQR(IVTYPE)) = ANGDEG( (ALCQ + SPCDIR(IDIRM,1)) )
+                  ENDIF
+                  VOQ(IP,VOQR(IVTYPE)) = DEGCNV( VOQ(IP,VOQR(IVTYPE)) )
 
-            ELSE
-               VOQ(IP,VOQR(IVTYPE)) = OVEXCV(IVTYPE)
+               ELSE
+                  VOQ(IP,VOQR(IVTYPE)) = OVEXCV(IVTYPE)
+               ENDIF
             ENDIF
-         ENDIF
 
 !       mean direction
 
-         IVTYPE = 13
-         IF (OQPROC(IVTYPE)) THEN
-            IF (OUTPAR(8).EQ.0.) THEN
+            IVTYPE = 13
+            IF (OQPROC(IVTYPE)) THEN
+               IF (OUTPAR(8).EQ.0.) THEN
 !             integration over [0,inf]                                    40.87
-               ETOT = 0.
-               EEX  = 0.
-               EEY  = 0.
-               DO ID=1, MDC
-                  EAD = 0.
-                  DO IS=2,MSC
-                     DS=SPCSIG(IS)-SPCSIG(IS-1)
-                     EDI = 0.5*(SPCSIG(IS)*ACLOC(ID,IS)+ &
-                        SPCSIG(IS-1)*ACLOC(ID,IS-1))*DS
-                     EAD = EAD + EDI
-                  ENDDO
-                  IF (MSC .GT. 3) THEN
-!                  contribution of tail to total energy density
-                     EHFR = ACLOC(ID,MSC) * SPCSIG(MSC)
-                     EAD = EAD + EHFR * SPCSIG(MSC) * EFTAIL
-                  ENDIF
-                  EAD = EAD * DDIR
-                  ETOT = ETOT + EAD
-                  EEX  = EEX + EAD * SPCDIR(ID,2)
-                  EEY  = EEY + EAD * SPCDIR(ID,3)
-               ENDDO
-            ELSE
-!             integration over [fmin,fmax]                                40.87
-               FMIN = PI2*OUTPAR(23)
-               FMAX = PI2*OUTPAR(38)
-               ECS  = 1.
-               ETOT= SwanIntgratSpc(0. , FMIN, FMAX, SPCSIG, SPCDIR(1,1), &
-                  WK , ECS , 0.  , 0.    , ACLOC      , &
-                  1  )
-               EEX = SwanIntgratSpc(0., FMIN, FMAX, SPCSIG, SPCDIR(1,1), &
-                  WK, SPCDIR(1,2), 0., 0., ACLOC, 1)
-               EEY = SwanIntgratSpc(0., FMIN, FMAX, SPCSIG, SPCDIR(1,1), &
-                  WK, SPCDIR(1,3), 0., 0., ACLOC, 1)
-            ENDIF
-            IF (ETOT.GT.0.) THEN
-               IF (BNAUT) THEN
-                  DIRDEG = ATAN2(EEY,EEX) * 180./PI
+                  ETOT = DIR_ETOT
+                  EEX  = DIR_EEX
+                  EEY  = DIR_EEY
                ELSE
-                  DIRDEG = (ALCQ + ATAN2(EEY,EEX)) * 180./PI
+!             integration over [fmin,fmax]                                40.87
+                  FMIN = PI2*OUTPAR(23)
+                  FMAX = PI2*OUTPAR(38)
+                  ECS  = 1.
+                  ETOT= SwanIntgratSpc(0. , FMIN, FMAX, SPCSIG, SPCDIR(1,1), &
+                     WK , ECS , 0.  , 0.    , ACLOC      , &
+                     1  )
+                  EEX = SwanIntgratSpc(0., FMIN, FMAX, SPCSIG, SPCDIR(1,1), &
+                     WK, SPCDIR(1,2), 0., 0., ACLOC, 1)
+                  EEY = SwanIntgratSpc(0., FMIN, FMAX, SPCSIG, SPCDIR(1,1), &
+                     WK, SPCDIR(1,3), 0., 0., ACLOC, 1)
                ENDIF
-               IF (DIRDEG.LT.0.) DIRDEG = DIRDEG + 360.
+               IF (ETOT.GT.0.) THEN
+                  IF (BNAUT) THEN
+                     DIRDEG = ATAN2(EEY,EEX) * 180./PI
+                  ELSE
+                     DIRDEG = (ALCQ + ATAN2(EEY,EEX)) * 180./PI
+                  ENDIF
+                  IF (DIRDEG.LT.0.) DIRDEG = DIRDEG + 360.
 
 !             *** Convert (if necessary) from nautical degrees ***        32.01
 !             *** to cartesian degrees                         ***        32.01
 
-               VOQ(IP,VOQR(IVTYPE)) = DEGCNV( DIRDEG )
+                  VOQ(IP,VOQR(IVTYPE)) = DEGCNV( DIRDEG )
 
-            ELSE
-               VOQ(IP,VOQR(IVTYPE)) = OVEXCV(IVTYPE)
+               ELSE
+                  VOQ(IP,VOQR(IVTYPE)) = OVEXCV(IVTYPE)
+               ENDIF
             ENDIF
-         ENDIF
 
 !       directional spread
 
-         IVTYPE = 16
-         IF (OQPROC(IVTYPE)) THEN
-            IF (OUTPAR(10).EQ.0.) THEN
+            IVTYPE = 16
+            IF (OQPROC(IVTYPE)) THEN
+               IF (OUTPAR(10).EQ.0.) THEN
 !             integration over [0,inf]                                    40.87
-               ETOT = 0.
-               EEX  = 0.
-               EEY  = 0.
-               DO ID=1, MDC
-                  EAD = 0.
-                  DO IS=2,MSC
-                     DS=SPCSIG(IS)-SPCSIG(IS-1)
-                     EDI = 0.5*(SPCSIG(IS)*ACLOC(ID,IS)+ &
-                        SPCSIG(IS-1)*ACLOC(ID,IS-1))*DS
-                     EAD = EAD + EDI
-                  ENDDO
-                  IF (MSC .GT. 3) THEN
-!                  contribution of tail to total energy density
-                     EHFR = ACLOC(ID,MSC) * SPCSIG(MSC)
-                     EAD = EAD + EHFR * SPCSIG(MSC) * EFTAIL
-                  ENDIF
-                  EAD = EAD * DDIR
-                  ETOT = ETOT + EAD
-                  EEX  = EEX + EAD * SPCDIR(ID,2)
-                  EEY  = EEY + EAD * SPCDIR(ID,3)
-               ENDDO
-            ELSE
+                  ETOT = DIR_ETOT
+                  EEX  = DIR_EEX
+                  EEY  = DIR_EEY
+               ELSE
 !             integration over [fmin,fmax]                                40.87
-               FMIN = PI2*OUTPAR(25)
-               FMAX = PI2*OUTPAR(40)
-               ECS  = 1.
-               ETOT= SwanIntgratSpc(0. , FMIN, FMAX, SPCSIG, SPCDIR(1,1), &
-                  WK , ECS , 0.  , 0.    , ACLOC      , &
-                  1  )
-               EEX = SwanIntgratSpc(0., FMIN, FMAX, SPCSIG, SPCDIR(1,1), &
-                  WK, SPCDIR(1,2), 0., 0., ACLOC, 1)
-               EEY = SwanIntgratSpc(0., FMIN, FMAX, SPCSIG, SPCDIR(1,1), &
-                  WK, SPCDIR(1,3), 0., 0., ACLOC, 1)
+                  FMIN = PI2*OUTPAR(25)
+                  FMAX = PI2*OUTPAR(40)
+                  ECS  = 1.
+                  ETOT= SwanIntgratSpc(0. , FMIN, FMAX, SPCSIG, SPCDIR(1,1), &
+                     WK , ECS , 0.  , 0.    , ACLOC      , &
+                     1  )
+                  EEX = SwanIntgratSpc(0., FMIN, FMAX, SPCSIG, SPCDIR(1,1), &
+                     WK, SPCDIR(1,2), 0., 0., ACLOC, 1)
+                  EEY = SwanIntgratSpc(0., FMIN, FMAX, SPCSIG, SPCDIR(1,1), &
+                     WK, SPCDIR(1,3), 0., 0., ACLOC, 1)
+               ENDIF
+               IF (ETOT.GT.0.) THEN
+                  FF = MIN (1., SQRT(EEX*EEX+EEY*EEY)/ETOT)
+                  VOQ(IP,VOQR(IVTYPE)) = SQRT(2.-2.*FF) *180./PI
+               ELSE
+                  VOQ(IP,VOQR(IVTYPE)) = OVEXCV(IVTYPE)
+               ENDIF
             ENDIF
-            IF (ETOT.GT.0.) THEN
-               FF = MIN (1., SQRT(EEX*EEX+EEY*EEY)/ETOT)
-               VOQ(IP,VOQR(IVTYPE)) = SQRT(2.-2.*FF) *180./PI
-            ELSE
-               VOQ(IP,VOQR(IVTYPE)) = OVEXCV(IVTYPE)
-            ENDIF
-         ENDIF
 
 !       average relative period (Tm-10)                                   40.41
 
-         IVTYPE = 48
-         IF (OQPROC(IVTYPE)) THEN
-            IF (OUTPAR(20).EQ.0.) THEN
+            IVTYPE = 48
+            IF (OQPROC(IVTYPE)) THEN
+               IF (OUTPAR(20).EQ.0.) THEN
 !             integration over [0,inf]                                    40.87
-               APTOT = 0.
-               EPTOT = 0.
-               DO ID=1, MDC
+                  APTOT = 0.
+                  EPTOT = 0.
                   DO IS=1,MSC
                      SIG2P = SPCSIG(IS)
-                     APTOT = APTOT + SIG2P * ACLOC(ID,IS)
-                     EPTOT = EPTOT + SPCSIG(IS) * SIG2P * ACLOC(ID,IS)
+                     APTOT = APTOT + SIG2P * E_IS(IS)
+                     EPTOT = EPTOT + SPCSIG(IS) * SIG2P * E_IS(IS)
                   ENDDO
-               ENDDO
-               APTOT = APTOT * FRINTF
-               EPTOT = EPTOT * FRINTF
-               IF (MSC .GT. 3) THEN
-                  PPTAIL = PWTAIL(1)
-                  APTAIL = 1. / (PPTAIL * (1. + PPTAIL * (FRINTH-1.)))
-                  PPTAIL = PWTAIL(1) - 1.
-                  EPTAIL = 1. / (PPTAIL * (1. + PPTAIL * (FRINTH-1.)))
-                  DO ID = 1, MDC
-!                  contribution of tail to total energy density
-                     AHFR = SIG2P * ACLOC(ID,MSC)
+                  APTOT = APTOT * FRINTF
+                  EPTOT = EPTOT * FRINTF
+                  IF (MSC .GT. 3) THEN
+                     PPTAIL = PWTAIL(1)
+                     APTAIL = 1. / (PPTAIL * (1. + PPTAIL * (FRINTH-1.)))
+                     PPTAIL = PWTAIL(1) - 1.
+                     EPTAIL = 1. / (PPTAIL * (1. + PPTAIL * (FRINTH-1.)))
+                     AHFR  = SIG2P * E_IS(MSC)
                      APTOT = APTOT + APTAIL * AHFR
-                     EHFR = SPCSIG(MSC) * AHFR
+                     EHFR  = SPCSIG(MSC) * AHFR
                      EPTOT = EPTOT + EPTAIL * EHFR
-                  ENDDO
-               ENDIF
-            ELSE
+                  ENDIF
+               ELSE
 !             integration over [fmin,fmax]                                40.87
-               FMIN = PI2*OUTPAR(35)
-               FMAX = PI2*OUTPAR(50)
-               ECS  = 1.
-               APTOT=SwanIntgratSpc(-1., FMIN, FMAX, SPCSIG, SPCDIR(1,1), &
-                  WK , ECS , 0.  , 0.    , ACLOC      , &
-                  1  )
-               EPTOT=SwanIntgratSpc( 0., FMIN, FMAX, SPCSIG, SPCDIR(1,1), &
-                  WK , ECS , 0.  , 0.    , ACLOC      , &
-                  1  )
+                  FMIN = PI2*OUTPAR(35)
+                  FMAX = PI2*OUTPAR(50)
+                  ECS  = 1.
+                  APTOT=SwanIntgratSpc(-1., FMIN, FMAX, SPCSIG, SPCDIR(1,1), &
+                     WK , ECS , 0.  , 0.    , ACLOC      , &
+                     1  )
+                  EPTOT=SwanIntgratSpc( 0., FMIN, FMAX, SPCSIG, SPCDIR(1,1), &
+                     WK , ECS , 0.  , 0.    , ACLOC      , &
+                     1  )
+               ENDIF
+               IF (EPTOT.GT.0.) THEN
+                  TPER = 2.*PI * APTOT / EPTOT
+                  VOQ(IP,VOQR(IVTYPE)) = TPER
+               ELSE
+                  VOQ(IP,VOQR(IVTYPE)) = OVEXCV(IVTYPE)
+               ENDIF
             ENDIF
-            IF (EPTOT.GT.0.) THEN
-               TPER = 2.*PI * APTOT / EPTOT
-               VOQ(IP,VOQR(IVTYPE)) = TPER
-            ELSE
-               VOQ(IP,VOQR(IVTYPE)) = OVEXCV(IVTYPE)
-            ENDIF
-         ENDIF
 
-         IVTYPE = 47
-         IF (ICUR.EQ.0.AND.OQPROC(IVTYPE)) THEN
-            IF (OUTPAR(19).EQ.0.) THEN
+            IVTYPE = 47
+            IF (ICUR.EQ.0.AND.OQPROC(IVTYPE)) THEN
+               IF (OUTPAR(19).EQ.0.) THEN
 !             integration over [0,inf]                                    40.87
-               APTOT = 0.
-               EPTOT = 0.
-               DO ID=1, MDC
+                  APTOT = 0.
+                  EPTOT = 0.
                   DO IS=1,MSC
                      SIG2P = SPCSIG(IS)
-                     APTOT = APTOT + SIG2P * ACLOC(ID,IS)
-                     EPTOT = EPTOT + SPCSIG(IS) * SIG2P * ACLOC(ID,IS)
+                     APTOT = APTOT + SIG2P * E_IS(IS)
+                     EPTOT = EPTOT + SPCSIG(IS) * SIG2P * E_IS(IS)
                   ENDDO
-               ENDDO
-               APTOT = APTOT * FRINTF
-               EPTOT = EPTOT * FRINTF
-               IF (MSC .GT. 3) THEN
-                  PPTAIL = PWTAIL(1)
-                  APTAIL = 1. / (PPTAIL * (1. + PPTAIL * (FRINTH-1.)))
-                  PPTAIL = PWTAIL(1) - 1.
-                  EPTAIL = 1. / (PPTAIL * (1. + PPTAIL * (FRINTH-1.)))
-                  DO ID = 1, MDC
-!                  contribution of tail to total energy density
-                     AHFR = SIG2P * ACLOC(ID,MSC)
+                  APTOT = APTOT * FRINTF
+                  EPTOT = EPTOT * FRINTF
+                  IF (MSC .GT. 3) THEN
+                     PPTAIL = PWTAIL(1)
+                     APTAIL = 1. / (PPTAIL * (1. + PPTAIL * (FRINTH-1.)))
+                     PPTAIL = PWTAIL(1) - 1.
+                     EPTAIL = 1. / (PPTAIL * (1. + PPTAIL * (FRINTH-1.)))
+                     AHFR  = SIG2P * E_IS(MSC)
                      APTOT = APTOT + APTAIL * AHFR
-                     EHFR = SPCSIG(MSC) * AHFR
+                     EHFR  = SPCSIG(MSC) * AHFR
                      EPTOT = EPTOT + EPTAIL * EHFR
-                  ENDDO
-               ENDIF
-            ELSE
+                  ENDIF
+               ELSE
 !             integration over [fmin,fmax]                                40.87
-               FMIN = PI2*OUTPAR(34)
-               FMAX = PI2*OUTPAR(49)
-               ECS  = 1.
-               APTOT=SwanIntgratSpc(-1., FMIN, FMAX, SPCSIG, SPCDIR(1,1), &
-                  WK , ECS , 0.  , 0.    , ACLOC      , &
-                  1  )
-               EPTOT=SwanIntgratSpc( 0., FMIN, FMAX, SPCSIG, SPCDIR(1,1), &
-                  WK , ECS , 0.  , 0.    , ACLOC      , &
-                  1  )
+                  FMIN = PI2*OUTPAR(34)
+                  FMAX = PI2*OUTPAR(49)
+                  ECS  = 1.
+                  APTOT=SwanIntgratSpc(-1., FMIN, FMAX, SPCSIG, SPCDIR(1,1), &
+                     WK , ECS , 0.  , 0.    , ACLOC      , &
+                     1  )
+                  EPTOT=SwanIntgratSpc( 0., FMIN, FMAX, SPCSIG, SPCDIR(1,1), &
+                     WK , ECS , 0.  , 0.    , ACLOC      , &
+                     1  )
+               ENDIF
+               IF (EPTOT.GT.0.) THEN
+                  TPER = 2.*PI * APTOT / EPTOT
+                  VOQ(IP,VOQR(IVTYPE)) = TPER
+               ELSE
+                  VOQ(IP,VOQR(IVTYPE)) = OVEXCV(IVTYPE)
+               ENDIF
             ENDIF
-            IF (EPTOT.GT.0.) THEN
-               TPER = 2.*PI * APTOT / EPTOT
-               VOQ(IP,VOQR(IVTYPE)) = TPER
-            ELSE
-               VOQ(IP,VOQR(IVTYPE)) = OVEXCV(IVTYPE)
-            ENDIF
-         ENDIF
 
 !       peakedness (Qp)                                                   40.64
 
-         IVTYPE = 58
-         IF (OQPROC(IVTYPE)) THEN
-            ETOT  = 0.
-            ESTOT = 0.
-            DO ID=1, MDC
-               DO IS = 1, MSC
-                  SIG   = SPCSIG(IS)
-                  EADD  = SIG**2 * ACLOC(ID,IS) * FRINTF * DDIR
-                  ETOT  = ETOT  + EADD
-               ENDDO
-            ENDDO
-            DO IS = 1, MSC
-               SIG = SPCSIG(IS)
-               EADD = 0.
+            IVTYPE = 58
+            IF (OQPROC(IVTYPE)) THEN
+               ETOT  = 0.
+               ESTOT = 0.
                DO ID=1, MDC
-                  EADD = EADD + SIG * ACLOC(ID,IS) * DDIR
+                  DO IS = 1, MSC
+                     SIG   = SPCSIG(IS)
+                     EADD  = SIG**2 * ACLOC(ID,IS) * FRINTF * DDIR
+                     ETOT  = ETOT  + EADD
+                  ENDDO
                ENDDO
-               ESTOT = ESTOT + SIG**2 * EADD**2 * FRINTF
-            ENDDO
-            IF (ETOT.GT.0.) THEN
-               VOQ(IP,VOQR(IVTYPE)) = 2.*ESTOT/(ETOT * ETOT)
-            ELSE
-               VOQ(IP,VOQR(IVTYPE)) = OVEXCV(IVTYPE)
+               DO IS = 1, MSC
+                  SIG = SPCSIG(IS)
+                  EADD = 0.
+                  DO ID=1, MDC
+                     EADD = EADD + SIG * ACLOC(ID,IS) * DDIR
+                  ENDDO
+                  ESTOT = ESTOT + SIG**2 * EADD**2 * FRINTF
+               ENDDO
+               IF (ETOT.GT.0.) THEN
+                  VOQ(IP,VOQR(IVTYPE)) = 2.*ESTOT/(ETOT * ETOT)
+               ELSE
+                  VOQ(IP,VOQR(IVTYPE)) = OVEXCV(IVTYPE)
+               ENDIF
             ENDIF
-         ENDIF
 
 !       bound infragravity wave height                                    41.85
 
-         IVTYPE = 81
-         IF (OQPROC(IVTYPE)) THEN
+            IVTYPE = 81
+            IF (OQPROC(IVTYPE)) THEN
 !          integration over infragravity frequencies
-            ETOT = 0.
-            DO ID=1, MDC
-               DO IS=1, ntf
-                  ETOT = ETOT + EBLOC(ID,IS)
+               ETOT = 0.
+               DO ID=1, MDC
+                  DO IS=1, ntf
+                     ETOT = ETOT + EBLOC(ID,IS)
+                  ENDDO
                ENDDO
-            ENDDO
-            IF (ETOT .GE. 0.) THEN
-               VOQ(IP,VOQR(IVTYPE)) = 4.*SQRT(ETOT)
-            ELSE
-               VOQ(IP,VOQR(IVTYPE)) = 0.
+               IF (ETOT .GE. 0.) THEN
+                  VOQ(IP,VOQR(IVTYPE)) = 4.*SQRT(ETOT)
+               ELSE
+                  VOQ(IP,VOQR(IVTYPE)) = 0.
+               ENDIF
+               IF (ITEST.GE.100) THEN
+                  WRITE(PRINTF, "(' SWOEXA: POINT ', I5, 2X, A, 1X, E12.4)") IP, OVSNAM(IVTYPE), VOQ(IP,VOQR(IVTYPE))
+               ENDIF
             ENDIF
-            IF (ITEST.GE.100) THEN
-               WRITE(PRINTF, "(' SWOEXA: POINT ', I5, 2X, A, 1X, E12.4)") IP, OVSNAM(IVTYPE), VOQ(IP,VOQR(IVTYPE))
+
+            IF (BKC.EQ.1) THEN
+               VALID_OUTPUT = .TRUE.
+               EXIT point_output
+            END IF
+
+!       compute k and Cg (reuse prop_kwave/prop_cgo on matching grid nodes)
+
+            IF (NEED_WKCG) THEN
+               DEPLOC = VOQ(IP,VOQR(4))
+               IF (USE_PROPCACHE .AND. DIRECT_NODE .AND. IGP_NODE.GT.0) THEN
+                  IF (DEPLOC.EQ.prop_dep(IGP_NODE)) THEN
+                     WK(1:MSC) = prop_kwave(1:MSC, IGP_NODE)
+                     CG(1:MSC) = prop_cgo(1:MSC, IGP_NODE)
+                  ELSE
+                     CALL KSCIP1 (MSC, SPCSIG, DEPLOC, WK, CG)
+                  ENDIF
+               ELSE
+                  CALL KSCIP1 (MSC, SPCSIG, DEPLOC, WK, CG)
+               ENDIF
+               IF (ITEST.GE.100 .OR. IOUTES .GE. 20) THEN
+                  WRITE (PRTEST, *) ' Depth: ', DEPLOC
+                  do ISC = 1, MIN(MSC,20)
+                     WRITE (PRTEST, "(' i, SPCSIG, sigma, k, cg ', I2, 3(1X, E12.4))") ISC, SPCSIG(ISC), WK(ISC), CG(ISC)
+                  end do
+               ENDIF
             ENDIF
-         ENDIF
-
-         IF (BKC.EQ.1) THEN
-            VALID_OUTPUT = .TRUE.
-            EXIT point_output
-         END IF
-
-!       compute k and Cg
-
-         DEPLOC = VOQ(IP,VOQR(4))
-         CALL KSCIP1 (MSC, SPCSIG, DEPLOC, WK, CG, NE, NED)
-         IF (ITEST.GE.100 .OR. IOUTES .GE. 20) THEN
-            WRITE (PRTEST, *) ' Depth: ', DEPLOC
-            do ISC = 1, MIN(MSC,20)
-               WRITE (PRTEST, "(' i, SPCSIG, sigma, k, cg ', I2, 3(1X, E12.4))") ISC, SPCSIG(ISC), WK(ISC), CG(ISC)
-            end do
-         ENDIF
 
 !       transport direction
 
-         IVTYPE = 15
-         IF (OQPROC(IVTYPE)) THEN
-            IF (ICUR.EQ.0) THEN
-               UXLOC = 0.
-               UYLOC = 0.
-            ELSE
-               UXLOC = VOQ(IP,VOQR(5))
-               UYLOC = VOQ(IP,VOQR(5)+1)
-            ENDIF
-            IF (OUTPAR(9).EQ.0) THEN
+            IVTYPE = 15
+            IF (OQPROC(IVTYPE)) THEN
+               IF (ICUR.EQ.0) THEN
+                  UXLOC = 0.
+                  UYLOC = 0.
+               ELSE
+                  UXLOC = VOQ(IP,VOQR(5))
+                  UYLOC = VOQ(IP,VOQR(5)+1)
+               ENDIF
+               IF (OUTPAR(9).EQ.0) THEN
 !             integration over [0,inf]                                    40.87
-               CEX = 0.
-               CEY = 0.
-               ETOT = 0.
-               DO ISIGM = 1, MSC
-                  IF (ISIGM.EQ.1) THEN
-                     DSIG = 0.5 * (SPCSIG(2) - SPCSIG(1))
-                  ELSE IF (ISIGM.EQ.MSC) THEN
-                     DSIG = 0.5 * (SPCSIG(MSC) - SPCSIG(MSC-1))
-                  ELSE
-                     DSIG = 0.5 * (SPCSIG(ISIGM+1) - SPCSIG(ISIGM-1))
-                  ENDIF
-                  SIG2 = SPCSIG(ISIGM)
-                  DO ID=1,MDC
-                     CGE = DSIG * SIG2 * FLOC(ID,ISIGM)
-                     CEX = CEX + CGE * SPCDIR(ID,2)
-                     CEY = CEY + CGE * SPCDIR(ID,3)
-                     IF (ICUR.EQ.1) THEN
-                        ETOT = ETOT + DSIG * SIG2 * ACLOC(ID,ISIGM)
+                  CEX = 0.
+                  CEY = 0.
+                  ETOT = 0.
+                  DO ISIGM = 1, MSC
+                     IF (ISIGM.EQ.1) THEN
+                        DSIG = 0.5 * (SPCSIG(2) - SPCSIG(1))
+                     ELSE IF (ISIGM.EQ.MSC) THEN
+                        DSIG = 0.5 * (SPCSIG(MSC) - SPCSIG(MSC-1))
+                     ELSE
+                        DSIG = 0.5 * (SPCSIG(ISIGM+1) - SPCSIG(ISIGM-1))
+                     ENDIF
+                     SIG2 = SPCSIG(ISIGM)
+                     IF (SKIP_FLUX_ARRAY) THEN
+                        W_IS = DSIG * SIG2 * CG(ISIGM)
+                        !$OMP SIMD REDUCTION(+:CEX, CEY)
+                        DO ID=1,MDC
+                           CGE = W_IS * ACLOC(ID,ISIGM)
+                           CEX = CEX + CGE * SPCDIR(ID,2)
+                           CEY = CEY + CGE * SPCDIR(ID,3)
+                        ENDDO
+                        IF (ICUR.EQ.1) THEN
+                           W_ISM1 = DSIG * SIG2
+                           !$OMP SIMD REDUCTION(+:ETOT)
+                           DO ID=1,MDC
+                              ETOT = ETOT + W_ISM1 * ACLOC(ID,ISIGM)
+                           ENDDO
+                        ENDIF
+                     ELSE
+                        DO ID=1,MDC
+                           CGE = DSIG * SIG2 * FLOC(ID,ISIGM)
+                           CEX = CEX + CGE * SPCDIR(ID,2)
+                           CEY = CEY + CGE * SPCDIR(ID,3)
+                           IF (ICUR.EQ.1) THEN
+                              ETOT = ETOT + DSIG * SIG2 * ACLOC(ID,ISIGM)
+                           ENDIF
+                        ENDDO
                      ENDIF
                   ENDDO
-               ENDDO
-            ELSE
-!             integration over [fmin,fmax]                                40.87
-               FMIN = PI2*OUTPAR(24)
-               FMAX = PI2*OUTPAR(39)
-               ECS  = 1.
-               IF (ICUR.EQ.1) &
-                  ETOT=SwanIntgratSpc(0.,FMIN, FMAX, SPCSIG, SPCDIR(1,1), &
-                  WK, ECS, 0., 0., ACLOC, 1)
-               CEX = SwanIntgratSpc(0., FMIN, FMAX, SPCSIG, SPCDIR(1,1), &
-                  CG, SPCDIR(1,2), 0., 0., FLOC, 1)
-               CEY = SwanIntgratSpc(0., FMIN, FMAX, SPCSIG, SPCDIR(1,1), &
-                  CG, SPCDIR(1,3), 0., 0., FLOC, 1)
-            ENDIF
-
-            IF (ICUR.EQ.1) THEN
-               CEX = CEX + ETOT * UXLOC
-               CEY = CEY + ETOT * UYLOC
-            ENDIF
-
-            IF (OQPROC(IVTYPE)) THEN
-               IF (CEX.EQ.0. .AND. CEY.EQ.0.) THEN
-                  VOQ(IP,VOQR(IVTYPE)) = OVEXCV(IVTYPE)
                ELSE
-                  IF (BNAUT) THEN
-                     DIRDEG = ATAN2(CEY,CEX) * 180./PI
+!             integration over [fmin,fmax]                                40.87
+                  FMIN = PI2*OUTPAR(24)
+                  FMAX = PI2*OUTPAR(39)
+                  ECS  = 1.
+                  IF (ICUR.EQ.1) &
+                     ETOT=SwanIntgratSpc(0.,FMIN, FMAX, SPCSIG, SPCDIR(1,1), &
+                     WK, ECS, 0., 0., ACLOC, 1)
+                  CEX = SwanIntgratSpc(0., FMIN, FMAX, SPCSIG, SPCDIR(1,1), &
+                     CG, SPCDIR(1,2), 0., 0., FLOC, 1)
+                  CEY = SwanIntgratSpc(0., FMIN, FMAX, SPCSIG, SPCDIR(1,1), &
+                     CG, SPCDIR(1,3), 0., 0., FLOC, 1)
+               ENDIF
+
+               IF (ICUR.EQ.1) THEN
+                  CEX = CEX + ETOT * UXLOC
+                  CEY = CEY + ETOT * UYLOC
+               ENDIF
+
+               IF (OQPROC(IVTYPE)) THEN
+                  IF (CEX.EQ.0. .AND. CEY.EQ.0.) THEN
+                     VOQ(IP,VOQR(IVTYPE)) = OVEXCV(IVTYPE)
                   ELSE
-                     DIRDEG = (ALCQ + ATAN2(CEY,CEX)) * 180./PI
-                  ENDIF
-                  IF (DIRDEG.LT.0.) DIRDEG = DIRDEG + 360.
+                     IF (BNAUT) THEN
+                        DIRDEG = ATAN2(CEY,CEX) * 180./PI
+                     ELSE
+                        DIRDEG = (ALCQ + ATAN2(CEY,CEX)) * 180./PI
+                     ENDIF
+                     IF (DIRDEG.LT.0.) DIRDEG = DIRDEG + 360.
 
 !               *** Convert (if necessary) from nautical degrees ***      32.01
 !               *** to cartesian degrees                         ***      32.01
 
-                  VOQ(IP,VOQR(IVTYPE)) = DEGCNV( DIRDEG )
+                     VOQ(IP,VOQR(IVTYPE)) = DEGCNV( DIRDEG )
 
+                  ENDIF
                ENDIF
             ENDIF
-         ENDIF
 
 !       transport vector
 
-         IVTYPE = 19
-         IF (OQPROC(IVTYPE)) THEN
-            IF (ICUR.EQ.0) THEN
-               UXLOC = 0.
-               UYLOC = 0.
-            ELSE
-               UXLOC = VOQ(IP,VOQR(5))
-               UYLOC = VOQ(IP,VOQR(5)+1)
-            ENDIF
-            IF (OUTPAR(13).EQ.0) THEN
+            IVTYPE = 19
+            IF (OQPROC(IVTYPE)) THEN
+               IF (ICUR.EQ.0) THEN
+                  UXLOC = 0.
+                  UYLOC = 0.
+               ELSE
+                  UXLOC = VOQ(IP,VOQR(5))
+                  UYLOC = VOQ(IP,VOQR(5)+1)
+               ENDIF
+               IF (OUTPAR(13).EQ.0) THEN
 !             integration over [0,inf]                                    40.87
-               CEX = 0.
-               CEY = 0.
-               ETOT = 0.
-               DO ISIGM = 1, MSC
-                  IF (ISIGM.EQ.1) THEN
-                     DSIG = 0.5 * (SPCSIG(2) - SPCSIG(1))
-                  ELSE IF (ISIGM.EQ.MSC) THEN
-                     DSIG = 0.5 * (SPCSIG(MSC) - SPCSIG(MSC-1))
-                  ELSE
-                     DSIG = 0.5 * (SPCSIG(ISIGM+1) - SPCSIG(ISIGM-1))
-                  ENDIF
-                  SIG2 = SPCSIG(ISIGM)
-                  DO ID=1,MDC
-                     CGE = DSIG * SIG2 * FLOC(ID,ISIGM)
-                     CEX = CEX + CGE * SPCDIR(ID,2)
-                     CEY = CEY + CGE * SPCDIR(ID,3)
-                     IF (ICUR.EQ.1) THEN
-                        ETOT = ETOT + DSIG * SIG2 * ACLOC(ID,ISIGM)
+                  CEX = 0.
+                  CEY = 0.
+                  ETOT = 0.
+                  DO ISIGM = 1, MSC
+                     IF (ISIGM.EQ.1) THEN
+                        DSIG = 0.5 * (SPCSIG(2) - SPCSIG(1))
+                     ELSE IF (ISIGM.EQ.MSC) THEN
+                        DSIG = 0.5 * (SPCSIG(MSC) - SPCSIG(MSC-1))
+                     ELSE
+                        DSIG = 0.5 * (SPCSIG(ISIGM+1) - SPCSIG(ISIGM-1))
+                     ENDIF
+                     SIG2 = SPCSIG(ISIGM)
+                     IF (SKIP_FLUX_ARRAY) THEN
+                        W_IS = DSIG * SIG2 * CG(ISIGM)
+                        !$OMP SIMD REDUCTION(+:CEX, CEY)
+                        DO ID=1,MDC
+                           CGE = W_IS * ACLOC(ID,ISIGM)
+                           CEX = CEX + CGE * SPCDIR(ID,2)
+                           CEY = CEY + CGE * SPCDIR(ID,3)
+                        ENDDO
+                        IF (ICUR.EQ.1) THEN
+                           W_ISM1 = DSIG * SIG2
+                           !$OMP SIMD REDUCTION(+:ETOT)
+                           DO ID=1,MDC
+                              ETOT = ETOT + W_ISM1 * ACLOC(ID,ISIGM)
+                           ENDDO
+                        ENDIF
+                     ELSE
+                        DO ID=1,MDC
+                           CGE = DSIG * SIG2 * FLOC(ID,ISIGM)
+                           CEX = CEX + CGE * SPCDIR(ID,2)
+                           CEY = CEY + CGE * SPCDIR(ID,3)
+                           IF (ICUR.EQ.1) THEN
+                              ETOT = ETOT + DSIG * SIG2 * ACLOC(ID,ISIGM)
+                           ENDIF
+                        ENDDO
                      ENDIF
                   ENDDO
-               ENDDO
-            ELSE
+               ELSE
 !             integration over [fmin,fmax]                                40.87
-               FMIN = PI2*OUTPAR(28)
-               FMAX = PI2*OUTPAR(43)
-               ECS  = 1.
-               IF (ICUR.EQ.1) &
-                  ETOT=SwanIntgratSpc(0.,FMIN, FMAX, SPCSIG, SPCDIR(1,1), &
-                  WK, ECS, 0., 0., ACLOC, 1)
-               CEX = SwanIntgratSpc(0., FMIN, FMAX, SPCSIG, SPCDIR(1,1), &
-                  CG, SPCDIR(1,2), 0., 0., FLOC, 1)
-               CEY = SwanIntgratSpc(0., FMIN, FMAX, SPCSIG, SPCDIR(1,1), &
-                  CG, SPCDIR(1,3), 0., 0., FLOC, 1)
-               CEX = CEX/DDIR
-               CEY = CEY/DDIR
-            ENDIF
+                  FMIN = PI2*OUTPAR(28)
+                  FMAX = PI2*OUTPAR(43)
+                  ECS  = 1.
+                  IF (ICUR.EQ.1) &
+                     ETOT=SwanIntgratSpc(0.,FMIN, FMAX, SPCSIG, SPCDIR(1,1), &
+                     WK, ECS, 0., 0., ACLOC, 1)
+                  CEX = SwanIntgratSpc(0., FMIN, FMAX, SPCSIG, SPCDIR(1,1), &
+                     CG, SPCDIR(1,2), 0., 0., FLOC, 1)
+                  CEY = SwanIntgratSpc(0., FMIN, FMAX, SPCSIG, SPCDIR(1,1), &
+                     CG, SPCDIR(1,3), 0., 0., FLOC, 1)
+                  CEX = CEX/DDIR
+                  CEY = CEY/DDIR
+               ENDIF
 
-            IF (ICUR.EQ.1) THEN
-               CEX = CEX + ETOT * UXLOC
-               CEY = CEY + ETOT * UYLOC
-            ENDIF
+               IF (ICUR.EQ.1) THEN
+                  CEX = CEX + ETOT * UXLOC
+                  CEY = CEY + ETOT * UYLOC
+               ENDIF
 
-            SX = CEX * DDIR
-            SY = CEY * DDIR
-            IF (INRHOG.EQ.1) THEN
-               SX = SX * RHO * GRAV
-               SY = SY * RHO * GRAV
+               SX = CEX * DDIR
+               SY = CEY * DDIR
+               IF (INRHOG.EQ.1) THEN
+                  SX = SX * RHO * GRAV
+                  SY = SY * RHO * GRAV
+               ENDIF
+               VOQ(IP,VOQR(IVTYPE))   = COSCQ*SX - SINCQ*SY
+               VOQ(IP,VOQR(IVTYPE)+1) = SINCQ*SX + COSCQ*SY
             ENDIF
-            VOQ(IP,VOQR(IVTYPE))   = COSCQ*SX - SINCQ*SY
-            VOQ(IP,VOQR(IVTYPE)+1) = SINCQ*SX + COSCQ*SY
-         ENDIF
 
 !       average wave length
 
-         IVTYPE = 17
-         IF (OQPROC(IVTYPE)) THEN
-            IF (OUTPAR(11).EQ.0) THEN
+            HAVE_WLEN = .FALSE.
+            IVTYPE = 17
+            IF (OQPROC(IVTYPE)) THEN
+               IF (OUTPAR(11).EQ.0) THEN
 !             integration over [0,inf]                                    40.87
-               ETOT  = 0.
-               EKTOT = 0.
+                  ETOT  = 0.
+                  EKTOT = 0.
 !             new integration method involving FRINTF                     20.59
-               DO IS=1, MSC
-                  SIG2 = (SPCSIG(IS))**2
-                  SKK  = SIG2 * (WK(IS))**OUTPAR(3)
-                  DO ID=1,MDC
-                     ETOT  = ETOT + SIG2 * ACLOC(ID,IS)
-                     EKTOT = EKTOT + SKK * ACLOC(ID,IS)
-                  ENDDO
-               ENDDO
-               ETOT  = FRINTF * ETOT
-               EKTOT = FRINTF * EKTOT
-               IF (MSC .GT. 3) THEN
-!                contribution of tail to total energy density
-                  PPTAIL = PWTAIL(1) - 1.
-                  CETAIL = 1. / (PPTAIL * (1. + PPTAIL * (FRINTH-1.)))
-                  PPTAIL = PWTAIL(1) - 1. - 2.*OUTPAR(3)
-                  IF (PPTAIL.LE.0.) THEN
-                     !$OMP CRITICAL(SWOEXA_MSGERR)
-                     CALL MSGERR (2,'error tail computation')
-                     !$OMP END CRITICAL(SWOEXA_MSGERR)
+                  IF (UNIT_OUTP3) THEN
+                     DO IS=1, MSC
+                        SIG2  = SPCSIG(IS)**2
+                        SKK   = SIG2 * WK(IS)
+                        ETOT  = ETOT  + SIG2 * E_IS(IS)
+                        EKTOT = EKTOT + SKK  * E_IS(IS)
+                     ENDDO
                   ELSE
-                     CKTAIL = 1. / (PPTAIL * (1. + PPTAIL * (FRINTH-1.)))
-                     DO ID=1,MDC
-                        ETOT  = ETOT + CETAIL * SIG2 * ACLOC(ID,MSC)
-                        EKTOT = EKTOT + CKTAIL * SKK * ACLOC(ID,MSC)
+                     DO IS=1, MSC
+                        SIG2  = SPCSIG(IS)**2
+                        SKK   = SIG2 * (WK(IS))**OUTPAR(3)
+                        ETOT  = ETOT  + SIG2 * E_IS(IS)
+                        EKTOT = EKTOT + SKK  * E_IS(IS)
                      ENDDO
                   ENDIF
-               ENDIF
-               IF (EKTOT.GT.0.) THEN
-                  WLMEAN = PI2 * (ETOT / EKTOT) ** (1./OUTPAR(3))
-                  VOQ(IP,VOQR(IVTYPE)) = WLMEAN
+                  ETOT  = FRINTF * ETOT
+                  EKTOT = FRINTF * EKTOT
+                  IF (MSC .GT. 3) THEN
+!                contribution of tail to total energy density
+                     PPTAIL = PWTAIL(1) - 1.
+                     CETAIL = 1. / (PPTAIL * (1. + PPTAIL * (FRINTH-1.)))
+                     PPTAIL = PWTAIL(1) - 1. - 2.*OUTPAR(3)
+                     IF (PPTAIL.LE.0.) THEN
+                        !$OMP CRITICAL(SWOEXA_MSGERR)
+                        CALL MSGERR (2,'error tail computation')
+                        !$OMP END CRITICAL(SWOEXA_MSGERR)
+                     ELSE
+                        CKTAIL = 1. / (PPTAIL * (1. + PPTAIL * (FRINTH-1.)))
+                        ETOT  = ETOT  + CETAIL * SIG2 * E_IS(MSC)
+                        EKTOT = EKTOT + CKTAIL * SKK  * E_IS(MSC)
+                     ENDIF
+                  ENDIF
+                  WLEN_ETOT  = ETOT
+                  WLEN_EKTOT = EKTOT
+                  HAVE_WLEN  = .TRUE.
+                  IF (EKTOT.GT.0.) THEN
+                     IF (UNIT_OUTP3) THEN
+                        WLMEAN = PI2 * (ETOT / EKTOT)
+                     ELSE
+                        WLMEAN = PI2 * (ETOT / EKTOT) ** INV_OUTP3
+                     ENDIF
+                     VOQ(IP,VOQR(IVTYPE)) = WLMEAN
+                  ELSE
+                     VOQ(IP,VOQR(IVTYPE)) = OVEXCV(IVTYPE)
+                  ENDIF
                ELSE
-                  VOQ(IP,VOQR(IVTYPE)) = OVEXCV(IVTYPE)
-               ENDIF
-            ELSE
 !             integration over [fmin,fmax]                                40.87
-               FMIN = PI2*OUTPAR(26)
-               FMAX = PI2*OUTPAR(41)
-               ECS  = 1.
-               ETOT  = SwanIntgratSpc(OUTPAR(3)-1., FMIN , FMAX, SPCSIG, &
-                  SPCDIR(1,1) , WK   , ECS , 0.    , &
-                  0.          , ACLOC, 3   )
-               EKTOT = SwanIntgratSpc(OUTPAR(3)   , FMIN , FMAX, SPCSIG, &
-                  SPCDIR(1,1) , WK   , ECS , 0.    , &
-                  0.          , ACLOC, 3   )
-               IF (EKTOT.GT.0.) THEN
-                  WLMEAN = PI2 * ETOT / EKTOT
-                  VOQ(IP,VOQR(IVTYPE)) = WLMEAN
-               ELSE
-                  VOQ(IP,VOQR(IVTYPE)) = OVEXCV(IVTYPE)
+                  FMIN = PI2*OUTPAR(26)
+                  FMAX = PI2*OUTPAR(41)
+                  ECS  = 1.
+                  ETOT  = SwanIntgratSpc(OUTPAR(3)-1., FMIN , FMAX, SPCSIG, &
+                     SPCDIR(1,1) , WK   , ECS , 0.    , &
+                     0.          , ACLOC, 3   )
+                  EKTOT = SwanIntgratSpc(OUTPAR(3)   , FMIN , FMAX, SPCSIG, &
+                     SPCDIR(1,1) , WK   , ECS , 0.    , &
+                     0.          , ACLOC, 3   )
+                  IF (EKTOT.GT.0.) THEN
+                     WLMEAN = PI2 * ETOT / EKTOT
+                     VOQ(IP,VOQR(IVTYPE)) = WLMEAN
+                  ELSE
+                     VOQ(IP,VOQR(IVTYPE)) = OVEXCV(IVTYPE)
+                  ENDIF
                ENDIF
             ENDIF
-         ENDIF
 
 !       steepness
 
-         IVTYPE = 18
-         IF (OQPROC(IVTYPE)) THEN
-            IF (OUTPAR(12).EQ.0) THEN
+            IVTYPE = 18
+            IF (OQPROC(IVTYPE)) THEN
+               IF (OUTPAR(12).EQ.0) THEN
 !             integration over [0,inf]                                    40.87
-               ETOT  = 0.
-               EKTOT = 0.
-!             new integration method involving FRINTF                     20.59
-               DO IS=1, MSC
-                  SIG2 = (SPCSIG(IS))**2
-                  SKK  = SIG2 * (WK(IS))**OUTPAR(3)
-                  DO ID=1,MDC
-                     ETOT  = ETOT + SIG2 * ACLOC(ID,IS)
-                     EKTOT = EKTOT + SKK * ACLOC(ID,IS)
-                  ENDDO
-               ENDDO
-               ETOT  = FRINTF * ETOT
-               EKTOT = FRINTF * EKTOT
-               IF (MSC .GT. 3) THEN
-!                contribution of tail to total energy density
-                  PPTAIL = PWTAIL(1) - 1.
-                  CETAIL = 1. / (PPTAIL * (1. + PPTAIL * (FRINTH-1.)))
-                  PPTAIL = PWTAIL(1) - 1. - 2.*OUTPAR(3)
-                  IF (PPTAIL.LE.0.) THEN
-                     !$OMP CRITICAL(SWOEXA_MSGERR)
-                     CALL MSGERR (2,'error tail computation')
-                     !$OMP END CRITICAL(SWOEXA_MSGERR)
+                  IF (HAVE_WLEN) THEN
+                     ETOT  = WLEN_ETOT
+                     EKTOT = WLEN_EKTOT
                   ELSE
-                     CKTAIL = 1. / (PPTAIL * (1. + PPTAIL * (FRINTH-1.)))
-                     DO ID=1,MDC
-                        ETOT  = ETOT + CETAIL * SIG2 * ACLOC(ID,MSC)
-                        EKTOT = EKTOT + CKTAIL * SKK * ACLOC(ID,MSC)
-                     ENDDO
+                     ETOT  = 0.
+                     EKTOT = 0.
+!                new integration method involving FRINTF                  20.59
+                     IF (UNIT_OUTP3) THEN
+                        DO IS=1, MSC
+                           SIG2  = SPCSIG(IS)**2
+                           SKK   = SIG2 * WK(IS)
+                           ETOT  = ETOT  + SIG2 * E_IS(IS)
+                           EKTOT = EKTOT + SKK  * E_IS(IS)
+                        ENDDO
+                     ELSE
+                        DO IS=1, MSC
+                           SIG2  = SPCSIG(IS)**2
+                           SKK   = SIG2 * (WK(IS))**OUTPAR(3)
+                           ETOT  = ETOT  + SIG2 * E_IS(IS)
+                           EKTOT = EKTOT + SKK  * E_IS(IS)
+                        ENDDO
+                     ENDIF
+                     ETOT  = FRINTF * ETOT
+                     EKTOT = FRINTF * EKTOT
+                     IF (MSC .GT. 3) THEN
+!                   contribution of tail to total energy density
+                        PPTAIL = PWTAIL(1) - 1.
+                        CETAIL = 1. / (PPTAIL * (1. + PPTAIL * (FRINTH-1.)))
+                        PPTAIL = PWTAIL(1) - 1. - 2.*OUTPAR(3)
+                        IF (PPTAIL.LE.0.) THEN
+                           !$OMP CRITICAL(SWOEXA_MSGERR)
+                           CALL MSGERR (2,'error tail computation')
+                           !$OMP END CRITICAL(SWOEXA_MSGERR)
+                        ELSE
+                           CKTAIL = 1. / (PPTAIL * (1. + PPTAIL * (FRINTH-1.)))
+                           ETOT  = ETOT  + CETAIL * SIG2 * E_IS(MSC)
+                           EKTOT = EKTOT + CKTAIL * SKK  * E_IS(MSC)
+                        ENDIF
+                     ENDIF
+                  ENDIF
+                  IF (EKTOT.GT.0.) THEN
+                     IF (UNIT_OUTP3) THEN
+                        WLMEAN = PI2 * (ETOT / EKTOT)
+                     ELSE
+                        WLMEAN = PI2 * (ETOT / EKTOT) ** INV_OUTP3
+                     ENDIF
+                     VOQ(IP,VOQR(IVTYPE)) = 4.* SQRT(ETOT*DDIR) / WLMEAN
+                  ELSE
+                     VOQ(IP,VOQR(IVTYPE)) = OVEXCV(IVTYPE)
+                  ENDIF
+               ELSE
+!             integration over [fmin,fmax]                                40.87
+                  FMIN = PI2*OUTPAR(27)
+                  FMAX = PI2*OUTPAR(42)
+                  ECS  = 1.
+                  ETOT  = SwanIntgratSpc(0.          , FMIN , FMAX, SPCSIG, &
+                     SPCDIR(1,1) , WK   , ECS , 0.    , &
+                     0.          , ACLOC, 1   )
+                  EPTOT = SwanIntgratSpc(OUTPAR(3)-1., FMIN , FMAX, SPCSIG, &
+                     SPCDIR(1,1) , WK   , ECS , 0.    , &
+                     0.          , ACLOC, 3   )
+                  EKTOT = SwanIntgratSpc(OUTPAR(3)   , FMIN , FMAX, SPCSIG, &
+                     SPCDIR(1,1) , WK   , ECS , 0.    , &
+                     0.          , ACLOC, 3   )
+                  IF (EKTOT.GT.0.) THEN
+                     WLMEAN = PI2 * EPTOT / EKTOT
+                     VOQ(IP,VOQR(IVTYPE)) = 4.* SQRT(ETOT) / WLMEAN
+                  ELSE
+                     VOQ(IP,VOQR(IVTYPE)) = OVEXCV(IVTYPE)
                   ENDIF
                ENDIF
-               IF (EKTOT.GT.0.) THEN
-                  WLMEAN = PI2 * (ETOT / EKTOT) ** (1./OUTPAR(3))
-                  VOQ(IP,VOQR(IVTYPE)) = 4.* SQRT(ETOT*DDIR) / WLMEAN
-               ELSE
-                  VOQ(IP,VOQR(IVTYPE)) = OVEXCV(IVTYPE)
-               ENDIF
-            ELSE
-!             integration over [fmin,fmax]                                40.87
-               FMIN = PI2*OUTPAR(27)
-               FMAX = PI2*OUTPAR(42)
-               ECS  = 1.
-               ETOT  = SwanIntgratSpc(0.          , FMIN , FMAX, SPCSIG, &
-                  SPCDIR(1,1) , WK   , ECS , 0.    , &
-                  0.          , ACLOC, 1   )
-               EPTOT = SwanIntgratSpc(OUTPAR(3)-1., FMIN , FMAX, SPCSIG, &
-                  SPCDIR(1,1) , WK   , ECS , 0.    , &
-                  0.          , ACLOC, 3   )
-               EKTOT = SwanIntgratSpc(OUTPAR(3)   , FMIN , FMAX, SPCSIG, &
-                  SPCDIR(1,1) , WK   , ECS , 0.    , &
-                  0.          , ACLOC, 3   )
-               IF (EKTOT.GT.0.) THEN
-                  WLMEAN = PI2 * EPTOT / EKTOT
-                  VOQ(IP,VOQR(IVTYPE)) = 4.* SQRT(ETOT) / WLMEAN
-               ELSE
-                  VOQ(IP,VOQR(IVTYPE)) = OVEXCV(IVTYPE)
-               ENDIF
             ENDIF
-         ENDIF
 
 !       average absolute period Tm01                                      40.00
 
-         IVTYPE = 11
-         IF (ICUR.GT.0 .AND. OQPROC(IVTYPE)) THEN
-            UXLOC = VOQ(IP,VOQR(5))
-            UYLOC = VOQ(IP,VOQR(5)+1)
-            IF (OUTPAR(7).EQ.0) THEN
+            IVTYPE = 11
+            IF (ICUR.GT.0 .AND. OQPROC(IVTYPE)) THEN
+               UXLOC = VOQ(IP,VOQR(5))
+               UYLOC = VOQ(IP,VOQR(5)+1)
+               IF (OUTPAR(7).EQ.0) THEN
 !             integration over [0,inf]                                    40.87
-               ETOT = 0.
-               EFTOT = 0.
-               PPTAIL = PWTAIL(1) - 1.
-               ETAIL  = 1. / (PPTAIL * (1. + PPTAIL * (FRINTH-1.)))
-               PPTAIL = PWTAIL(1) - 2.
-               EFTAIL = 1. / (PPTAIL * (1. + PPTAIL * (FRINTH-1.)))
-               DO ID=1, MDC
-                  THETA = SPCDIR(ID,1) + ALCQ
-                  UXD = UXLOC*COS(THETA) + UYLOC*SIN(THETA)
-                  DO IS = 1, MSC
-                     OMEG = SPCSIG(IS) + WK(IS) * UXD
-                     EADD = FRINTF * SPCSIG(IS)**2 * ACLOC(ID,IS)
-                     ETOT = ETOT + EADD
-                     EFTOT = EFTOT + EADD * OMEG
-                  ENDDO
-                  IF (MSC .GT. 3) THEN
+                  ETOT = 0.
+                  EFTOT = 0.
+                  PPTAIL = PWTAIL(1) - 1.
+                  ETAIL  = 1. / (PPTAIL * (1. + PPTAIL * (FRINTH-1.)))
+                  PPTAIL = PWTAIL(1) - 2.
+                  EFTAIL = 1. / (PPTAIL * (1. + PPTAIL * (FRINTH-1.)))
+                  DO ID=1, MDC
+                     THETA = SPCDIR(ID,1) + ALCQ
+                     UXD = UXLOC*COS(THETA) + UYLOC*SIN(THETA)
+                     DO IS = 1, MSC
+                        OMEG = SPCSIG(IS) + WK(IS) * UXD
+                        EADD = FRINTF * SPCSIG(IS)**2 * ACLOC(ID,IS)
+                        ETOT = ETOT + EADD
+                        EFTOT = EFTOT + EADD * OMEG
+                     ENDDO
+                     IF (MSC .GT. 3) THEN
 !                  contribution of tail to total energy density
-                     EADD = SPCSIG(MSC)**2 * ACLOC(ID,MSC)
-                     ETOT = ETOT + ETAIL * EADD
-                     EFTOT = EFTOT + EFTAIL * OMEG * EADD
-                  ENDIF
-               ENDDO
-            ELSE
+                        EADD = SPCSIG(MSC)**2 * ACLOC(ID,MSC)
+                        ETOT = ETOT + ETAIL * EADD
+                        EFTOT = EFTOT + EFTAIL * OMEG * EADD
+                     ENDIF
+                  ENDDO
+               ELSE
 !             integration over [fmin,fmax]                                40.87
-               FMIN = PI2*OUTPAR(22)
-               FMAX = PI2*OUTPAR(37)
-               ECS  = 1.
-               ETOT =SwanIntgratSpc(0. , FMIN, FMAX, SPCSIG, SPCDIR(1,1), &
-                  WK , ECS , UXLOC, UYLOC, ACLOC      , &
-                  2  )
-               EFTOT=SwanIntgratSpc(1. , FMIN, FMAX, SPCSIG, SPCDIR(1,1), &
-                  WK , ECS , UXLOC, UYLOC, ACLOC      , &
-                  2  )
+                  FMIN = PI2*OUTPAR(22)
+                  FMAX = PI2*OUTPAR(37)
+                  ECS  = 1.
+                  ETOT =SwanIntgratSpc(0. , FMIN, FMAX, SPCSIG, SPCDIR(1,1), &
+                     WK , ECS , UXLOC, UYLOC, ACLOC      , &
+                     2  )
+                  EFTOT=SwanIntgratSpc(1. , FMIN, FMAX, SPCSIG, SPCDIR(1,1), &
+                     WK , ECS , UXLOC, UYLOC, ACLOC      , &
+                     2  )
+               ENDIF
+               IF (EFTOT.GT.0.) THEN
+                  TPER = 2.*PI * ETOT / EFTOT
+                  VOQ(IP,VOQR(IVTYPE)) = TPER
+               ELSE
+                  VOQ(IP,VOQR(IVTYPE)) = OVEXCV(IVTYPE)
+               ENDIF
             ENDIF
-            IF (EFTOT.GT.0.) THEN
-               TPER = 2.*PI * ETOT / EFTOT
-               VOQ(IP,VOQR(IVTYPE)) = TPER
-            ELSE
-               VOQ(IP,VOQR(IVTYPE)) = OVEXCV(IVTYPE)
-            ENDIF
-         ENDIF
 
 !       average absolute period (case with current)                       10.09
 
-         IVTYPE = 42
-         IF (ICUR.GT.0 .AND. OQPROC(IVTYPE)) THEN
-            UXLOC = VOQ(IP,VOQR(5))
-            UYLOC = VOQ(IP,VOQR(5)+1)
-            IF (OUTPAR(17).EQ.0) THEN
+            IVTYPE = 42
+            IF (ICUR.GT.0 .AND. OQPROC(IVTYPE)) THEN
+               UXLOC = VOQ(IP,VOQR(5))
+               UYLOC = VOQ(IP,VOQR(5)+1)
+               IF (OUTPAR(17).EQ.0) THEN
 !             integration over [0,inf]                                    40.87
-               ETOT = 0.
-               EFTOT = 0.
-               PPTAIL = PWTAIL(1) - OUTPAR(2)
-               ETAIL  = 1. / (PPTAIL * (1. + PPTAIL * (FRINTH-1.)))
-               PPTAIL = PWTAIL(1) - OUTPAR(2) - 1.
-               EFTAIL = 1. / (PPTAIL * (1. + PPTAIL * (FRINTH-1.)))
-               DO ID=1, MDC
-                  THETA = SPCDIR(ID,1) + ALCQ
-                  UXD = UXLOC*COS(THETA) + UYLOC*SIN(THETA)
-                  DO IS = 1, MSC
-                     OMEG = SPCSIG(IS) + WK(IS) * UXD
-                     OMEG1P = OMEG ** (OUTPAR(2)-1.)
-                     EADD = OMEG1P * FRINTF * SPCSIG(IS)**2 * ACLOC(ID,IS)
-                     ETOT = ETOT + EADD
-                     EFTOT = EFTOT + EADD * OMEG
-                  ENDDO
-                  IF (MSC .GT. 3) THEN
+                  ETOT = 0.
+                  EFTOT = 0.
+                  PPTAIL = PWTAIL(1) - OUTPAR(2)
+                  ETAIL  = 1. / (PPTAIL * (1. + PPTAIL * (FRINTH-1.)))
+                  PPTAIL = PWTAIL(1) - OUTPAR(2) - 1.
+                  EFTAIL = 1. / (PPTAIL * (1. + PPTAIL * (FRINTH-1.)))
+                  DO ID=1, MDC
+                     THETA = SPCDIR(ID,1) + ALCQ
+                     UXD = UXLOC*COS(THETA) + UYLOC*SIN(THETA)
+                     DO IS = 1, MSC
+                        OMEG = SPCSIG(IS) + WK(IS) * UXD
+                        OMEG1P = OMEG ** (OUTPAR(2)-1.)
+                        EADD = OMEG1P * FRINTF * SPCSIG(IS)**2 * ACLOC(ID,IS)
+                        ETOT = ETOT + EADD
+                        EFTOT = EFTOT + EADD * OMEG
+                     ENDDO
+                     IF (MSC .GT. 3) THEN
 !                  contribution of tail to total energy density
-                     EADD = OMEG1P * SPCSIG(MSC)**2 * ACLOC(ID,MSC)
-                     ETOT = ETOT + ETAIL * EADD
-                     EFTOT = EFTOT + EFTAIL * OMEG * EADD
-                  ENDIF
-               ENDDO
-            ELSE
+                        EADD = OMEG1P * SPCSIG(MSC)**2 * ACLOC(ID,MSC)
+                        ETOT = ETOT + ETAIL * EADD
+                        EFTOT = EFTOT + EFTAIL * OMEG * EADD
+                     ENDIF
+                  ENDDO
+               ELSE
 !             integration over [fmin,fmax]                                40.87
-               FMIN = PI2*OUTPAR(32)
-               FMAX = PI2*OUTPAR(47)
-               ECS  = 1.
-               ETOT  = SwanIntgratSpc(OUTPAR(2)-1., FMIN , FMAX, SPCSIG, &
-                  SPCDIR(1,1) , WK   , ECS , UXLOC , &
-                  UYLOC       , ACLOC, 2   )
-               EFTOT = SwanIntgratSpc(OUTPAR(2)   , FMIN , FMAX, SPCSIG, &
-                  SPCDIR(1,1) , WK   , ECS , UXLOC , &
-                  UYLOC       , ACLOC, 2   )
+                  FMIN = PI2*OUTPAR(32)
+                  FMAX = PI2*OUTPAR(47)
+                  ECS  = 1.
+                  ETOT  = SwanIntgratSpc(OUTPAR(2)-1., FMIN , FMAX, SPCSIG, &
+                     SPCDIR(1,1) , WK   , ECS , UXLOC , &
+                     UYLOC       , ACLOC, 2   )
+                  EFTOT = SwanIntgratSpc(OUTPAR(2)   , FMIN , FMAX, SPCSIG, &
+                     SPCDIR(1,1) , WK   , ECS , UXLOC , &
+                     UYLOC       , ACLOC, 2   )
+               ENDIF
+               IF (EFTOT.GT.0.) THEN
+                  TPER = 2.*PI * ETOT / EFTOT
+                  VOQ(IP,VOQR(IVTYPE)) = TPER
+               ELSE
+                  VOQ(IP,VOQR(IVTYPE)) = OVEXCV(IVTYPE)
+               ENDIF
             ENDIF
-            IF (EFTOT.GT.0.) THEN
-               TPER = 2.*PI * ETOT / EFTOT
-               VOQ(IP,VOQR(IVTYPE)) = TPER
-            ELSE
-               VOQ(IP,VOQR(IVTYPE)) = OVEXCV(IVTYPE)
-            ENDIF
-         ENDIF
 
 !       zero-crossing period Tm02                                         20.61
 
-         IVTYPE = 32
-         IF (OQPROC(IVTYPE)) THEN
-            IF (ICUR.GT.0) THEN
-               UXLOC = VOQ(IP,VOQR(5))
-               UYLOC = VOQ(IP,VOQR(5)+1)
-            ENDIF
-            IF (OUTPAR(15).EQ.0) THEN
-!             integration over [0,inf]                                    40.87
-               ETOT  = 0.
-               EFTOT = 0.
-               PPTAIL = PWTAIL(1) - 1.
-               ETAIL  = 1. / (PPTAIL * (1. + PPTAIL * (FRINTH-1.)))
-               PPTAIL = PWTAIL(1) - 3.
-               EFTAIL = 1. / (PPTAIL * (1. + PPTAIL * (FRINTH-1.)))
-               DO ID=1, MDC
-                  IF (ICUR.GT.0) THEN
-                     THETA = SPCDIR(ID,1) + ALCQ
-                     UXD   = UXLOC*COS(THETA) + UYLOC*SIN(THETA)
-                  ENDIF
-                  DO IS=1,MSC
-                     EADD  = SPCSIG(IS)**2 * ACLOC(ID,IS) * FRINTF
-                     IF (ICUR.GT.0) THEN
-                        OMEG  = SPCSIG(IS) + WK(IS) * UXD
-                        OMEG2 = OMEG**2
-                     ELSE
-                        OMEG2 = SPCSIG(IS)**2
-                     ENDIF
-                     ETOT  = ETOT + EADD
-                     EFTOT = EFTOT + EADD * OMEG2
-                  ENDDO
-                  IF (MSC .GT. 3) THEN
-!                  contribution of tail to total energy density
-                     EADD  = SPCSIG(MSC)**2 * ACLOC(ID,MSC)
-                     ETOT  = ETOT  + ETAIL * EADD
-                     EFTOT = EFTOT + EFTAIL * OMEG2 * EADD
-                  ENDIF
-               ENDDO
-            ELSE
-!             integration over [fmin,fmax]                                40.87
-               FMIN = PI2*OUTPAR(30)
-               FMAX = PI2*OUTPAR(45)
-               ECS  = 1.
+            IVTYPE = 32
+            IF (OQPROC(IVTYPE)) THEN
                IF (ICUR.GT.0) THEN
-                  ITP = 2
-               ELSE
-                  ITP = 1
+                  UXLOC = VOQ(IP,VOQR(5))
+                  UYLOC = VOQ(IP,VOQR(5)+1)
                ENDIF
-               ETOT  = SwanIntgratSpc(0.          , FMIN , FMAX, SPCSIG, &
-                  SPCDIR(1,1) , WK   , ECS , UXLOC , &
-                  UYLOC       , ACLOC, ITP )
-               EFTOT = SwanIntgratSpc(2.          , FMIN , FMAX, SPCSIG, &
-                  SPCDIR(1,1) , WK   , ECS , UXLOC , &
-                  UYLOC       , ACLOC, ITP )
+               IF (OUTPAR(15).EQ.0) THEN
+!             integration over [0,inf]                                    40.87
+                  ETOT  = 0.
+                  EFTOT = 0.
+                  PPTAIL = PWTAIL(1) - 1.
+                  ETAIL  = 1. / (PPTAIL * (1. + PPTAIL * (FRINTH-1.)))
+                  PPTAIL = PWTAIL(1) - 3.
+                  EFTAIL = 1. / (PPTAIL * (1. + PPTAIL * (FRINTH-1.)))
+                  IF (ICUR.EQ.0) THEN
+                     DO IS=1,MSC
+                        SIG2  = SPCSIG(IS)**2
+                        EADD  = SIG2 * E_IS(IS) * FRINTF
+                        ETOT  = ETOT  + EADD
+                        EFTOT = EFTOT + EADD * SIG2
+                     ENDDO
+                     IF (MSC .GT. 3) THEN
+                        SIG2  = SPCSIG(MSC)**2
+                        EADD  = SIG2 * E_IS(MSC)
+                        ETOT  = ETOT  + ETAIL  * EADD
+                        EFTOT = EFTOT + EFTAIL * SIG2 * EADD
+                     ENDIF
+                  ELSE
+                     DO ID=1, MDC
+                        THETA = SPCDIR(ID,1) + ALCQ
+                        UXD   = UXLOC*COS(THETA) + UYLOC*SIN(THETA)
+                        DO IS=1,MSC
+                           EADD  = SPCSIG(IS)**2 * ACLOC(ID,IS) * FRINTF
+                           OMEG  = SPCSIG(IS) + WK(IS) * UXD
+                           OMEG2 = OMEG**2
+                           ETOT  = ETOT + EADD
+                           EFTOT = EFTOT + EADD * OMEG2
+                        ENDDO
+                        IF (MSC .GT. 3) THEN
+!                     contribution of tail to total energy density
+                           EADD  = SPCSIG(MSC)**2 * ACLOC(ID,MSC)
+                           ETOT  = ETOT  + ETAIL * EADD
+                           EFTOT = EFTOT + EFTAIL * OMEG2 * EADD
+                        ENDIF
+                     ENDDO
+                  ENDIF
+               ELSE
+!             integration over [fmin,fmax]                                40.87
+                  FMIN = PI2*OUTPAR(30)
+                  FMAX = PI2*OUTPAR(45)
+                  ECS  = 1.
+                  IF (ICUR.GT.0) THEN
+                     ITP = 2
+                  ELSE
+                     ITP = 1
+                  ENDIF
+                  ETOT  = SwanIntgratSpc(0.          , FMIN , FMAX, SPCSIG, &
+                     SPCDIR(1,1) , WK   , ECS , UXLOC , &
+                     UYLOC       , ACLOC, ITP )
+                  EFTOT = SwanIntgratSpc(2.          , FMIN , FMAX, SPCSIG, &
+                     SPCDIR(1,1) , WK   , ECS , UXLOC , &
+                     UYLOC       , ACLOC, ITP )
+               ENDIF
+               IF (EFTOT.GT.0.) THEN
+                  VOQ(IP,VOQR(IVTYPE)) = 2.*PI * SQRT(ETOT/EFTOT)
+               ELSE
+                  VOQ(IP,VOQR(IVTYPE)) = OVEXCV(IVTYPE)
+               ENDIF
             ENDIF
-            IF (EFTOT.GT.0.) THEN
-               VOQ(IP,VOQR(IVTYPE)) = 2.*PI * SQRT(ETOT/EFTOT)
-            ELSE
-               VOQ(IP,VOQR(IVTYPE)) = OVEXCV(IVTYPE)
-            ENDIF
-         ENDIF
 
 !       frequency spectral width (kappa)                                  20.61
 
-         IVTYPE = 33
-         IF (OQPROC(IVTYPE)) THEN
-            TM02 = VOQ(IP,VOQR(32))
-            IF (ICUR.GT.0) THEN
-               UXLOC = VOQ(IP,VOQR(5))
-               UYLOC = VOQ(IP,VOQR(5)+1)
-            ENDIF
-            ETOT  = 0.
-            ECTOT = 0.
-            ESTOT = 0.
-            IF (OUTPAR(16).EQ.0) THEN
+            IVTYPE = 33
+            IF (OQPROC(IVTYPE)) THEN
+               TM02 = VOQ(IP,VOQR(32))
+               IF (ICUR.GT.0) THEN
+                  UXLOC = VOQ(IP,VOQR(5))
+                  UYLOC = VOQ(IP,VOQR(5)+1)
+               ENDIF
+               ETOT  = 0.
+               ECTOT = 0.
+               ESTOT = 0.
+               IF (OUTPAR(16).EQ.0) THEN
 !             integration over [0,inf]                                    40.87
-               PPTAIL = PWTAIL(1) - 1.
-               ECTAIL = 1. / (PPTAIL * (1. + PPTAIL * (FRINTH-1.)))
-               DO  ID=1, MDC
-                  IF (ICUR.GT.0) THEN
-                     THETA = SPCDIR(ID,1) + ALCQ
-                     UXD   = UXLOC*COS(THETA) + UYLOC*SIN(THETA)
-                  ENDIF
-                  DO  IS = 1, MSC
-                     SIG = SPCSIG(IS)
+                  PPTAIL = PWTAIL(1) - 1.
+                  ECTAIL = 1. / (PPTAIL * (1. + PPTAIL * (FRINTH-1.)))
+                  DO  ID=1, MDC
                      IF (ICUR.GT.0) THEN
-                        OMEG = SIG + WK(IS) * UXD
-                     ELSE
-                        OMEG = SIG
+                        THETA = SPCDIR(ID,1) + ALCQ
+                        UXD   = UXLOC*COS(THETA) + UYLOC*SIN(THETA)
                      ENDIF
-                     FND = OMEG * TM02
-                     COSFND = COS(FND)
-                     SINFND = SIN(FND)
-                     EADD   = SIG**2 * ACLOC(ID,IS) * FRINTF
-                     ETOT  = ETOT  + EADD
-                     ECTOT = ECTOT + COSFND * EADD
-                     ESTOT = ESTOT + SINFND * EADD
-                  ENDDO
-                  IF (MSC .GT. 3) THEN
-!                 contribution of tail to total energy density
-                     EADD  = ECTAIL * SIG**2 * ACLOC(ID,MSC)
-                     ETOT  = ETOT  + EADD
-                     ECTOT = ECTOT + COSFND * EADD
-                     ESTOT = ESTOT + SINFND * EADD
-                  ENDIF
-               ENDDO
-            ELSE
-!             integration over [fmin,fmax]                                40.87
-               FMIN = PI2*OUTPAR(31)
-               FMAX = PI2*OUTPAR(46)
-               DO ID = 1, MDC
-                  IF (ICUR.GT.0) THEN
-                     THETA = SPCDIR(ID,1) + ALCQ
-                     UXD = UXLOC*COS(THETA) + UYLOC*SIN(THETA)
-                  ENDIF
-                  DO IS = 2, MSC
-                     SIG1 = SPCSIG(IS-1)
-                     SIG2 = SPCSIG(IS  )
-                     IF (ICUR.GT.0) THEN
-                        OMEG1 = SIG1 + WK(IS-1) * UXD
-                        OMEG2 = SIG2 + WK(IS  ) * UXD
-                     ELSE
-                        OMEG1 = SIG1
-                        OMEG2 = SIG2
-                     ENDIF
-                     COSFN1 = COS(OMEG1 * TM02)
-                     SINFN1 = SIN(OMEG1 * TM02)
-                     COSFN2 = COS(OMEG2 * TM02)
-                     SINFN2 = SIN(OMEG2 * TM02)
-                     DS = SIG2 - SIG1
-                     IF ( SIG1.GE.FMIN .AND. SIG2.LE.FMAX ) THEN
-                        CIA  = 0.5*SIG1 * DS
-                        CIB  = 0.5*SIG2 * DS
-                        CIAC = 0.5*COSFN1 * SIG1 * DS
-                        CIBC = 0.5*COSFN2 * SIG2 * DS
-                        CIAS = 0.5*SINFN1 * SIG1 * DS
-                        CIBS = 0.5*SINFN2 * SIG2 * DS
-                     ELSEIF ( SIG2.GT.FMAX ) THEN
-                        DSSW = FMAX - SIG1
+                     DO  IS = 1, MSC
+                        SIG = SPCSIG(IS)
                         IF (ICUR.GT.0) THEN
-                           OMEG2=FMAX+(WK(IS)*DSSW+WK(IS-1)*(DS-DSSW))*UXD/DS
+                           OMEG = SIG + WK(IS) * UXD
                         ELSE
-                           OMEG2=FMAX
+                           OMEG = SIG
                         ENDIF
-                        COSFN2 = COS(OMEG2 * TM02)
-                        SINFN2 = SIN(OMEG2 * TM02)
-                        CIBC   = 0.5*COSFN2 * FMAX * DSSW**2 / DS
-                        CIAC   = 0.5*(COSFN1*SIG1 + COSFN2*FMAX)*DSSW - CIBC
-                        CIBS   = 0.5*SINFN2 * FMAX * DSSW**2 / DS
-                        CIAS   = 0.5*(SINFN1*SIG1 + SINFN2*FMAX)*DSSW - CIBS
-                        CIB    = 0.5*FMAX * DSSW**2 / DS
-                        CIA    = 0.5*(SIG1 + FMAX)*DSSW - CIB
-                     ELSEIF ( SIG2.GT.FMIN ) THEN
-                        DSSW = SIG2 - FMIN
+                        FND = OMEG * TM02
+                        COSFND = COS(FND)
+                        SINFND = SIN(FND)
+                        EADD   = SIG**2 * ACLOC(ID,IS) * FRINTF
+                        ETOT  = ETOT  + EADD
+                        ECTOT = ECTOT + COSFND * EADD
+                        ESTOT = ESTOT + SINFND * EADD
+                     ENDDO
+                     IF (MSC .GT. 3) THEN
+!                 contribution of tail to total energy density
+                        EADD  = ECTAIL * SIG**2 * ACLOC(ID,MSC)
+                        ETOT  = ETOT  + EADD
+                        ECTOT = ECTOT + COSFND * EADD
+                        ESTOT = ESTOT + SINFND * EADD
+                     ENDIF
+                  ENDDO
+               ELSE
+!             integration over [fmin,fmax]                                40.87
+                  FMIN = PI2*OUTPAR(31)
+                  FMAX = PI2*OUTPAR(46)
+                  DO ID = 1, MDC
+                     IF (ICUR.GT.0) THEN
+                        THETA = SPCDIR(ID,1) + ALCQ
+                        UXD = UXLOC*COS(THETA) + UYLOC*SIN(THETA)
+                     ENDIF
+                     DO IS = 2, MSC
+                        SIG1 = SPCSIG(IS-1)
+                        SIG2 = SPCSIG(IS  )
                         IF (ICUR.GT.0) THEN
-                           OMEG1=FMIN+(WK(IS-1)*DSSW+WK(IS)*(DS-DSSW))*UXD/DS
+                           OMEG1 = SIG1 + WK(IS-1) * UXD
+                           OMEG2 = SIG2 + WK(IS  ) * UXD
                         ELSE
-                           OMEG1=FMIN
+                           OMEG1 = SIG1
+                           OMEG2 = SIG2
                         ENDIF
                         COSFN1 = COS(OMEG1 * TM02)
                         SINFN1 = SIN(OMEG1 * TM02)
-                        CIAC   = 0.5*COSFN1 * FMIN * DSSW**2 / DS
-                        CIBC   = 0.5*(COSFN2*SIG2 + COSFN1*FMIN)*DSSW - CIAC
-                        CIAS   = 0.5*SINFN1 * FMIN * DSSW**2 / DS
-                        CIBS   = 0.5*(SINFN2*SIG2 + SINFN1*FMIN)*DSSW - CIAS
-                        CIA    = 0.5*FMIN * DSSW**2 / DS
-                        CIB    = 0.5*(SIG2 + FMIN)*DSSW - CIA
-                     ELSE
-                        CIA  = 0.
-                        CIB  = 0.
-                        CIAC = 0.
-                        CIBC = 0.
-                        CIAS = 0.
-                        CIBS = 0.
-                     ENDIF
-                     ETOT = ETOT  + CIA *ACLOC(ID,IS-1) + CIB *ACLOC(ID,IS)
-                     ECTOT= ECTOT + CIAC*ACLOC(ID,IS-1) + CIBC*ACLOC(ID,IS)
-                     ESTOT= ESTOT + CIAS*ACLOC(ID,IS-1) + CIBS*ACLOC(ID,IS)
-                     IF ( SIG2.GT.FMAX ) EXIT
-                  ENDDO
-               ENDDO
-!             --- add tail contribution, if appropriate
-               IF ( FMAX.GT.SPCSIG(MSC) ) THEN
-                  IF ( MSC.GT.3 ) THEN
-                     ECTAIL = 1. / (PWTAIL(1) - 1.)
-                     IF ( FMAX.GT.100. ) THEN
-                        CTAIL = 0.
-                     ELSE
-                        CTAIL = FMAX * (SPCSIG(MSC)/FMAX)**PWTAIL(1)
-                     ENDIF
-                     DO ID = 1, MDC
-                        IF (ICUR.GT.0) THEN
-                           THETA = SPCDIR(ID,1) + ALCQ
-                           UXD   = UXLOC*COS(THETA) + UYLOC*SIN(THETA)
-                           OMEG2 = SPCSIG(MSC) + WK(MSC) * UXD
-                        ELSE
-                           OMEG2 = SPCSIG(MSC)
-                        ENDIF
                         COSFN2 = COS(OMEG2 * TM02)
                         SINFN2 = SIN(OMEG2 * TM02)
-                        EHFR = ACLOC(ID,MSC) * SPCSIG(MSC)
-                        ETOT  = ETOT  + EHFR*(SPCSIG(MSC)-CTAIL) * ECTAIL
-                        ECTOT = ECTOT + EHFR*(COSFN2*SPCSIG(MSC) - &
-                           COS(FMAX*TM02)*CTAIL)*ECTAIL
-                        ESTOT = ESTOT + EHFR*(SINFN2*SPCSIG(MSC) - &
-                           SIN(FMAX*TM02)*CTAIL)*ECTAIL
+                        DS = SIG2 - SIG1
+                        IF ( SIG1.GE.FMIN .AND. SIG2.LE.FMAX ) THEN
+                           CIA  = 0.5*SIG1 * DS
+                           CIB  = 0.5*SIG2 * DS
+                           CIAC = 0.5*COSFN1 * SIG1 * DS
+                           CIBC = 0.5*COSFN2 * SIG2 * DS
+                           CIAS = 0.5*SINFN1 * SIG1 * DS
+                           CIBS = 0.5*SINFN2 * SIG2 * DS
+                        ELSEIF ( SIG2.GT.FMAX ) THEN
+                           DSSW = FMAX - SIG1
+                           IF (ICUR.GT.0) THEN
+                              OMEG2=FMAX+(WK(IS)*DSSW+WK(IS-1)*(DS-DSSW))*UXD/DS
+                           ELSE
+                              OMEG2=FMAX
+                           ENDIF
+                           COSFN2 = COS(OMEG2 * TM02)
+                           SINFN2 = SIN(OMEG2 * TM02)
+                           CIBC   = 0.5*COSFN2 * FMAX * DSSW**2 / DS
+                           CIAC   = 0.5*(COSFN1*SIG1 + COSFN2*FMAX)*DSSW - CIBC
+                           CIBS   = 0.5*SINFN2 * FMAX * DSSW**2 / DS
+                           CIAS   = 0.5*(SINFN1*SIG1 + SINFN2*FMAX)*DSSW - CIBS
+                           CIB    = 0.5*FMAX * DSSW**2 / DS
+                           CIA    = 0.5*(SIG1 + FMAX)*DSSW - CIB
+                        ELSEIF ( SIG2.GT.FMIN ) THEN
+                           DSSW = SIG2 - FMIN
+                           IF (ICUR.GT.0) THEN
+                              OMEG1=FMIN+(WK(IS-1)*DSSW+WK(IS)*(DS-DSSW))*UXD/DS
+                           ELSE
+                              OMEG1=FMIN
+                           ENDIF
+                           COSFN1 = COS(OMEG1 * TM02)
+                           SINFN1 = SIN(OMEG1 * TM02)
+                           CIAC   = 0.5*COSFN1 * FMIN * DSSW**2 / DS
+                           CIBC   = 0.5*(COSFN2*SIG2 + COSFN1*FMIN)*DSSW - CIAC
+                           CIAS   = 0.5*SINFN1 * FMIN * DSSW**2 / DS
+                           CIBS   = 0.5*(SINFN2*SIG2 + SINFN1*FMIN)*DSSW - CIAS
+                           CIA    = 0.5*FMIN * DSSW**2 / DS
+                           CIB    = 0.5*(SIG2 + FMIN)*DSSW - CIA
+                        ELSE
+                           CIA  = 0.
+                           CIB  = 0.
+                           CIAC = 0.
+                           CIBC = 0.
+                           CIAS = 0.
+                           CIBS = 0.
+                        ENDIF
+                        ETOT = ETOT  + CIA *ACLOC(ID,IS-1) + CIB *ACLOC(ID,IS)
+                        ECTOT= ECTOT + CIAC*ACLOC(ID,IS-1) + CIBC*ACLOC(ID,IS)
+                        ESTOT= ESTOT + CIAS*ACLOC(ID,IS-1) + CIBS*ACLOC(ID,IS)
+                        IF ( SIG2.GT.FMAX ) EXIT
+                     ENDDO
+                  ENDDO
+!             --- add tail contribution, if appropriate
+                  IF ( FMAX.GT.SPCSIG(MSC) ) THEN
+                     IF ( MSC.GT.3 ) THEN
+                        ECTAIL = 1. / (PWTAIL(1) - 1.)
+                        IF ( FMAX.GT.100. ) THEN
+                           CTAIL = 0.
+                        ELSE
+                           CTAIL = FMAX * (SPCSIG(MSC)/FMAX)**PWTAIL(1)
+                        ENDIF
+                        DO ID = 1, MDC
+                           IF (ICUR.GT.0) THEN
+                              THETA = SPCDIR(ID,1) + ALCQ
+                              UXD   = UXLOC*COS(THETA) + UYLOC*SIN(THETA)
+                              OMEG2 = SPCSIG(MSC) + WK(MSC) * UXD
+                           ELSE
+                              OMEG2 = SPCSIG(MSC)
+                           ENDIF
+                           COSFN2 = COS(OMEG2 * TM02)
+                           SINFN2 = SIN(OMEG2 * TM02)
+                           EHFR = ACLOC(ID,MSC) * SPCSIG(MSC)
+                           ETOT  = ETOT  + EHFR*(SPCSIG(MSC)-CTAIL) * ECTAIL
+                           ECTOT = ECTOT + EHFR*(COSFN2*SPCSIG(MSC) - &
+                              COS(FMAX*TM02)*CTAIL)*ECTAIL
+                           ESTOT = ESTOT + EHFR*(SINFN2*SPCSIG(MSC) - &
+                              SIN(FMAX*TM02)*CTAIL)*ECTAIL
+                        ENDDO
+                     ENDIF
+                  ENDIF
+               ENDIF
+               IF (ETOT.GT.0.) THEN
+                  VOQ(IP,VOQR(IVTYPE)) = &
+                     SQRT(ECTOT*ECTOT+ESTOT*ESTOT) / ETOT
+               ELSE
+                  VOQ(IP,VOQR(IVTYPE)) = OVEXCV(IVTYPE)
+               ENDIF
+            ENDIF
+
+!       average absolute period Tm-10 (case with current)
+
+            IVTYPE = 47
+            IF (ICUR.GT.0 .AND. OQPROC(IVTYPE)) THEN
+               UXLOC = VOQ(IP,VOQR(5))
+               UYLOC = VOQ(IP,VOQR(5)+1)
+               IF (OUTPAR(19).EQ.0.) THEN
+!             integration over [0,inf]                                    40.87
+                  ETOT = 0.
+                  EFTOT = 0.
+                  PPTAIL = PWTAIL(1)
+                  ETAIL  = 1. / (PPTAIL * (1. + PPTAIL * (FRINTH-1.)))
+                  PPTAIL = PWTAIL(1) - 1.
+                  EFTAIL = 1. / (PPTAIL * (1. + PPTAIL * (FRINTH-1.)))
+                  DO ID=1, MDC
+                     THETA = SPCDIR(ID,1) + ALCQ
+                     UXD = UXLOC*COS(THETA) + UYLOC*SIN(THETA)
+                     DO IS = 1, MSC
+                        OMEG = SPCSIG(IS) + WK(IS) * UXD
+                        OMEG1P = OMEG ** (-1.)
+                        EADD = OMEG1P * FRINTF * SPCSIG(IS)**2 * ACLOC(ID,IS)
+                        ETOT = ETOT + EADD
+                        EFTOT = EFTOT + EADD * OMEG
+                     ENDDO
+                     IF (MSC .GT. 3) THEN
+!                  contribution of tail to total energy density
+                        EADD = OMEG1P * SPCSIG(MSC)**2 * ACLOC(ID,MSC)
+                        ETOT = ETOT + ETAIL * EADD
+                        EFTOT = EFTOT + EFTAIL * OMEG * EADD
+                     ENDIF
+                  ENDDO
+               ELSE
+!             integration over [fmin,fmax]                                40.87
+                  FMIN = PI2*OUTPAR(34)
+                  FMAX = PI2*OUTPAR(49)
+                  ECS  = 1.
+                  ETOT =SwanIntgratSpc(-1., FMIN, FMAX, SPCSIG, SPCDIR(1,1), &
+                     WK , ECS , UXLOC, UYLOC, ACLOC      , &
+                     2  )
+                  EFTOT=SwanIntgratSpc( 0., FMIN, FMAX, SPCSIG, SPCDIR(1,1), &
+                     WK , ECS , UXLOC, UYLOC, ACLOC      , &
+                     2  )
+               ENDIF
+               IF (EFTOT.GT.0.) THEN
+                  TPER = 2.*PI * ETOT / EFTOT
+                  VOQ(IP,VOQR(IVTYPE)) = TPER
+               ELSE
+                  VOQ(IP,VOQR(IVTYPE)) = OVEXCV(IVTYPE)
+               ENDIF
+            ENDIF
+
+!       Benjamin-Feir Index (BFI)                                         40.64
+
+            IVTYPE = 59
+            IF (OQPROC(IVTYPE)) THEN
+               STPNS = VOQ(IP,VOQR(18))
+               QP    = VOQ(IP,VOQR(58))
+               IF ( STPNS.NE.OVEXCV(18) .AND. QP.NE.OVEXCV(58) ) THEN
+                  VOQ(IP,VOQR(IVTYPE)) = SQRT(PI2)*STPNS*QP
+               ELSE
+                  VOQ(IP,VOQR(IVTYPE)) = OVEXCV(IVTYPE)
+               ENDIF
+            ENDIF
+
+!       peak wave length                                                  41.15
+
+            IVTYPE = 71
+            IF (OQPROC(IVTYPE)) THEN
+               EMAX = 0.
+               ISIGM = -1
+               DO IS = 1, MSC
+                  ETD = WK(IS) * E_IS(IS) * DDIR
+                  IF (ETD.GT.EMAX) THEN
+                     EMAX  = ETD
+                     ISIGM = IS
+                  ENDIF
+               ENDDO
+               IF (ISIGM.GT.0) THEN
+                  VOQ(IP,VOQR(IVTYPE)) = 2.*PI/WK(ISIGM)
+               ELSE
+                  VOQ(IP,VOQR(IVTYPE)) = OVEXCV(IVTYPE)
+               ENDIF
+            ENDIF
+
+!       partitioning output according to Hanson and Phillips (2001)
+
+            IF ( DO_PART ) THEN
+!         compute wind parameters, for partitioning routine               41.62
+               UABS = SQRT(VOQ(IP,VOQR(26))**2+VOQ(IP,VOQR(26)+1)**2)
+               UDIR = ATAN2(VOQ(IP,VOQR(26)+1),VOQ(IP,VOQR(26)))*180./PI
+!          IF (UDIR.LT.360.) UDIR = UDIR + 360.                            41.62   !Check the computation of UDIR. does this work only if comp is NAUT??
+!
+!         compute partitioning and integral parameters per partition      41.62
+               CALL SWPART_ACLOC (ACLOC, UABS, UDIR, VOQ(IP,VOQR(4)), &
+                  WK, SPCSIG, SPCDIR, NP, XPT, DIMXPT, PART_WS)
+
+!         requested number of swells
+               NOSWLL = INT(OUTPAR(51))
+               IF (OQPROC(100)) VOQ(IP,VOQR(100:100+NOSWLL)) = 0.
+               IF (OQPROC(110)) VOQ(IP,VOQR(110:110+NOSWLL)) = 0.
+               IF (OQPROC(120)) VOQ(IP,VOQR(120:120+NOSWLL)) = 0.
+               IF (OQPROC(130)) VOQ(IP,VOQR(130:130+NOSWLL)) = 0.
+               IF (OQPROC(140)) VOQ(IP,VOQR(140:140+NOSWLL)) = 0.
+               IF (OQPROC(150)) VOQ(IP,VOQR(150:150+NOSWLL)) = 0.
+               IF (OQPROC(160)) VOQ(IP,VOQR(160:160+NOSWLL)) = 0.
+
+!         limit number of partitions in output to 10                      41.62
+               NP = MIN(NP,10)
+               IF (NP.GT.0) THEN
+                  IF (OQPROC(171)) VOQ(IP,VOQR(171)) = NINT(REAL(NP))
+                  IF (OQPROC(100)) THEN
+!              XPT(:,0) are values for the total wave field, not required 41.62
+                     ! wind sea partition                                       41.72
+                     IF ( (XPT(6,1).GE.WSCUT).AND.(XPT(1,1).GE.0.) ) THEN
+                        VOQ(IP,VOQR(100)) = XPT(1,1)
+                     ELSE
+                        VOQ(IP,VOQR(100)) = 0.
+                     ENDIF
+                     ! swell partitions                                         41.72
+                     DO IPT = 1, NOSWLL
+                        IPTSW = IPT
+                        ! swell index starts at 2 if there is wind sea          41.72
+                        IF (XPT(6,1) .GE. WSCUT) IPTSW = IPT+1
+                        IF ( XPT(1,IPTSW).GE.0. ) THEN
+                           VOQ(IP,VOQR(100+IPT)) = XPT(1,IPTSW)
+                        ELSE
+                           VOQ(IP,VOQR(100+IPT)) = 0.
+                        ENDIF
+                     ENDDO
+                  ENDIF
+                  IF (OQPROC(110)) THEN
+                     IF ( XPT(6,1).GE.WSCUT ) THEN
+                        VOQ(IP,VOQR(110)) = XPT(2,1)
+                     ENDIF
+                     DO IPT = 1, NOSWLL
+                        IPTSW = IPT
+                        IF (XPT(6,1) .GE. WSCUT) IPTSW = IPT+1
+                        VOQ(IP,VOQR(110+IPT)) = XPT(2,IPTSW)
+                     ENDDO
+                  ENDIF
+                  IF (OQPROC(120)) THEN
+                     IF ( XPT(6,1).GE.WSCUT ) THEN
+                        VOQ(IP,VOQR(120)) = XPT(3,1)
+                     ENDIF
+                     DO IPT = 1, NOSWLL
+                        IPTSW = IPT
+                        IF (XPT(6,1) .GE. WSCUT) IPTSW = IPT+1
+                        VOQ(IP,VOQR(120+IPT)) = XPT(3,IPTSW)
+                     ENDDO
+                  ENDIF
+                  IF (OQPROC(130)) THEN
+                     IF ( XPT(6,1).GE.WSCUT ) THEN
+                        VOQ(IP,VOQR(130)) = XPT(4,1)
+                     ENDIF
+                     DO IPT = 1, NOSWLL
+                        IPTSW = IPT
+                        IF (XPT(6,1) .GE. WSCUT) IPTSW = IPT+1
+                        VOQ(IP,VOQR(130+IPT)) = XPT(4,IPTSW)
+                     ENDDO
+                  ENDIF
+                  IF (OQPROC(140)) THEN
+                     IF ( XPT(6,1).GE.WSCUT ) THEN
+                        VOQ(IP,VOQR(140)) = XPT(5,1)
+                     ENDIF
+                     DO IPT = 1, NOSWLL
+                        IPTSW = IPT
+                        IF (XPT(6,1) .GE. WSCUT) IPTSW = IPT+1
+                        VOQ(IP,VOQR(140+IPT)) = XPT(5,IPTSW)
+                     ENDDO
+                  ENDIF
+                  IF (OQPROC(150)) THEN
+                     IF ( XPT(6,1).GE.WSCUT ) THEN
+                        VOQ(IP,VOQR(150)) = XPT(6,1)
+                     ENDIF
+                     DO IPT = 1, NOSWLL
+                        IPTSW = IPT
+                        IF (XPT(6,1) .GE. WSCUT) IPTSW = IPT+1
+                        VOQ(IP,VOQR(150+IPT)) = XPT(6,IPTSW)
+                     ENDDO
+                  ENDIF
+                  IF (OQPROC(160)) THEN
+                     IF ( XPT(6,1).GE.WSCUT ) THEN
+                        VOQ(IP,VOQR(160)) = XPT(7,1)
+                     ENDIF
+                     DO IPT = 1, NOSWLL
+                        IPTSW = IPT
+                        IF (XPT(6,1) .GE. WSCUT) IPTSW = IPT+1
+                        VOQ(IP,VOQR(160+IPT)) = XPT(7,IPTSW)
                      ENDDO
                   ENDIF
                ENDIF
             ENDIF
-            IF (ETOT.GT.0.) THEN
-               VOQ(IP,VOQR(IVTYPE)) = &
-                  SQRT(ECTOT*ECTOT+ESTOT*ESTOT) / ETOT
-            ELSE
-               VOQ(IP,VOQR(IVTYPE)) = OVEXCV(IVTYPE)
-            ENDIF
-         ENDIF
 
-!       average absolute period Tm-10 (case with current)
-
-         IVTYPE = 47
-         IF (ICUR.GT.0 .AND. OQPROC(IVTYPE)) THEN
-            UXLOC = VOQ(IP,VOQR(5))
-            UYLOC = VOQ(IP,VOQR(5)+1)
-            IF (OUTPAR(19).EQ.0.) THEN
-!             integration over [0,inf]                                    40.87
-               ETOT = 0.
-               EFTOT = 0.
-               PPTAIL = PWTAIL(1)
-               ETAIL  = 1. / (PPTAIL * (1. + PPTAIL * (FRINTH-1.)))
-               PPTAIL = PWTAIL(1) - 1.
-               EFTAIL = 1. / (PPTAIL * (1. + PPTAIL * (FRINTH-1.)))
-               DO ID=1, MDC
-                  THETA = SPCDIR(ID,1) + ALCQ
-                  UXD = UXLOC*COS(THETA) + UYLOC*SIN(THETA)
-                  DO IS = 1, MSC
-                     OMEG = SPCSIG(IS) + WK(IS) * UXD
-                     OMEG1P = OMEG ** (-1.)
-                     EADD = OMEG1P * FRINTF * SPCSIG(IS)**2 * ACLOC(ID,IS)
-                     ETOT = ETOT + EADD
-                     EFTOT = EFTOT + EADD * OMEG
-                  ENDDO
-                  IF (MSC .GT. 3) THEN
-!                  contribution of tail to total energy density
-                     EADD = OMEG1P * SPCSIG(MSC)**2 * ACLOC(ID,MSC)
-                     ETOT = ETOT + ETAIL * EADD
-                     EFTOT = EFTOT + EFTAIL * OMEG * EADD
-                  ENDIF
-               ENDDO
-            ELSE
-!             integration over [fmin,fmax]                                40.87
-               FMIN = PI2*OUTPAR(34)
-               FMAX = PI2*OUTPAR(49)
-               ECS  = 1.
-               ETOT =SwanIntgratSpc(-1., FMIN, FMAX, SPCSIG, SPCDIR(1,1), &
-                  WK , ECS , UXLOC, UYLOC, ACLOC      , &
-                  2  )
-               EFTOT=SwanIntgratSpc( 0., FMIN, FMAX, SPCSIG, SPCDIR(1,1), &
-                  WK , ECS , UXLOC, UYLOC, ACLOC      , &
-                  2  )
-            ENDIF
-            IF (EFTOT.GT.0.) THEN
-               TPER = 2.*PI * ETOT / EFTOT
-               VOQ(IP,VOQR(IVTYPE)) = TPER
-            ELSE
-               VOQ(IP,VOQR(IVTYPE)) = OVEXCV(IVTYPE)
-            ENDIF
-         ENDIF
-
-!       Benjamin-Feir Index (BFI)                                         40.64
-
-         IVTYPE = 59
-         IF (OQPROC(IVTYPE)) THEN
-            STPNS = VOQ(IP,VOQR(18))
-            QP    = VOQ(IP,VOQR(58))
-            IF ( STPNS.NE.OVEXCV(18) .AND. QP.NE.OVEXCV(58) ) THEN
-               VOQ(IP,VOQR(IVTYPE)) = SQRT(PI2)*STPNS*QP
-            ELSE
-               VOQ(IP,VOQR(IVTYPE)) = OVEXCV(IVTYPE)
-            ENDIF
-         ENDIF
-
-!       peak wave length                                                  41.15
-
-         IVTYPE = 71
-         IF (OQPROC(IVTYPE)) THEN
-            EMAX = 0.
-            ISIGM = -1
-            DO IS = 1, MSC
-               ETD = 0.
-               DO ID = 1, MDC
-                  ETD = ETD + WK(IS)*ACLOC(ID,IS)*DDIR
-               ENDDO
-               IF (ETD.GT.EMAX) THEN
-                  EMAX  = ETD
-                  ISIGM = IS
-               ENDIF
-            ENDDO
-            IF (ISIGM.GT.0) THEN
-               VOQ(IP,VOQR(IVTYPE)) = 2.*PI/WK(ISIGM)
-            ELSE
-               VOQ(IP,VOQR(IVTYPE)) = OVEXCV(IVTYPE)
-            ENDIF
-         ENDIF
-
-!       partitioning output according to Hanson and Phillips (2001)
-
-         IF ( DO_PART ) THEN
-            XPT = 0.
-!         compute wind parameters, for partitioning routine               41.62
-            UABS = SQRT(VOQ(IP,VOQR(26))**2+VOQ(IP,VOQR(26)+1)**2)
-            UDIR = ATAN2(VOQ(IP,VOQR(26)+1),VOQ(IP,VOQR(26)))*180./PI
-!          IF (UDIR.LT.360.) UDIR = UDIR + 360.                            41.62   !Check the computation of UDIR. does this work only if comp is NAUT??
-!
-!         compute partitioning and integral parameters per partition      41.62
-            CALL SWPART_ACLOC (ACLOC, UABS, UDIR, VOQ(IP,VOQR(4)), &
-               WK, SPCSIG, SPCDIR, NP, XPT, DIMXPT)
-
-!         requested number of swells
-            NOSWLL = INT(OUTPAR(51))
-            IF (OQPROC(100)) VOQ(IP,VOQR(100:100+NOSWLL)) = 0.
-            IF (OQPROC(110)) VOQ(IP,VOQR(110:110+NOSWLL)) = 0.
-            IF (OQPROC(120)) VOQ(IP,VOQR(120:120+NOSWLL)) = 0.
-            IF (OQPROC(130)) VOQ(IP,VOQR(130:130+NOSWLL)) = 0.
-            IF (OQPROC(140)) VOQ(IP,VOQR(140:140+NOSWLL)) = 0.
-            IF (OQPROC(150)) VOQ(IP,VOQR(150:150+NOSWLL)) = 0.
-            IF (OQPROC(160)) VOQ(IP,VOQR(160:160+NOSWLL)) = 0.
-
-!         limit number of partitions in output to 10                      41.62
-            NP = MIN(NP,10)
-            IF (NP.GT.0) THEN
-               IF (OQPROC(171)) VOQ(IP,VOQR(171)) = NINT(REAL(NP))
-               IF (OQPROC(100)) THEN
-!              XPT(:,0) are values for the total wave field, not required 41.62
-                  ! wind sea partition                                       41.72
-                  IF ( (XPT(6,1).GE.WSCUT).AND.(XPT(1,1).GE.0.) ) THEN
-                     VOQ(IP,VOQR(100)) = XPT(1,1)
-                  ELSE
-                     VOQ(IP,VOQR(100)) = 0.
-                  ENDIF
-                  ! swell partitions                                         41.72
-                  DO IPT = 1, NOSWLL
-                     IPTSW = IPT
-                     ! swell index starts at 2 if there is wind sea          41.72
-                     IF (XPT(6,1) .GE. WSCUT) IPTSW = IPT+1
-                     IF ( XPT(1,IPTSW).GE.0. ) THEN
-                        VOQ(IP,VOQR(100+IPT)) = XPT(1,IPTSW)
-                     ELSE
-                        VOQ(IP,VOQR(100+IPT)) = 0.
-                     ENDIF
-                  ENDDO
-               ENDIF
-               IF (OQPROC(110)) THEN
-                  IF ( XPT(6,1).GE.WSCUT ) THEN
-                     VOQ(IP,VOQR(110)) = XPT(2,1)
-                  ENDIF
-                  DO IPT = 1, NOSWLL
-                     IPTSW = IPT
-                     IF (XPT(6,1) .GE. WSCUT) IPTSW = IPT+1
-                     VOQ(IP,VOQR(110+IPT)) = XPT(2,IPTSW)
-                  ENDDO
-               ENDIF
-               IF (OQPROC(120)) THEN
-                  IF ( XPT(6,1).GE.WSCUT ) THEN
-                     VOQ(IP,VOQR(120)) = XPT(3,1)
-                  ENDIF
-                  DO IPT = 1, NOSWLL
-                     IPTSW = IPT
-                     IF (XPT(6,1) .GE. WSCUT) IPTSW = IPT+1
-                     VOQ(IP,VOQR(120+IPT)) = XPT(3,IPTSW)
-                  ENDDO
-               ENDIF
-               IF (OQPROC(130)) THEN
-                  IF ( XPT(6,1).GE.WSCUT ) THEN
-                     VOQ(IP,VOQR(130)) = XPT(4,1)
-                  ENDIF
-                  DO IPT = 1, NOSWLL
-                     IPTSW = IPT
-                     IF (XPT(6,1) .GE. WSCUT) IPTSW = IPT+1
-                     VOQ(IP,VOQR(130+IPT)) = XPT(4,IPTSW)
-                  ENDDO
-               ENDIF
-               IF (OQPROC(140)) THEN
-                  IF ( XPT(6,1).GE.WSCUT ) THEN
-                     VOQ(IP,VOQR(140)) = XPT(5,1)
-                  ENDIF
-                  DO IPT = 1, NOSWLL
-                     IPTSW = IPT
-                     IF (XPT(6,1) .GE. WSCUT) IPTSW = IPT+1
-                     VOQ(IP,VOQR(140+IPT)) = XPT(5,IPTSW)
-                  ENDDO
-               ENDIF
-               IF (OQPROC(150)) THEN
-                  IF ( XPT(6,1).GE.WSCUT ) THEN
-                     VOQ(IP,VOQR(150)) = XPT(6,1)
-                  ENDIF
-                  DO IPT = 1, NOSWLL
-                     IPTSW = IPT
-                     IF (XPT(6,1) .GE. WSCUT) IPTSW = IPT+1
-                     VOQ(IP,VOQR(150+IPT)) = XPT(6,IPTSW)
-                  ENDDO
-               ENDIF
-               IF (OQPROC(160)) THEN
-                  IF ( XPT(6,1).GE.WSCUT ) THEN
-                     VOQ(IP,VOQR(160)) = XPT(7,1)
-                  ENDIF
-                  DO IPT = 1, NOSWLL
-                     IPTSW = IPT
-                     IF (XPT(6,1) .GE. WSCUT) IPTSW = IPT+1
-                     VOQ(IP,VOQR(160+IPT)) = XPT(7,IPTSW)
-                  ENDDO
-               ENDIF
-            ENDIF
-         ENDIF
-
-         VALID_OUTPUT = .TRUE.
-      END BLOCK point_output
+            VALID_OUTPUT = .TRUE.
+         END BLOCK point_output
 
 !       points on land: assign exception value
 
-      IF (.NOT. VALID_OUTPUT) THEN
-         do II = 1, NVOTP
-            IVTYPE = IVOTP(II)
-            IF (OQPROC(IVTYPE)) THEN
-               VOQ(IP,VOQR(IVTYPE)) = OVEXCV(IVTYPE)
-               IF (OVSVTY(IVTYPE).EQ.3) THEN
-                  VOQ(IP,VOQR(IVTYPE)+1) = OVEXCV(IVTYPE)
+         IF (.NOT. VALID_OUTPUT) THEN
+            do II = 1, NVOTP
+               IVTYPE = IVOTP(II)
+               IF (OQPROC(IVTYPE)) THEN
+                  VOQ(IP,VOQR(IVTYPE)) = OVEXCV(IVTYPE)
+                  IF (OVSVTY(IVTYPE).EQ.3) THEN
+                     VOQ(IP,VOQR(IVTYPE)+1) = OVEXCV(IVTYPE)
+                  ENDIF
                ENDIF
-            ENDIF
-         end do
-      END IF
-   end do
-   !$OMP END DO
-   IF (ALLOCATED(XPT)) DEALLOCATE(XPT)
-   IF (ALLOCATED(FLOC)) DEALLOCATE(FLOC)
+            end do
+         END IF
+      end do
+      !$OMP END DO
+      IF (DO_PART) CALL SWPART_WS_FREE (PART_WS)
+      IF (ALLOCATED(E_IS)) DEALLOCATE(E_IS)
+      IF (ALLOCATED(EAD_DIR)) DEALLOCATE(EAD_DIR)
+      IF (ALLOCATED(XPT)) DEALLOCATE(XPT)
+      IF (ALLOCATED(FLOC)) DEALLOCATE(FLOC)
+   END BLOCK omp_part_ws
    !$OMP END PARALLEL
 
    IF (ALLOCATED(FLUX)) DEALLOCATE(FLUX)
@@ -4818,6 +5001,9 @@ SUBROUTINE SWOEXF (MIP      ,XC       ,YC       ,VOQR     , &
    USE swan_test_output
    USE swan_spherical_geometry
    USE M_PARALL
+   USE swan_physics_selection, ONLY: IMUD
+   USE m_propcache, ONLY: prop_cache_valid, prop_imud_cached, &
+      prop_grav_cached, prop_kwave, prop_cgo, prop_dep
 
    IMPLICIT NONE(TYPE, EXTERNAL)
 
@@ -5000,11 +5186,14 @@ SUBROUTINE SWOEXF (MIP      ,XC       ,YC       ,VOQR     , &
       DDY, DIX, DIY,DJX, DJY, DS2, DXI, DXJ, DYI, DYJ, DEP, &
       DEPLOC, FX,FY, FXADD, FYADD, NAX, NAY, RRDI, RRDJ, &
       SIG, SXLO, SXUP, SYLO, SYUP, CSLAT
+   REAL        ROOT_DG, SND, WK_IS, NE_IS, FAC1, FAC2, FAC3, KND
+   REAL        SIG2, W_I_X, W_J_X, W_I_Y, W_J_Y, W_DX, W_DY, W_AC_X, W_AC_Y
+   REAL, ALLOCATABLE :: S_NAX(:), S_NAY(:), S_ACWX(:), S_ACWY(:)
    INTEGER, SAVE :: IENT = 0
    INTEGER     ID, IND1, IND2, IND3, IND4, IND5, IND6, IND7, &
       IND8, IND9, IP, IS, IVTYPE, JX, JXLO, JXUP, JY, &
       JYLO, JYUP
-   LOGICAL     ONX, ONY, VALID_FORCE
+   LOGICAL     ONX, ONY, VALID_FORCE, USE_PROPCACHE, CACHE_HIT
 
 !  7. Common blocks used
 !
@@ -5072,15 +5261,30 @@ SUBROUTINE SWOEXF (MIP      ,XC       ,YC       ,VOQR     , &
 
 !     loop over all output points
 
-   !$OMP PARALLEL DO DEFAULT(SHARED) &
-      !$OMP PRIVATE(WK, CG, NE, NED, ACWAV, ACWI, ACWJ, ACWX, ACWY, DDET, DDI, &
+   USE_PROPCACHE = prop_cache_valid .AND. IMUD.EQ.0 .AND. &
+      prop_imud_cached.EQ.0 .AND. prop_grav_cached.EQ.GRAV .AND. &
+      ALLOCATED(prop_kwave) .AND. ALLOCATED(prop_cgo) .AND. &
+      ALLOCATED(prop_dep)
+   IF (USE_PROPCACHE) THEN
+      USE_PROPCACHE = (SIZE(prop_kwave, 1).EQ.MSC .AND. &
+         SIZE(prop_kwave, 2).EQ.MCGRD .AND. &
+         SIZE(prop_cgo, 1).EQ.MSC .AND. SIZE(prop_cgo, 2).EQ.MCGRD .AND. &
+         SIZE(prop_dep).EQ.MCGRD)
+   ENDIF
+
+   !$OMP PARALLEL DEFAULT(SHARED) &
+      !$OMP PRIVATE(WK, CG, NE, NED, S_NAX, S_NAY, S_ACWX, S_ACWY, &
+      !$OMP ACWAV, ACWI, ACWJ, ACWX, ACWY, DDET, DDI, &
       !$OMP DDJ, DDX, DDY, DIX, DIY, DJX, DJY, DS2, DXI, DXJ, DYI, DYJ, &
       !$OMP DEP, DEPLOC, FX, FY, FXADD, FYADD, NAX, NAY, RRDI, RRDJ, &
-      !$OMP SIG, SXLO, SXUP, SYLO, SYUP, CSLAT, ID, IND1, IND2, IND3, &
+      !$OMP SIG, SIG2, SXLO, SXUP, SYLO, SYUP, CSLAT, ID, IND1, IND2, IND3, &
       !$OMP IND4, IND5, IND6, IND7, IND8, IND9, IP, IS, JX, JXLO, JXUP, &
-      !$OMP JY, JYLO, JYUP, ONX, ONY, VALID_FORCE) &
-      !$OMP SCHEDULE(DYNAMIC, 64) &
+      !$OMP JY, JYLO, JYUP, ONX, ONY, VALID_FORCE, CACHE_HIT, &
+      !$OMP ROOT_DG, SND, WK_IS, NE_IS, FAC1, FAC2, FAC3, KND, &
+      !$OMP W_I_X, W_J_X, W_I_Y, W_J_Y, W_DX, W_DY, W_AC_X, W_AC_Y) &
       !$OMP IF(MIP.GE.64 .AND. .NOT.LTRACE .AND. ITEST.LT.80 .AND. IOUTES.LT.20)
+   ALLOCATE(S_NAX(MDC), S_NAY(MDC), S_ACWX(MDC), S_ACWY(MDC))
+   !$OMP DO SCHEDULE(DYNAMIC, 64)
    do IP=1,MIP
       VALID_FORCE = .FALSE.
       force_point: BLOCK
@@ -5288,7 +5492,35 @@ SUBROUTINE SWOEXF (MIP      ,XC       ,YC       ,VOQR     , &
 !       compute NE and NED
 
          DEPLOC = VOQ(IP,VOQR(4))
-         CALL KSCIP1 (MSC, SPCSIG, DEPLOC, WK, CG, NE, NED)
+         CACHE_HIT = .FALSE.
+         IF (USE_PROPCACHE .AND. ONX .AND. ONY .AND. IND9.GT.1) THEN
+            IF (DEPLOC.EQ.prop_dep(IND9)) THEN
+               CACHE_HIT = .TRUE.
+               ROOT_DG = SQRT(DEPLOC / GRAV)
+               DO IS = 1, MSC
+                  SND = SPCSIG(IS) * ROOT_DG
+                  IF (SND .GE. 2.5) THEN
+                     NE(IS)  = 0.5
+                     NED(IS) = 0.
+                  ELSE IF (SND .LT. 1.E-6) THEN
+                     NE(IS)  = 1.0
+                     NED(IS) = 0.
+                  ELSE
+                     WK_IS   = prop_kwave(IS, IND9)
+                     NE_IS   = prop_cgo(IS, IND9) * WK_IS / SPCSIG(IS)
+                     NE(IS)  = NE_IS
+                     FAC1    = 2. * NE_IS - 1.
+                     KND     = WK_IS * DEPLOC
+                     FAC2    = (SND * SND) / KND
+                     FAC3    = 2. * FAC2 / (1. + FAC2 * FAC2)
+                     FAC2    = -WK_IS * FAC1 / (2. * DEPLOC * NE_IS)
+                     NED(IS) = FAC1 * (0.5 / DEPLOC - WK_IS / FAC3 + &
+                        FAC2 * (0.5 / WK_IS - DEPLOC / FAC3))
+                  END IF
+               END DO
+            ENDIF
+         ENDIF
+         IF (.NOT.CACHE_HIT) CALL KSCIP1 (MSC, SPCSIG, DEPLOC, WK, CG, NE, NED)
          IF (ITEST.GE.100 .OR. IOUTES .GE. 20) THEN
             WRITE (PRTEST, "(' depth & gradient ', 4(1X,F9.4))")  DEPLOC, DDX, DDY
             do IS = 1, MIN(MSC,20)
@@ -5298,24 +5530,40 @@ SUBROUTINE SWOEXF (MIP      ,XC       ,YC       ,VOQR     , &
          ENDIF
 
          IF (ONX .AND. ONY) THEN
-            do ID  = 1, MDC
-               do IS = 1, MSC
-                  SIG = SPCSIG(IS)
-                  ACWAV = AC2(ID,IS,IND9)
-                  ACWI  = RRDI * (AC2(ID,IS,IND6) - AC2(ID,IS,IND5))
-                  ACWJ  = RRDJ * (AC2(ID,IS,IND8) - AC2(ID,IS,IND7))
-                  ACWX  = ACWI*DIX + ACWJ*DJX
-                  ACWY  = ACWI*DIY + ACWJ*DJY
-                  NAX   = NE(IS) * ACWX + NED(IS) * DDX * ACWAV
-                  NAY   = NE(IS) * ACWY + NED(IS) * DDY * ACWAV
-                  FXADD = - ( (SPCDIR(ID,4) + 1.) * NAX - 0.5 * ACWX + &
-                     SPCDIR(ID,5) * NAY ) * SIG
-                  FYADD = - ( (SPCDIR(ID,6) + 1.) * NAY - 0.5 * ACWY + &
-                     SPCDIR(ID,5) * NAX ) * SIG
-                  FX = FX + SIG * FXADD
-                  FY = FY + SIG * FYADD
-               end do
-            end do
+            S_NAX  = 0.
+            S_NAY  = 0.
+            S_ACWX = 0.
+            S_ACWY = 0.
+            DO IS = 1, MSC
+               SIG2   = SPCSIG(IS) * SPCSIG(IS)
+               W_I_X  = SIG2 * RRDI * DIX
+               W_J_X  = SIG2 * RRDJ * DJX
+               W_I_Y  = SIG2 * RRDI * DIY
+               W_J_Y  = SIG2 * RRDJ * DJY
+               W_AC_X = NE(IS)
+               W_AC_Y = NE(IS)
+               W_DX   = SIG2 * NED(IS) * DDX
+               W_DY   = SIG2 * NED(IS) * DDY
+               !$OMP SIMD
+               DO ID = 1, MDC
+                  ACWI       = AC2(ID,IS,IND6) - AC2(ID,IS,IND5)
+                  ACWJ       = AC2(ID,IS,IND8) - AC2(ID,IS,IND7)
+                  ACWX       = ACWI*W_I_X + ACWJ*W_J_X
+                  ACWY       = ACWI*W_I_Y + ACWJ*W_J_Y
+                  ACWAV      = AC2(ID,IS,IND9)
+                  S_ACWX(ID) = S_ACWX(ID) + ACWX
+                  S_ACWY(ID) = S_ACWY(ID) + ACWY
+                  S_NAX(ID)  = S_NAX(ID)  + W_AC_X*ACWX + W_DX*ACWAV
+                  S_NAY(ID)  = S_NAY(ID)  + W_AC_Y*ACWY + W_DY*ACWAV
+               END DO
+            END DO
+            !$OMP SIMD REDUCTION(+:FX, FY)
+            DO ID = 1, MDC
+               FX = FX - ((SPCDIR(ID,4) + 1.) * S_NAX(ID) - 0.5 * S_ACWX(ID) + &
+                  SPCDIR(ID,5) * S_NAY(ID))
+               FY = FY - ((SPCDIR(ID,6) + 1.) * S_NAY(ID) - 0.5 * S_ACWY(ID) + &
+                  SPCDIR(ID,5) * S_NAX(ID))
+            END DO
          ELSE
             do ID  = 1, MDC
                do IS = 1, MSC
@@ -5401,7 +5649,9 @@ SUBROUTINE SWOEXF (MIP      ,XC       ,YC       ,VOQR     , &
       END IF
 
    end do
-   !$OMP END PARALLEL DO
+   !$OMP END DO
+   DEALLOCATE(S_NAX, S_NAY, S_ACWX, S_ACWY)
+   !$OMP END PARALLEL
 
    RETURN
 !     end of subroutine SWOEXF
