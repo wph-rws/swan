@@ -19,6 +19,7 @@ program test_lta_conservation
    use swan_spectral_grid, only: MSC, MDC, DDIR, FRINTF, FULCIR, &
                                  spectral_window_t
    use swan_computational_grid, only: MCGRD
+   use swan_computational_grid_kind, only: OPTG
    use swan_physics_selection, only: ITRIAD, PTRIAD, LTA_CONSERVE, MREDS
    use swan_physical_settings, only: GRAV, DEPMIN
    use swan_diagnostics_level, only: ITEST, LTRACE
@@ -31,12 +32,14 @@ program test_lta_conservation
    real, parameter :: fmin = 0.04, fmax = 1.2, fpeak = 0.1, depth = 5.0
 
    type(triad_state_t) :: triads
+   type(triad_state_t) :: unstructured_triads
    type(spectral_window_t) :: window
    integer, target :: idcmin(nfreq), idcmax(nfreq), iscmin(ndir), iscmax(ndir)
    real :: spcsig(nfreq), dep2(point), cgo(nfreq, MICMAX)
    real :: ac2(ndir, nfreq, point), ursell(point), biphas(point)
    real :: smebrk, net, gain, loss, net_upstream, gain_upstream, loss_upstream
    integer :: status
+   real :: one_depth(1)
 
    call set_up
    call net_source(.true., net, gain, loss)
@@ -70,6 +73,17 @@ program test_lta_conservation
    call require(net_upstream >= 1.5e-2 * gain_upstream, &
       'the upstream LTA no longer creates energy at the third harmonic; ' // &
       'BF-63 and its test need another look')
+
+!  On an unstructured grid vertex 1 is real. Before the fix FAC3WW started
+!  each point loop at 2, leaving its triad coefficients zero.
+   OPTG = 5
+   MCGRD = 1
+   one_depth = depth
+   call unstructured_triads%resize(ITRIAD, nfreq, 1, 0, status)
+   call require(status == 0, 'could not allocate the unstructured triad state')
+   call FAC3WW(one_depth, spcsig, unstructured_triads)
+   call require(any(abs(unstructured_triads%scaling(:,1,:)) > 0.), &
+      'vertex 1 on an unstructured grid has no triad coefficients')
 
    write (*, '(a)') 'LTA conservation: OK'
 

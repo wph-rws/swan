@@ -3988,6 +3988,7 @@ SUBROUTINE FAC3WW ( DEP, SPCSIG, TRIADS )
    USE swan_physics_selection
    USE swan_physical_settings
    USE swan_computational_grid
+   USE swan_computational_grid_kind, ONLY: OPTG
    USE swan_spectral_grid
    USE swan_math_constants
 
@@ -4194,7 +4195,7 @@ SUBROUTINE FAC3WW ( DEP, SPCSIG, TRIADS )
          PREV_IP = 0
          PREV_DEP = -1.
          !$OMP DO SCHEDULE(STATIC)
-         DO IP = 2, MCGRD
+         DO IP = MERGE(1, 2, OPTG.EQ.5), MCGRD
 
             DEPLOC = DEP(IP)
 
@@ -4337,7 +4338,7 @@ SUBROUTINE FAC3WW ( DEP, SPCSIG, TRIADS )
             PREV_IP = 0
             PREV_DEP = -1.
             !$OMP DO SCHEDULE(STATIC)
-            DO IP = 2, MCGRD
+            DO IP = MERGE(1, 2, OPTG.EQ.5), MCGRD
 
                DEPLOC = DEP(IP)
 
@@ -4512,7 +4513,7 @@ SUBROUTINE FAC3WW ( DEP, SPCSIG, TRIADS )
          PREV_IP = 0
          PREV_DEP = -1.
          !$OMP DO SCHEDULE(STATIC)
-         DO IP = 2, MCGRD
+         DO IP = MERGE(1, 2, OPTG.EQ.5), MCGRD
 
             DEPLOC = DEP(IP)
 
