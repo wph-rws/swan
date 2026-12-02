@@ -50,10 +50,13 @@ module m_propcache
 !  - SWP_FLAG_ALL5_WET: all five centered-difference stencil points lie
 !    inside the grid with DEP1 > DEPMIN and DEP2 > DEPMIN (matches SPROSD's
 !    wet-neighbour guard for frequency shifting CAS under DYNDEP).
-   integer(int16), parameter, public :: SWP_FLAG_FAST_OK  = 1_int16
-   integer(int16), parameter, public :: SWP_FLAG_SKIP     = 2_int16
-   integer(int16), parameter, public :: SWP_FLAG_ALL5_WET = 4_int16
-   integer(int16), parameter, public :: SWP_FLAG_GEOM_OK  = 8_int16
+   integer(int16), parameter, public :: SWP_FLAG_FAST_OK    = 1_int16
+   integer(int16), parameter, public :: SWP_FLAG_SKIP       = 2_int16
+   integer(int16), parameter, public :: SWP_FLAG_ALL5_WET   = 4_int16
+   integer(int16), parameter, public :: SWP_FLAG_GEOM_OK    = 8_int16
+   integer(int16), parameter, public :: SWP_FLAG_SAME_RANGE = 16_int16
+   integer(int16), parameter, public :: SWP_FLAG_NO_SHEAR   = 32_int16
+   integer(int16), parameter, public :: SWP_FLAG_FULL_IS    = 64_int16
 
    logical, public, save :: swp_cache_valid = .false.
    logical, public, save :: swp_refr_valid = .false.
@@ -62,13 +65,18 @@ module m_propcache
    integer, public, save :: swp_cache_msc = -1, swp_cache_mdc = -1
    integer, public, save :: swp_cache_propsc = -1, swp_cache_kspher = -1
    integer, public, save :: swp_cache_irefr = -1, swp_cache_igradk = -1
-   integer, public, save :: swp_cache_numobs = -1
+   integer, public, save :: swp_cache_numobs = -1, swp_cache_icur = -1
    logical, public, save :: swp_cache_ladds = .false.
    logical, public, save :: swp_cache_dyndep = .false.
    logical, public, save :: swp_cache_use_lcton = .false.
    real, public, allocatable, save :: swp_r(:,:,:)
    integer(int32), public, allocatable, save :: swp_kc(:,:,:)
    integer(int16), public, allocatable, save :: swp_win(:,:,:)
+   integer(int16), public, allocatable, save :: swp_idcmin(:,:,:)
+   integer(int16), public, allocatable, save :: swp_idcmax(:,:,:)
+   integer(int16), public, allocatable, save :: swp_isstop(:,:)
+   real, public, allocatable, save :: swp_cur_grad(:,:)
+   real, public, allocatable, save :: swp_ux(:), swp_uy(:)
    real, public, allocatable, save :: swp_cos_lat(:)
    real, public, allocatable, save :: swp_tan_lat_r(:)
    real, public, allocatable, save :: swp_refr(:,:,:)
@@ -92,12 +100,19 @@ subroutine swp_cache_reset()
    swp_cache_irefr = -1
    swp_cache_igradk = -1
    swp_cache_numobs = -1
+   swp_cache_icur = -1
    swp_cache_ladds = .false.
    swp_cache_dyndep = .false.
    swp_cache_use_lcton = .false.
    if (allocated(swp_r))           deallocate(swp_r)
    if (allocated(swp_kc))          deallocate(swp_kc)
    if (allocated(swp_win))         deallocate(swp_win)
+   if (allocated(swp_idcmin))      deallocate(swp_idcmin)
+   if (allocated(swp_idcmax))      deallocate(swp_idcmax)
+   if (allocated(swp_isstop))      deallocate(swp_isstop)
+   if (allocated(swp_cur_grad))    deallocate(swp_cur_grad)
+   if (allocated(swp_ux))          deallocate(swp_ux)
+   if (allocated(swp_uy))          deallocate(swp_uy)
    if (allocated(swp_cos_lat))     deallocate(swp_cos_lat)
    if (allocated(swp_tan_lat_r))   deallocate(swp_tan_lat_r)
    if (allocated(swp_refr))        deallocate(swp_refr)

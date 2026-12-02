@@ -688,6 +688,14 @@ if( BUILD_TESTING )
             ${CMAKE_SOURCE_DIR}/tests/test_test_point_dry_points.py -q
   )
 
+  # Fixed-depth nonstationary current sweep-cache reuse and invalidation.
+  add_test(
+    NAME current_sweep_cache
+    COMMAND ${CMAKE_COMMAND} -E env ${SWAN_PYTEST_ENVIRONMENT}
+            ${Python3_EXECUTABLE} -m pytest
+            ${CMAKE_SOURCE_DIR}/tests/test_current_sweep_cache.py -q
+  )
+
   # A system SIP cannot solve must not be replaced by the direct solution of
   # the fast path in SWSIP (a whole deck; tests/test_swsip_safety.f90 tests
   # the solver on its own).
@@ -721,6 +729,14 @@ if( BUILD_TESTING )
             ${CMAKE_SOURCE_DIR}/tests/test_speed_routes.py -q
   )
   set_tests_properties( speed_routes PROPERTIES RUN_SERIAL TRUE TIMEOUT 300 )
+
+  add_test(
+    NAME current_sweep_routes
+    COMMAND ${CMAKE_COMMAND} -E env ${SWAN_PYTEST_ENVIRONMENT}
+            ${Python3_EXECUTABLE} -m pytest
+            ${CMAKE_SOURCE_DIR}/tests/test_current_sweep_routes.py -q
+  )
+  set_tests_properties( current_sweep_routes PROPERTIES RUN_SERIAL TRUE TIMEOUT 600 )
 
   # SWMAIN sets abrupt underflow, and only the run time shows when that is
   # lost. This shows it in the output: the source terms of a test point hold

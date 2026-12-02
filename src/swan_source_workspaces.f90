@@ -136,7 +136,7 @@ module swan_source_workspaces
 !     stationary run uses second-generation wind (see SWCOMP).
       logical :: wind_valid = .false.
       real :: wind10 = 0., thetaw = 0., fpm = 0., ufric = 0.
-      real :: wx = 0., wy = 0.
+      real :: wx = 0., wy = 0., ux = 0., uy = 0.
       integer :: idwmin = 0, idwmax = 0, iwind = -1, idrag = -1
    end type iteration_cache_t
 
