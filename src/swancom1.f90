@@ -1549,6 +1549,8 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
    ITERATION_CACHE%MEMSINA => MEMSINA
    ITERATION_CACHE%MEMSINB => MEMSINB
    ITERATION_CACHE%wind_valid = .FALSE.
+   ITERATION_CACHE%wind_vec_valid = .FALSE.
+   ITERATION_CACHE%sw_ns_valid = .FALSE.
 !
 !----------------------------------------------------------------------   40.22
 !     Begin allocate private arrays.                                      40.22
@@ -3008,7 +3010,7 @@ SUBROUTINE SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, DT, XIS, SWTSDA, INOCNV, 
       swp_idcmin, swp_idcmax, swp_isstop, swp_cur_grad, swp_cos_lat, &
       swp_is_refr_max, SWP_FLAG_FAST_OK, SWP_FLAG_SKIP, SWP_FLAG_ALL5_WET, &
       SWP_FLAG_SAME_RANGE, SWP_FLAG_NO_SHEAR, SWP_FLAG_FULL_IS
-   USE swan_wind_source, ONLY: WINDP1, WINDP3
+   USE swan_wind_source, ONLY: WINDP1, WINDP1_SWELL_FAST, WINDP3
    USE swan_diagnostics_level
    USE swan_io_units
    USE swan_run_mode
@@ -3535,6 +3537,7 @@ SUBROUTINE SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, DT, XIS, SWTSDA, INOCNV, 
 
    LOGICAL  GROWW(MDC,MSC)    , &
       ANYWND(MDC)
+   LOGICAL :: HAS_ACTION_SUM, COMPUTE_ACTION_SUM, SWELL_VEC_HIT
 
    INTEGER :: ISLMIN(MCGRD), NFLIM(MCGRD), NRSCAL(MCGRD)
 
@@ -4347,6 +4350,7 @@ SUBROUTINE SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, DT, XIS, SWTSDA, INOCNV, 
 
       UFRIC = 1.E-15
       POINT_INTEGRALS%fpm   = 1.E-15
+      HAS_ACTION_SUM = .FALSE.
       IF ( IWIND .GE. 1 ) THEN
 
 !         *** compute the wind speed, mean wind direction, the    ***
@@ -4360,7 +4364,55 @@ SUBROUTINE SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, DT, XIS, SWTSDA, INOCNV, 
 !        point's result whenever those match — including spatially uniform
 !        time-varying wind grids (VARWI=.TRUE. on a 1x1 grid). ANYWND is
 !        thread-private and already holds the matching mask on a cache hit.
-         IF (ITERATION_CACHE%wind_valid .AND. ITERATION_CACHE%iwind.EQ.IWIND .AND. &
+         IF (IDRAG.EQ.3 .AND. IWIND.GE.3 .AND. .NOT.TESTFL .AND. NPTST.EQ.0 .AND. MDC.LE.256) THEN
+            SWELL_VEC_HIT = ITERATION_CACHE%wind_vec_valid .AND. &
+               ITERATION_CACHE%iwind.EQ.IWIND .AND. &
+               ITERATION_CACHE%idrag.EQ.IDRAG .AND. &
+               COMPDA(st_kc(1),JWX2).EQ.ITERATION_CACHE%wx .AND. &
+               COMPDA(st_kc(1),JWY2).EQ.ITERATION_CACHE%wy .AND. &
+               (ICUR.EQ.0 .OR. (COMPDA(st_kc(1),JVX2).EQ.ITERATION_CACHE%ux .AND. &
+               COMPDA(st_kc(1),JVY2).EQ.ITERATION_CACHE%uy))
+            IF (SWELL_VEC_HIT) THEN
+               POINT_INTEGRALS%wind10 = ITERATION_CACHE%wind10
+               THETAW        = ITERATION_CACHE%thetaw
+               WINDOW%IDWMIN = ITERATION_CACHE%idwmin
+               WINDOW%IDWMAX = ITERATION_CACHE%idwmax
+            END IF
+            COMPUTE_ACTION_SUM = .NOT.(ICOND.NE.4 .AND. ITER.EQ.1 .AND. NSTATC.EQ.0)
+            IF (COMPUTE_ACTION_SUM) THEN
+               IF (ALLOCATED(WCAP_WORKSPACE%integral_terms)) THEN
+                  IF (SIZE(WCAP_WORKSPACE%integral_terms,1).NE.MSC) DEALLOCATE(WCAP_WORKSPACE%integral_terms)
+               END IF
+               IF (.NOT.ALLOCATED(WCAP_WORKSPACE%integral_terms)) ALLOCATE(WCAP_WORKSPACE%integral_terms(MSC,13))
+               CALL WINDP1_SWELL_FAST(POINT_INTEGRALS%wind10, THETAW, WINDOW, POINT_INTEGRALS%fpm, UFRIC, &
+                  COMPDA(1,JWX2), COMPDA(1,JWY2), ANYWND, SPCDIR, COMPDA(1,JVX2), COMPDA(1,JVY2), &
+                  SPCSIG, AC2, st_kc(1), SWELL_VEC_HIT, ITERATION_CACHE%sw_ns_valid, &
+                  ITERATION_CACHE%sw_ufric_ns, ITERATION_CACHE%sw_log_utl1, ITERATION_CACHE%sw_log_utl2, &
+                  .TRUE., WCAP_WORKSPACE%integral_terms(:,2))
+               HAS_ACTION_SUM = .TRUE.
+            ELSE
+               CALL WINDP1_SWELL_FAST(POINT_INTEGRALS%wind10, THETAW, WINDOW, POINT_INTEGRALS%fpm, UFRIC, &
+                  COMPDA(1,JWX2), COMPDA(1,JWY2), ANYWND, SPCDIR, COMPDA(1,JVX2), COMPDA(1,JVY2), &
+                  SPCSIG, AC2, st_kc(1), SWELL_VEC_HIT, ITERATION_CACHE%sw_ns_valid, &
+                  ITERATION_CACHE%sw_ufric_ns, ITERATION_CACHE%sw_log_utl1, ITERATION_CACHE%sw_log_utl2, &
+                  .FALSE.)
+            END IF
+            IF (.NOT.SWELL_VEC_HIT) THEN
+               ITERATION_CACHE%wx = COMPDA(st_kc(1),JWX2)
+               ITERATION_CACHE%wy = COMPDA(st_kc(1),JWY2)
+               IF (ICUR.NE.0) THEN
+                  ITERATION_CACHE%ux = COMPDA(st_kc(1),JVX2)
+                  ITERATION_CACHE%uy = COMPDA(st_kc(1),JVY2)
+               END IF
+               ITERATION_CACHE%wind10 = POINT_INTEGRALS%wind10
+               ITERATION_CACHE%thetaw = THETAW
+               ITERATION_CACHE%idwmin = WINDOW%IDWMIN
+               ITERATION_CACHE%idwmax = WINDOW%IDWMAX
+               ITERATION_CACHE%iwind  = IWIND
+               ITERATION_CACHE%idrag  = IDRAG
+               ITERATION_CACHE%wind_vec_valid = .TRUE.
+            END IF
+         ELSE IF (ITERATION_CACHE%wind_valid .AND. ITERATION_CACHE%iwind.EQ.IWIND .AND. &
             ITERATION_CACHE%idrag.EQ.IDRAG .AND. &
             COMPDA(st_kc(1),JWX2).EQ.ITERATION_CACHE%wx .AND. &
             COMPDA(st_kc(1),JWY2).EQ.ITERATION_CACHE%wy .AND. &
@@ -4443,7 +4495,8 @@ SUBROUTINE SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, DT, XIS, SWTSDA, INOCNV, 
                CALL SINTGRL  (SPCDIR, KWAVE, AC2, COMPDA(1,JDP2), POINT_INTEGRALS, RDX, RDY, AC2TOT, &
                      COMPDA(1,JQB), COMPDA(1,JPBOT), COMPDA(1,JBOTLV), COMPDA(1,JGAMMA), SWPDIR, &
                      URMSTOP, WINDOW, TRIADS, SPECTRAL_POWERS%value, WCAP_WORKSPACE, st_kc(1), &
-                     st_kc(2), st_kc(3), st_ix(1), st_iy(1), TESTFL)
+                     st_kc(2), st_kc(3), st_ix(1), st_iy(1), TESTFL, HAS_ACTION_SUM=HAS_ACTION_SUM)
+               HAS_ACTION_SUM = .FALSE.
                IF (timing_enabled) CALL SWTSTO(116)
 
                COMPDA(st_kc(1),JHS) = POINT_INTEGRALS%hs
@@ -6445,7 +6498,8 @@ end subroutine ACTION
 !****************************************************************
 
 SUBROUTINE SINTGRL(SPCDIR, KWAVE, AC2, DEP2, POINT_INTEGRALS, RDX, RDY, AC2TOT, QB, TMBOT, BOTLV, &
-      GAMBR, SWPDIR, URMSTOP, WINDOW, TRIADS, SIGPOW, WCAP_WORKSPACE, IGP, KGRD2, KGRD3, IXCG, IYCG, TESTFL)
+      GAMBR, SWPDIR, URMSTOP, WINDOW, TRIADS, SIGPOW, WCAP_WORKSPACE, IGP, KGRD2, KGRD3, IXCG, IYCG, &
+      TESTFL, HAS_ACTION_SUM)
 
 !****************************************************************
 
@@ -6625,8 +6679,9 @@ SUBROUTINE SINTGRL(SPCDIR, KWAVE, AC2, DEP2, POINT_INTEGRALS, RDX, RDY, AC2TOT, 
 
 !     TESTFL : whether the grid point is a test point
    LOGICAL, INTENT(IN) :: TESTFL
+   LOGICAL, INTENT(IN), OPTIONAL :: HAS_ACTION_SUM
 !     NEED_UB : whether something reads the orbital motion near the bottom
-   LOGICAL :: NEED_UB
+   LOGICAL :: NEED_UB, REUSE_ACTION_SUM
    TYPE(point_integrals_t) :: POINT_INTEGRALS
    TYPE(spectral_window_t) :: WINDOW
    INTEGER, INTENT(IN) :: IGP, KGRD2, KGRD3, IXCG, IYCG
@@ -6779,32 +6834,42 @@ SUBROUTINE SINTGRL(SPCDIR, KWAVE, AC2, DEP2, POINT_INTEGRALS, RDX, RDY, AC2TOT, 
 !     --- calculate total spectral energy
 
       FRINTF_X_DDIR = FRINTF * DDIR
+      REUSE_ACTION_SUM = .FALSE.
+      IF (PRESENT(HAS_ACTION_SUM)) REUSE_ACTION_SUM = HAS_ACTION_SUM
 !     ACTOT_DSIG first holds the action density summed over the
-!     directions. The integrals further down need the same sum, and it
-!     is made again only when the spectrum is reduced in between.
+!     directions. When WINDP1_SWELL_FAST already accumulated that exact
+!     8-partial-sum vector during its IDRAG=3 pass over AC2, reuse it
+!     directly instead of scanning AC2 a second time.
       BLOCK
          INTEGER :: IS, ID, ID8
          REAL :: ACTION_SUM, PART(8)
 
-!        One sum over the directions per frequency, in eight partial sums:
-!        the directions are contiguous in AC2, and an ordered scalar sum
-!        waits for every addition before the next can start. The order of
-!        the additions is written out here, not left to a SIMD reduction,
-!        so that serial, OpenMP and MPI builds give the same sum.
-         ID8 = 8 * (MDC / 8)
-         DO IS = 1, MSC
-            PART = 0.
-            DO ID = 1, ID8, 8
-               PART = PART + AC2(ID:ID+7,IS,IGP)
+         IF (REUSE_ACTION_SUM) THEN
+            !$OMP SIMD
+            DO IS = 1, MSC
+               ETOT_DSIG(IS) = ACTOT_DSIG(IS) * SIGPOW(IS,2) * FRINTF_X_DDIR
             END DO
-            DO ID = ID8 + 1, MDC
-               PART(ID-ID8) = PART(ID-ID8) + AC2(ID,IS,IGP)
+         ELSE
+!           One sum over the directions per frequency, in eight partial sums:
+!           the directions are contiguous in AC2, and an ordered scalar sum
+!           waits for every addition before the next can start. The order of
+!           the additions is written out here, not left to a SIMD reduction,
+!           so that serial, OpenMP and MPI builds give the same sum.
+            ID8 = 8 * (MDC / 8)
+            DO IS = 1, MSC
+               PART = 0.
+               DO ID = 1, ID8, 8
+                  PART = PART + AC2(ID:ID+7,IS,IGP)
+               END DO
+               DO ID = ID8 + 1, MDC
+                  PART(ID-ID8) = PART(ID-ID8) + AC2(ID,IS,IGP)
+               END DO
+               ACTION_SUM = ((PART(1) + PART(5)) + (PART(2) + PART(6))) + &
+                  ((PART(3) + PART(7)) + (PART(4) + PART(8)))
+               ACTOT_DSIG(IS) = ACTION_SUM
+               ETOT_DSIG(IS) = ACTION_SUM * SIGPOW(IS,2) * FRINTF_X_DDIR
             END DO
-            ACTION_SUM = ((PART(1) + PART(5)) + (PART(2) + PART(6))) + &
-               ((PART(3) + PART(7)) + (PART(4) + PART(8)))
-            ACTOT_DSIG(IS) = ACTION_SUM
-            ETOT_DSIG(IS) = ACTION_SUM * SIGPOW(IS,2) * FRINTF_X_DDIR
-         END DO
+         END IF
       END BLOCK
       POINT_INTEGRALS%etot          = SUM(ETOT_DSIG)
 

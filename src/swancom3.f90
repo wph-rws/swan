@@ -30,7 +30,7 @@
 module swan_wind_source
    implicit none(type, external)
    private
-   public :: WNDPAR, WINDP1, WINDP3, SWIND0, SWIND3, SWIND4, SWIND5
+   public :: WNDPAR, WINDP1, WINDP1_SWELL_FAST, WINDP3, SWIND0, SWIND3, SWIND4, SWIND5
 contains
 
 SUBROUTINE WNDPAR (WINDOW, DEP2, WIND10, GENC0, GENC1, THETAW, AC2, KWAVE, IMATRA, IMATDA, SPCSIG, &
@@ -1151,6 +1151,14 @@ SUBROUTINE WINDP1 (WIND10, THETAW, WINDOW, FPM, UFRIC, WX2, WY2, ANYWND, SPCDIR,
          FPM = GRAV / ( 28.0 * UFRIC )
       ELSE IF (IDRAG.EQ.6) THEN
 !          ECMWF drag formulation
+!
+!          UFRIC comes in as 1.E-15: SWOMPU sets it just before it calls
+!          WINDP1, in upstream as well. SURF_ROUGH_ECMWF then always takes
+!          its first branch, the drag that follows from the wind speed
+!          alone. Its second branch, which takes the wave stress from GENC0
+!          and RDFSIN, is never reached. Those two hold what the previous
+!          point of this thread left in them, so they must become values of
+!          the point itself before that branch is ever opened.
          CALL SURF_ROUGH_ECMWF(WIND10, UFRIC, GENC0, SPCSIG, &
             KWAVE, CDRAG, icmax, RDFSIN)
       END IF
@@ -1177,6 +1185,251 @@ SUBROUTINE WINDP1 (WIND10, THETAW, WINDOW, FPM, UFRIC, WX2, WY2, ANYWND, SPCDIR,
    RETURN
 !     end of subroutine WINDP1
 end subroutine WINDP1
+
+!****************************************************************
+!
+subroutine WINDP1_SWELL_FAST (WIND10, THETAW, WINDOW, FPM, UFRIC, WX2, WY2, ANYWND, &
+      SPCDIR, UX2, UY2, SPCSIG, AC2, IGP, VEC_HIT, SW_NS_VALID, SW_UFRIC_NS, &
+      SW_LOG_UTL1, SW_LOG_UTL2, COMPUTE_ACTION_SUM, ACTOT_DSIG)
+!
+!****************************************************************
+!
+!     Fast path for WINDP1 when IDRAG=3 (swell-dependent drag), IWIND>=3,
+!     not a test point and MDC<=256:
+!     - reuses cached wind vector, active direction mask ANYWND, LOG(UTL1/2)
+!       and no-swell UFRIC across points sharing (WX, WY, UX, UY);
+!     - fuses the directional spreading scan over AC2(:,:,IGP) with the
+!       8-partial-sum directional action sum ACTOT_DSIG(1:MSC) that SINTGRL
+!       needs immediately afterwards, reading AC2 once instead of twice;
+!     - avoids power calls in the no-swell band (DSPR <= 30 or >= 80 deg)
+!       and replaces powf with EXP(C * LOG(UTL)) in the transition band.
+
+   USE swan_input_grids
+   USE swan_physics_selection
+   USE swan_physical_settings
+   USE swan_computational_grid
+   USE swan_spectral_grid
+   USE swan_math_constants
+
+   IMPLICIT NONE(TYPE, EXTERNAL)
+
+   TYPE(spectral_window_t), INTENT(INOUT) :: WINDOW
+   INTEGER, INTENT(IN)  :: IGP
+   LOGICAL, INTENT(IN)  :: VEC_HIT, COMPUTE_ACTION_SUM
+   LOGICAL, INTENT(INOUT) :: SW_NS_VALID
+   REAL, INTENT(INOUT)  :: WIND10, THETAW, SW_UFRIC_NS, SW_LOG_UTL1, SW_LOG_UTL2
+   REAL, INTENT(OUT)    :: FPM, UFRIC
+   REAL, INTENT(IN)     :: WX2(MCGRD), WY2(MCGRD), UX2(MCGRD), UY2(MCGRD)
+   REAL, INTENT(IN)     :: SPCDIR(MDC,6), SPCSIG(MSC)
+   REAL, INTENT(IN)     :: AC2(MDC,MSC,MCGRD)
+   LOGICAL, INTENT(INOUT) :: ANYWND(MDC)
+   REAL, INTENT(INOUT), OPTIONAL :: ACTOT_DSIG(MSC)
+
+   REAL, PARAMETER :: UREF1=27.5, NA=1.05, NB=1.25, NC=1.4
+   REAL, PARAMETER :: CA=0.7, CB=1.1, CC=6., NSL1=30., NSH1=80., CS=50.
+   REAL, PARAMETER :: UREF2=54., ND=2.3, NE=10., CD=8.2, CE=2.5
+   REAL, PARAMETER :: NSL2=45., NSH2=55.
+
+   INTEGER :: ID, IS, ID8, HI1, HI2
+   REAL    :: AWX, AWY, RWX, RWY, SDMEAN, UTL1, UTL2
+   REAL    :: A, B, C, D, E, CDRAG, P1, P2
+   REAL    :: ETOTS, EEX, EEY, COSDIR, SINDIR, FAC, DSPR
+   REAL    :: EAD_V(256), SIG2, PART(8), V1, V2, V3, V4, V5, V6, V7, V8
+
+   IF (.NOT.VEC_HIT) THEN
+      IF (VARWI) THEN
+         AWX = WX2(IGP)
+         AWY = WY2(IGP)
+      ELSE
+         AWX = U10 * COS(WDIC)
+         AWY = U10 * SIN(WDIC)
+      END IF
+      IF (ICUR.EQ.0) THEN
+         RWX = AWX
+         RWY = AWY
+      ELSE
+         RWX = AWX - UX2(IGP)
+         RWY = AWY - UY2(IGP)
+      END IF
+      WIND10 = SQRT(RWX*RWX + RWY*RWY)
+      IF (WIND10.GT.0.) THEN
+         THETAW = ATAN2(RWY, RWX)
+         THETAW = MOD(THETAW + PI2, PI2)
+      ELSE
+         THETAW = 0.
+      END IF
+      SDMEAN = 0.5 * (SPCDIR(1,1) + SPCDIR(MDC,1))
+      IF (THETAW.LT.SDMEAN - PI) THETAW = THETAW + PI2
+      IF (THETAW.GT.SDMEAN + PI) THETAW = THETAW - PI2
+
+      IF ((THETAW - 0.5*PI).LE.SPCDIR(1,1)) THEN
+         IF ((THETAW + 1.5*PI).GE.SPCDIR(MDC,1)) THEN
+            WINDOW%IDWMIN = 1
+         ELSE
+            WINDOW%IDWMIN = NINT((THETAW + 1.5*PI - SPCDIR(1,1)) / DDIR) + 1
+         END IF
+      ELSE
+         WINDOW%IDWMIN = NINT((THETAW - 0.5*PI - SPCDIR(1,1)) / DDIR) + 1
+      END IF
+
+      IF ((THETAW + 0.5*PI).GE.SPCDIR(MDC,1)) THEN
+         IF ((THETAW - 1.5*PI).LE.SPCDIR(1,1)) THEN
+            WINDOW%IDWMAX = MDC
+         ELSE
+            WINDOW%IDWMAX = NINT((THETAW - 1.5*PI - SPCDIR(1,1)) / DDIR) + 1
+         END IF
+      ELSE
+         WINDOW%IDWMAX = NINT((THETAW + 0.5*PI - SPCDIR(1,1)) / DDIR) + 1
+      END IF
+      IF (WINDOW%IDWMIN.GT.WINDOW%IDWMAX) WINDOW%IDWMAX = MDC + WINDOW%IDWMAX
+
+      ANYWND(1:MDC) = .FALSE.
+      IF (WINDOW%IDWMIN.GE.1 .AND. WINDOW%IDWMAX.LE.2*MDC) THEN
+         HI1 = MIN(WINDOW%IDWMAX, MDC)
+         DO ID = WINDOW%IDWMIN, HI1
+            ANYWND(ID) = .TRUE.
+         END DO
+         IF (WINDOW%IDWMAX.GT.MDC) THEN
+            HI2 = WINDOW%IDWMAX - MDC
+            DO ID = 1, HI2
+               ANYWND(ID) = .TRUE.
+            END DO
+         END IF
+      ELSE
+         DO ID = WINDOW%IDWMIN, WINDOW%IDWMAX
+            ANYWND(MOD(ID - 1 + MDC, MDC) + 1) = .TRUE.
+         END DO
+      END IF
+
+      UTL1 = WIND10 / UREF1
+      UTL2 = WIND10 / UREF2
+      IF (UTL1.GT.0.) THEN
+         SW_LOG_UTL1 = LOG(UTL1)
+         SW_LOG_UTL2 = LOG(UTL2)
+      ELSE
+         SW_LOG_UTL1 = 0.
+         SW_LOG_UTL2 = 0.
+      END IF
+      SW_NS_VALID = .FALSE.
+   END IF
+
+   EAD_V(1:MDC) = 0.
+   IF (COMPUTE_ACTION_SUM .AND. PRESENT(ACTOT_DSIG)) THEN
+      ID8 = 8 * (MDC / 8)
+      DO IS = 1, MSC
+         SIG2 = SPCSIG(IS) * SPCSIG(IS)
+         PART = 0.
+         DO ID = 1, ID8, 8
+            V1 = AC2(ID,IS,IGP);   V2 = AC2(ID+1,IS,IGP)
+            V3 = AC2(ID+2,IS,IGP); V4 = AC2(ID+3,IS,IGP)
+            V5 = AC2(ID+4,IS,IGP); V6 = AC2(ID+5,IS,IGP)
+            V7 = AC2(ID+6,IS,IGP); V8 = AC2(ID+7,IS,IGP)
+            PART(1) = PART(1) + V1; PART(2) = PART(2) + V2
+            PART(3) = PART(3) + V3; PART(4) = PART(4) + V4
+            PART(5) = PART(5) + V5; PART(6) = PART(6) + V6
+            PART(7) = PART(7) + V7; PART(8) = PART(8) + V8
+            EAD_V(ID)   = EAD_V(ID)   + SIG2 * V1
+            EAD_V(ID+1) = EAD_V(ID+1) + SIG2 * V2
+            EAD_V(ID+2) = EAD_V(ID+2) + SIG2 * V3
+            EAD_V(ID+3) = EAD_V(ID+3) + SIG2 * V4
+            EAD_V(ID+4) = EAD_V(ID+4) + SIG2 * V5
+            EAD_V(ID+5) = EAD_V(ID+5) + SIG2 * V6
+            EAD_V(ID+6) = EAD_V(ID+6) + SIG2 * V7
+            EAD_V(ID+7) = EAD_V(ID+7) + SIG2 * V8
+         END DO
+         DO ID = ID8 + 1, MDC
+            V1 = AC2(ID,IS,IGP)
+            PART(ID-ID8) = PART(ID-ID8) + V1
+            EAD_V(ID)    = EAD_V(ID) + SIG2 * V1
+         END DO
+         ACTOT_DSIG(IS) = ((PART(1) + PART(5)) + (PART(2) + PART(6))) + &
+            ((PART(3) + PART(7)) + (PART(4) + PART(8)))
+      END DO
+   ELSE
+      DO IS = 1, MSC
+         SIG2 = SPCSIG(IS) * SPCSIG(IS)
+         !$OMP SIMD
+         DO ID = 1, MDC
+            EAD_V(ID) = EAD_V(ID) + SIG2 * AC2(ID,IS,IGP)
+         END DO
+      END DO
+   END IF
+
+   ETOTS = 0.
+   EEX   = 0.
+   EEY   = 0.
+   DO ID = 1, MDC
+      ETOTS = ETOTS + EAD_V(ID)
+      EEX   = EEX + EAD_V(ID) * SPCDIR(ID,2)
+      EEY   = EEY + EAD_V(ID) * SPCDIR(ID,3)
+   END DO
+   IF (ETOTS.GT.0.) THEN
+      COSDIR = EEX / ETOTS
+      SINDIR = EEY / ETOTS
+      FAC    = MIN(1., SQRT(COSDIR*COSDIR + SINDIR*SINDIR))
+      DSPR   = SQRT(2. - 2.*FAC) * (180. / PI)
+   ELSE
+      DSPR   = 0.
+   END IF
+
+   IF (WIND10.LE.0.) THEN
+      UFRIC = 1.E-15
+      FPM   = GRAV / (28.0 * UFRIC)
+      RETURN
+   END IF
+
+   IF (DSPR.LE.NSL1 .OR. DSPR.GE.NSH1) THEN
+      IF (.NOT.SW_NS_VALID) THEN
+         P1 = EXP(NC * SW_LOG_UTL1)
+         P2 = EXP(NE * SW_LOG_UTL2)
+         CDRAG = MIN(NA + NB*P1, ND*(1. - P2))
+         CDRAG = MAX(0.7, CDRAG) * 0.001
+         CDRAG = MIN(CDCAP, CDRAG)
+         SW_UFRIC_NS = MAX(1.E-15, SQRT(CDRAG) * WIND10)
+         SW_NS_VALID = .TRUE.
+      END IF
+      UFRIC = SW_UFRIC_NS
+      FPM   = GRAV / (28.0 * UFRIC)
+      RETURN
+   END IF
+
+   IF (DSPR.NE.CS) THEN
+      A = NA; B = NB; C = NC; D = ND; E = NE
+      IF (DSPR.LT.CS) THEN
+         FAC = (DSPR - NSL1) / (CS - NSL1)
+         A = A + FAC * (CA - NA)
+         B = B + FAC * (CB - NB)
+         C = C + FAC * (CC - NC)
+         IF (DSPR.GT.NSL2) THEN
+            FAC = (DSPR - NSL2) / (CS - NSL2)
+            D = D + FAC * (CD - ND)
+            E = E + FAC * (CE - NE)
+         END IF
+      ELSE
+         FAC = (DSPR - NSH1) / (CS - NSH1)
+         A = A + FAC * (CA - NA)
+         B = B + FAC * (CB - NB)
+         C = C + FAC * (CC - NC)
+         IF (DSPR.LT.NSH2) THEN
+            FAC = (DSPR - NSH2) / (CS - NSH2)
+            D = D + FAC * (CD - ND)
+            E = E + FAC * (CE - NE)
+         END IF
+      END IF
+   ELSE
+      A = CA; B = CB; C = CC; D = CD; E = CE
+   END IF
+
+   P1 = EXP(C * SW_LOG_UTL1)
+   P2 = EXP(E * SW_LOG_UTL2)
+   CDRAG = MIN(A + B*P1, D*(1. - P2))
+   CDRAG = MAX(0.7, CDRAG) * 0.001
+   CDRAG = MIN(CDCAP, CDRAG)
+   UFRIC = MAX(1.E-15, SQRT(CDRAG) * WIND10)
+   FPM   = GRAV / (28.0 * UFRIC)
+
+   RETURN
+end subroutine WINDP1_SWELL_FAST
 
 !****************************************************************
 
@@ -2128,7 +2381,7 @@ SUBROUTINE SWIND3 (SPCSIG, THETAW, KWAVE, IMATRA, GENC0, WINDOW, AC2, UFRIC, FPM
 !     cached segments out of the IS loop while keeping identical arithmetic.
    IF (.NOT.TESTFL .AND. .NOT.esmf_coupling_enabled .AND. MDC.LE.256 .AND. WINDOW%same_range) THEN
       BLOCK
-         REAL :: WND_COS(256), SRC_VAL
+         REAL :: WND_COS(256), SRC_VAL, MAX_WND_COS, T1_SIG, A_IS
          INTEGER :: NSEG, ISEG, IDFIRST(2), IDLAST(2)
          LOGICAL :: STORE_GEN, HAS_WND
 
@@ -2156,20 +2409,26 @@ SUBROUTINE SWIND3 (SPCSIG, THETAW, KWAVE, IMATRA, GENC0, WINDOW, AC2, UFRIC, FPM
          ENDIF
          TEMP2 = 28.0 * UFRIC
          STORE_GEN = BUDGET_AT(IGP) .OR. IDRAG.EQ.6
+         MAX_WND_COS = -1.0E10
          DO ISEG = 1, NSEG
-            !$OMP SIMD
+            !$OMP SIMD REDUCTION(MAX:MAX_WND_COS)
             DO ID = IDFIRST(ISEG), IDLAST(ISEG)
                WND_COS(ID) = MERGE(SPCDIR(ID,2)*CTW + SPCDIR(ID,3)*STW, -1.0E10, ANYWND(ID))
+               MAX_WND_COS = MAX(MAX_WND_COS, WND_COS(ID))
             END DO
          END DO
+         IF (MAX_WND_COS.LE.0.) RETURN
          IF (STORE_GEN) THEN
             DO IS = 1, WINDOW%ISSTOP
                SIGMA = SPCSIG(IS)
                TEMP3 = TEMP2 * (KWAVE(IS,1) / SIGMA)
+               IF (TEMP3 * MAX_WND_COS .LE. 1.0) CYCLE
+               T1_SIG = TEMP1 * SIGMA
+               A_IS   = T1_SIG * TEMP3
                DO ISEG = 1, NSEG
                   !$OMP SIMD PRIVATE(SWINEB, SRC_VAL)
                   DO ID = IDFIRST(ISEG), IDLAST(ISEG)
-                     SWINEB = MAX(0., TEMP1 * (TEMP3 * WND_COS(ID) - 1.0) * SIGMA)
+                     SWINEB = MAX(0., A_IS * WND_COS(ID) - T1_SIG)
                      SRC_VAL = SWINEB * AC2(ID,IS,IGP)
                      IMATRA(ID,IS)  = IMATRA(ID,IS)  + SRC_VAL
                      GENC0(ID,IS,1) = GENC0(ID,IS,1) + SRC_VAL
@@ -2180,10 +2439,13 @@ SUBROUTINE SWIND3 (SPCSIG, THETAW, KWAVE, IMATRA, GENC0, WINDOW, AC2, UFRIC, FPM
             DO IS = 1, WINDOW%ISSTOP
                SIGMA = SPCSIG(IS)
                TEMP3 = TEMP2 * (KWAVE(IS,1) / SIGMA)
+               IF (TEMP3 * MAX_WND_COS .LE. 1.0) CYCLE
+               T1_SIG = TEMP1 * SIGMA
+               A_IS   = T1_SIG * TEMP3
                DO ISEG = 1, NSEG
                   !$OMP SIMD PRIVATE(SWINEB)
                   DO ID = IDFIRST(ISEG), IDLAST(ISEG)
-                     SWINEB = MAX(0., TEMP1 * (TEMP3 * WND_COS(ID) - 1.0) * SIGMA)
+                     SWINEB = MAX(0., A_IS * WND_COS(ID) - T1_SIG)
                      IMATRA(ID,IS) = IMATRA(ID,IS) + SWINEB * AC2(ID,IS,IGP)
                   END DO
                END DO
@@ -3363,7 +3625,7 @@ SUBROUTINE SWIND5 (SPCSIG, THETAW, WINDOW, UFRIC, KWAVE, IMATRA, AC2, ANYWND, PL
 !     branching inside the SIMD loop.
    IF (.NOT.TESTFL .AND. .NOT.esmf_coupling_enabled .AND. MDC.LE.256 .AND. WINDOW%same_range) THEN
       BLOCK
-         REAL :: WND_COS(256), SRC_VAL, ICE_FAC
+         REAL :: WND_COS(256), SRC_VAL, ICE_FAC, MAX_WND_COS, SIG_ICE, A_IS, B_IS
          INTEGER :: NSEG, ISEG, IDFIRST(2), IDLAST(2)
          LOGICAL :: STORE_GEN, HAS_WND
 
@@ -3387,22 +3649,29 @@ SUBROUTINE SWIND5 (SPCSIG, THETAW, WINDOW, UFRIC, KWAVE, IMATRA, AC2, ANYWND, PL
          ICE_FAC = 1.
          IF (AICELOC.GT.0.) ICE_FAC = 1. - AICELOC * (1. - ICEWIND)
          STORE_GEN = BUDGET_AT(IGP) .OR. IDRAG.EQ.6
+         MAX_WND_COS = -1.0E10
          DO ISEG = 1, NSEG
-            !$OMP SIMD
+            !$OMP SIMD REDUCTION(MAX:MAX_WND_COS)
             DO ID = IDFIRST(ISEG), IDLAST(ISEG)
                WND_COS(ID) = MERGE(SPCDIR(ID,2)*CTW + SPCDIR(ID,3)*STW, -1.0E10, ANYWND(ID))
+               MAX_WND_COS = MAX(MAX_WND_COS, WND_COS(ID))
             END DO
          END DO
+         IF (MAX_WND_COS.LE.0.) RETURN
          IF (STORE_GEN) THEN
             DO IS = 1, WINDOW%ISSTOP
                SIGMA  = SPCSIG(IS)
                USTAC1 = (UFRIC * KWAVE(IS,1)) / SIGMA
                USTAC2 = USTAC1 * USTAC1
                TEMP3  = COF1 * USTAC2 + COF2 * USTAC1 + COF3
+               IF (TEMP3 * MAX_WND_COS .LE. COF4) CYCLE
+               SIG_ICE = SIGMA * ICE_FAC
+               A_IS    = TEMP3 * SIG_ICE
+               B_IS    = COF4 * SIG_ICE
                DO ISEG = 1, NSEG
                   !$OMP SIMD PRIVATE(SWINEB, SRC_VAL)
                   DO ID = IDFIRST(ISEG), IDLAST(ISEG)
-                     SWINEB  = MAX(0., (TEMP3 * WND_COS(ID) - COF4) * SIGMA) * ICE_FAC
+                     SWINEB  = MAX(0., A_IS * WND_COS(ID) - B_IS)
                      SRC_VAL = SWINEB * AC2(ID,IS,IGP)
                      IMATRA(ID,IS)  = IMATRA(ID,IS)  + SRC_VAL
                      GENC0(ID,IS,1) = GENC0(ID,IS,1) + SRC_VAL
@@ -3415,10 +3684,14 @@ SUBROUTINE SWIND5 (SPCSIG, THETAW, WINDOW, UFRIC, KWAVE, IMATRA, AC2, ANYWND, PL
                USTAC1 = (UFRIC * KWAVE(IS,1)) / SIGMA
                USTAC2 = USTAC1 * USTAC1
                TEMP3  = COF1 * USTAC2 + COF2 * USTAC1 + COF3
+               IF (TEMP3 * MAX_WND_COS .LE. COF4) CYCLE
+               SIG_ICE = SIGMA * ICE_FAC
+               A_IS    = TEMP3 * SIG_ICE
+               B_IS    = COF4 * SIG_ICE
                DO ISEG = 1, NSEG
                   !$OMP SIMD PRIVATE(SWINEB)
                   DO ID = IDFIRST(ISEG), IDLAST(ISEG)
-                     SWINEB = MAX(0., (TEMP3 * WND_COS(ID) - COF4) * SIGMA) * ICE_FAC
+                     SWINEB = MAX(0., A_IS * WND_COS(ID) - B_IS)
                      IMATRA(ID,IS) = IMATRA(ID,IS) + SWINEB * AC2(ID,IS,IGP)
                   END DO
                END DO

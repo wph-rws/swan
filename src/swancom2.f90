@@ -2902,37 +2902,81 @@ SUBROUTINE SWCAP  (SPCDIR, SPCSIG, KWAVE, AC2, WINDOW, ETOT, IMATDA, IMATRA, PLW
          IF (.NOT.TESTFL .AND. WINDOW%ISSTOP.LE.256 .AND. &
             ALLOCATED(WCAP_WORKSPACE%integral_terms)) THEN
             BLOCK
-               REAL :: WCAP_V(256), FAC1_V(256)
-               REAL :: C_K_SIGM10, INV_KM_WAM, INV_BRKD, DDIR_FAC, PW1, PW14
+               REAL :: WCAP_V(256), FAC1_V(256), B_RAT_V(256)
+               REAL :: K_ACT(256), SIG_ACT(256), B_ACT(256), W_ACT(256)
+               INTEGER :: ACT_IS(256), NACT, IA
+               REAL :: C_K_SIGM10, C_K_FAC, INV_KM_WAM, INV_BRKD, B_SCALE, PW1, PW14
                REAL :: K_IS, SIG_IS, B_RAT, FBR_L, P_HALF, FAC1_L, FAC2_L
                LOGICAL :: DO_BUDGET, DO_WCCUR
                C_K_SIGM10 = (PWCAP1 * STP_RATIO_N2) * SIGM_10
                INV_KM_WAM = 1. / KM_WAM
+               C_K_FAC    = C_K_SIGM10 * INV_KM_WAM
                INV_BRKD   = 1. / BRKD
-               DDIR_FAC   = PI2 * DDIR
+               B_SCALE    = DDIR * INV_BRKD
                PW1        = PWCAP(1)
                PW14       = PWCAP(14)
                DO_BUDGET  = BUDGET_AT(IGP)
                DO_WCCUR   = (ICUR.EQ.1 .AND. IWCCUR.EQ.1)
 
 !              Per-frequency whitecapping rate WCAP_V(IS). P_HALF is P/2 from
-!              Alves & Banner (2003), so B_RAT**P_HALF matches (B/Br)**(P/2)
-!              and (FAC2_L/SIG_IS)**(P_HALF - 1.) matches the fallback formula.
-               !$OMP SIMD PRIVATE(K_IS, SIG_IS, EF_IS, B_RAT, FBR_L, P_HALF, FAC1_L, FAC2_L)
-               DO IS = 1, WINDOW%ISSTOP
-                  K_IS   = KWAVE(IS,1)
-                  SIG_IS = SPCSIG(IS)
-                  EF_IS  = WCAP_WORKSPACE%integral_terms(IS,2) * SIG_IS * DDIR_FAC
-                  B_RAT  = ((1. / PI2) * CGO(IS,1) * (K_IS * K_IS * K_IS) * EF_IS) * INV_BRKD
-                  FBR_L  = 0.5 * (1. + TANH(10. * (SQRT(B_RAT) - 1.)))
-                  P_HALF = 0.5 * (3. + TANH(25.76 * (UFRIC * K_IS / SIG_IS - 0.1)))
-                  FAC1_L = B_RAT**P_HALF
-                  FAC2_L = SQRT(GRAV * K_IS)
-                  FAC1_V(IS) = FAC1_L
-                  WCAP_V(IS) = FBR_L * PW1 * FAC1_L * &
-                     ((FAC2_L / SIG_IS)**(P_HALF - 1.)) * FAC2_L + &
-                     (1. - FBR_L) * C_K_SIGM10 * (K_IS * INV_KM_WAM)
-               END DO
+!              Alves & Banner (2003). Without current-induced whitecapping,
+!              FAC1_V is unused, so B_RAT**P_HALF * (FAC2_L/SIG_IS)**(P_HALF-1) * FAC2_L
+!              folds to (B_RAT * (FAC2_L / SIG_IS))**P_HALF * SIG_IS (one power
+!              instead of two), and bins with B_RAT <= 0.01 (where FBR_L = 0
+!              in single precision since 1 + TANH(-9) == 0) skip SQRT, TANH
+!              and the power call altogether.
+               IF (.NOT.DO_WCCUR) THEN
+                  !$OMP SIMD PRIVATE(K_IS, SIG_IS)
+                  DO IS = 1, WINDOW%ISSTOP
+                     K_IS        = KWAVE(IS,1)
+                     SIG_IS      = SPCSIG(IS)
+                     B_RAT_V(IS) = (CGO(IS,1) * (K_IS * K_IS * K_IS) * &
+                        WCAP_WORKSPACE%integral_terms(IS,2) * SIG_IS) * B_SCALE
+                     WCAP_V(IS)  = C_K_FAC * K_IS
+                  END DO
+                  NACT = 0
+                  DO IS = 1, WINDOW%ISSTOP
+                     IF (B_RAT_V(IS).GT.0.01) THEN
+                        NACT = NACT + 1
+                        ACT_IS(NACT)  = IS
+                        K_ACT(NACT)   = KWAVE(IS,1)
+                        SIG_ACT(NACT) = SPCSIG(IS)
+                        B_ACT(NACT)   = B_RAT_V(IS)
+                     END IF
+                  END DO
+                  IF (NACT.GT.0) THEN
+                     !$OMP SIMD PRIVATE(K_IS, SIG_IS, B_RAT, FBR_L, P_HALF, FAC2_L)
+                     DO IA = 1, NACT
+                        K_IS   = K_ACT(IA)
+                        SIG_IS = SIG_ACT(IA)
+                        B_RAT  = B_ACT(IA)
+                        FBR_L  = 0.5 * (1. + TANH(10. * (SQRT(B_RAT) - 1.)))
+                        P_HALF = 0.5 * (3. + TANH(25.76 * (UFRIC * K_IS / SIG_IS - 0.1)))
+                        FAC2_L = SQRT(GRAV * K_IS)
+                        W_ACT(IA) = FBR_L * PW1 * ((B_RAT * (FAC2_L / SIG_IS))**P_HALF) * SIG_IS + &
+                           (1. - FBR_L) * C_K_FAC * K_IS
+                     END DO
+                     DO IA = 1, NACT
+                        WCAP_V(ACT_IS(IA)) = W_ACT(IA)
+                     END DO
+                  END IF
+               ELSE
+                  !$OMP SIMD PRIVATE(K_IS, SIG_IS, B_RAT, FBR_L, P_HALF, FAC1_L, FAC2_L)
+                  DO IS = 1, WINDOW%ISSTOP
+                     K_IS   = KWAVE(IS,1)
+                     SIG_IS = SPCSIG(IS)
+                     B_RAT  = (CGO(IS,1) * (K_IS * K_IS * K_IS) * &
+                        WCAP_WORKSPACE%integral_terms(IS,2) * SIG_IS) * B_SCALE
+                     FBR_L  = 0.5 * (1. + TANH(10. * (SQRT(B_RAT) - 1.)))
+                     P_HALF = 0.5 * (3. + TANH(25.76 * (UFRIC * K_IS / SIG_IS - 0.1)))
+                     FAC1_L = B_RAT**P_HALF
+                     FAC2_L = SQRT(GRAV * K_IS)
+                     FAC1_V(IS) = FAC1_L
+                     WCAP_V(IS) = FBR_L * PW1 * FAC1_L * &
+                        ((FAC2_L / SIG_IS)**(P_HALF - 1.)) * FAC2_L + &
+                        (1. - FBR_L) * C_K_FAC * K_IS
+                  END DO
+               END IF
 
 !              Common case without current-induced whitecapping: every
 !              frequency uses the same precomputed directional segments.
