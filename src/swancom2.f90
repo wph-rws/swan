@@ -560,7 +560,8 @@ SUBROUTINE SBOT (ABRBOT, DEP2, ECOS, ESIN, AC2, IMATDA, KWAVE, SPCSIG, UBOT, UX2
          IF (FACB_READY) THEN
             !$OMP SIMD
             DO IS = 1, IS_BOT_MAX
-               FACB_IS(IS) = CFBOT_S * (SPCSIG(IS)**2 / prop_sinh2(IS,IGP))
+               FACB_IS(IS) = MERGE(0., CFBOT_S * (SPCSIG(IS)**2 / prop_sinh2(IS,IGP)), &
+                  KWAVE(IS,1) * DEP_LOC .GE. 10.)
             END DO
          END IF
 
@@ -569,13 +570,34 @@ SUBROUTINE SBOT (ABRBOT, DEP2, ECOS, ESIN, AC2, IMATDA, KWAVE, SPCSIG, UBOT, UX2
             NSEG = WINDOW%nseg
             IDFIRST = WINDOW%seg_first
             IDLAST = WINDOW%seg_last
-            IF (KEEP_BUDGET) THEN
+            IF (FACB_READY) THEN
+               IF (KEEP_BUDGET) THEN
+                  DO ISEG = 1, NSEG
+                     DO IS = 1, IS_BOT_MAX
+                        FACB = FACB_IS(IS)
+                        !$OMP SIMD
+                        DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                           IMATDA(ID,IS)   = IMATDA(ID,IS)   + FACB
+                           DISSC1(ID,IS,3) = DISSC1(ID,IS,3) + FACB
+                        END DO
+                     END DO
+                  END DO
+               ELSE
+                  DO ISEG = 1, NSEG
+                     DO IS = 1, IS_BOT_MAX
+                        FACB = FACB_IS(IS)
+                        !$OMP SIMD
+                        DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                           IMATDA(ID,IS) = IMATDA(ID,IS) + FACB
+                        END DO
+                     END DO
+                  END DO
+               END IF
+            ELSE IF (KEEP_BUDGET) THEN
                DO IS = 1, IS_BOT_MAX
                   KD = KWAVE(IS,1) * DEP_LOC
                   IF (KD.GE.10.) CYCLE
-                  IF (FACB_READY) THEN
-                     FACB = FACB_IS(IS)
-                  ELSE IF (ALLOCATED(prop_sinh2) .AND. DEP_LOC.GT.DEPMIN) THEN
+                  IF (ALLOCATED(prop_sinh2) .AND. DEP_LOC.GT.DEPMIN) THEN
                      FACB = CFBOT_S * (SPCSIG(IS)**2 / prop_sinh2(IS,IGP))
                   ELSE
                      FACB = CFBOT_S * (SPCSIG(IS) / SINH(KD))**2
@@ -592,9 +614,7 @@ SUBROUTINE SBOT (ABRBOT, DEP2, ECOS, ESIN, AC2, IMATDA, KWAVE, SPCSIG, UBOT, UX2
                DO IS = 1, IS_BOT_MAX
                   KD = KWAVE(IS,1) * DEP_LOC
                   IF (KD.GE.10.) CYCLE
-                  IF (FACB_READY) THEN
-                     FACB = FACB_IS(IS)
-                  ELSE IF (ALLOCATED(prop_sinh2) .AND. DEP_LOC.GT.DEPMIN) THEN
+                  IF (ALLOCATED(prop_sinh2) .AND. DEP_LOC.GT.DEPMIN) THEN
                      FACB = CFBOT_S * (SPCSIG(IS)**2 / prop_sinh2(IS,IGP))
                   ELSE
                      FACB = CFBOT_S * (SPCSIG(IS) / SINH(KD))**2
@@ -2985,9 +3005,9 @@ SUBROUTINE SWCAP  (SPCDIR, SPCSIG, KWAVE, AC2, WINDOW, ETOT, IMATDA, IMATRA, PLW
                   IDFIRST = WINDOW%seg_first
                   IDLAST = WINDOW%seg_last
                   IF (DO_BUDGET) THEN
-                     DO IS = 1, WINDOW%ISSTOP
-                        WCAP_IS = WCAP_V(IS)
-                        DO ISEG = 1, NSEG
+                     DO ISEG = 1, NSEG
+                        DO IS = 1, WINDOW%ISSTOP
+                           WCAP_IS = WCAP_V(IS)
                            !$OMP SIMD
                            DO ID = IDFIRST(ISEG), IDLAST(ISEG)
                               IMATDA(ID,IS)   = IMATDA(ID,IS)   + WCAP_IS
@@ -2996,9 +3016,9 @@ SUBROUTINE SWCAP  (SPCDIR, SPCSIG, KWAVE, AC2, WINDOW, ETOT, IMATDA, IMATRA, PLW
                         END DO
                      END DO
                   ELSE
-                     DO IS = 1, WINDOW%ISSTOP
-                        WCAP_IS = WCAP_V(IS)
-                        DO ISEG = 1, NSEG
+                     DO ISEG = 1, NSEG
+                        DO IS = 1, WINDOW%ISSTOP
+                           WCAP_IS = WCAP_V(IS)
                            !$OMP SIMD
                            DO ID = IDFIRST(ISEG), IDLAST(ISEG)
                               IMATDA(ID,IS) = IMATDA(ID,IS) + WCAP_IS
@@ -3161,9 +3181,9 @@ SUBROUTINE SWCAP  (SPCDIR, SPCSIG, KWAVE, AC2, WINDOW, ETOT, IMATDA, IMATRA, PLW
                IDFIRST = WINDOW%seg_first
                IDLAST = WINDOW%seg_last
                IF (BUDGET_AT(IGP)) THEN
-                  DO IS = 1, WINDOW%ISSTOP
-                     WCAP_IS = WCAP_V(IS)
-                     DO ISEG = 1, NSEG
+                  DO ISEG = 1, NSEG
+                     DO IS = 1, WINDOW%ISSTOP
+                        WCAP_IS = WCAP_V(IS)
                         !$OMP SIMD
                         DO ID = IDFIRST(ISEG), IDLAST(ISEG)
                            IMATDA(ID,IS)   = IMATDA(ID,IS)   + WCAP_IS
@@ -3172,9 +3192,9 @@ SUBROUTINE SWCAP  (SPCDIR, SPCSIG, KWAVE, AC2, WINDOW, ETOT, IMATDA, IMATRA, PLW
                      END DO
                   END DO
                ELSE
-                  DO IS = 1, WINDOW%ISSTOP
-                     WCAP_IS = WCAP_V(IS)
-                     DO ISEG = 1, NSEG
+                  DO ISEG = 1, NSEG
+                     DO IS = 1, WINDOW%ISSTOP
+                        WCAP_IS = WCAP_V(IS)
                         !$OMP SIMD
                         DO ID = IDFIRST(ISEG), IDLAST(ISEG)
                            IMATDA(ID,IS) = IMATDA(ID,IS) + WCAP_IS

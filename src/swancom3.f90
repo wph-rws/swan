@@ -39,6 +39,7 @@ SUBROUTINE WNDPAR (WINDOW, DEP2, WIND10, GENC0, GENC1, THETAW, AC2, KWAVE, IMATR
 !****************************************************************
 
    USE swan_service_interfaces, ONLY: STRACE
+   USE swan_budget_points, ONLY: BUDGET_AT
    USE swan_stencil, ONLY: MICMAX
    USE swan_physics_selection
    USE swan_physical_settings
@@ -428,25 +429,30 @@ SUBROUTINE WNDPAR (WINDOW, DEP2, WIND10, GENC0, GENC1, THETAW, AC2, KWAVE, IMATR
    IF (MDC.LE.256) THEN
       BLOCK
          REAL :: DIRDIS_ARR(256)
-         DO IDDUM = WINDOW%IDWMIN, WINDOW%IDWMAX
-            ID = MOD ( IDDUM - 1 + MDC, MDC ) + 1
-            COSDIF = SPCDIR(ID,2)*CTW + SPCDIR(ID,3)*STW
-            IF ((ITER.EQ.1).AND.(IGEN.EQ.3)) THEN
-               DIRDIS_ARR(ID) = 0.434917 * (MAX(0., COSDIF))**0.6
-            ELSE
-               DIRDIS_ARR(ID) = (2./PI) * COSDIF**2
-            END IF
+         INTEGER :: NSEG_W, ISEG_W, WFIRST(2), WLAST(2)
+         CALL direction_segments(WINDOW%IDWMIN, WINDOW%IDWMAX, NSEG_W, WFIRST, WLAST)
+         DO ISEG_W = 1, NSEG_W
+            DO ID = WFIRST(ISEG_W), WLAST(ISEG_W)
+               COSDIF = SPCDIR(ID,2)*CTW + SPCDIR(ID,3)*STW
+               IF ((ITER.EQ.1).AND.(IGEN.EQ.3)) THEN
+                  DIRDIS_ARR(ID) = 0.434917 * (MAX(0., COSDIF))**0.6
+               ELSE
+                  DIRDIS_ARR(ID) = (2./PI) * COSDIF**2
+               END IF
+            END DO
          END DO
          DO IS = 1, WINDOW%ISSTOP
             TEMP1  = ALPM / ( 2. * KWAVE(IS,1)**3 * CGO(IS,1) )
             ARG2   = MIN ( 2. , SIGPKD / SPCSIG(IS) )
             TEMP2  = EXP ( (-5./4.) * (ARG2*ARG2)**2 )
             ALIM1D = TEMP1 * TEMP2 / SPCSIG(IS)
-            DO IDDUM = WINDOW%IDWMIN, WINDOW%IDWMAX
-               ID = MOD ( IDDUM - 1 + MDC, MDC ) + 1
-               ALIMW(ID,IS) = ALIM1D * DIRDIS_ARR(ID)
-               AC2CEN       = AC2(ID,IS,IGP)
-               GROWW(ID,IS) = ( AC2CEN .LE. ALIMW(ID,IS) )
+            DO ISEG_W = 1, NSEG_W
+               !$OMP SIMD PRIVATE(AC2CEN)
+               DO ID = WFIRST(ISEG_W), WLAST(ISEG_W)
+                  ALIMW(ID,IS) = ALIM1D * DIRDIS_ARR(ID)
+                  AC2CEN       = AC2(ID,IS,IGP)
+                  GROWW(ID,IS) = ( AC2CEN .LE. ALIMW(ID,IS) )
+               END DO
             END DO
             IF ( TESTFL .AND. ITEST .GE. 10 ) THEN
                WRITE(PRINTF,"(' WNDPAR: IS SPCSIG KWAVE CGO :',I3,3E12.4)") IS, SPCSIG(IS), KWAVE(IS,1), CGO(IS,1)
@@ -497,76 +503,160 @@ SUBROUTINE WNDPAR (WINDOW, DEP2, WIND10, GENC0, GENC1, THETAW, AC2, KWAVE, IMATR
 
    FACTA = PWIND(1) * PI * PWIND(9)**2 * PWIND(11)**2 / GRAV**2
 
-   DO IS = 1, WINDOW%ISSTOP
-      SIGMA   = SPCSIG(IS)
-      SIGTPI  = SIGMA * TWOPI
-      CINV    = KWAVE(IS,1) / SIGMA
-      FACTB = PWIND(2) * PWIND(9) * SIGMA / TWOPI
-      DO IDDUM = WINDOW%IDCMIN(IS), WINDOW%IDCMAX(IS)
-         ID = IDDUM
-         IF (ID.LT.1) ID = ID + MDC
-         IF (ID.GT.MDC) ID = ID - MDC
-         DTHETA = SPCDIR(ID,1) - THETAW
-         COSDIF = SPCDIR(ID,2)*CTW + SPCDIR(ID,3)*STW
-         AC2CEN = AC2(ID,IS,IGP)
+   IF (.NOT.TESTFL .AND. MDC.LE.256 .AND. WINDOW%same_range) THEN
+      BLOCK
+         REAL :: COSDIF_A(256), ADUM_DIR(256), DEN_TAU, SIG_THR, FAC_ICE, W_CINV, TAU_NUM
+         REAL :: ALIM_V, EXP_G, EXP_D, IMP_D, WC_V
+         INTEGER :: NSEG, ISEG, IDFIRST(2), IDLAST(2)
+         LOGICAL :: STORE_GEN, DO_TERM_A
+         NSEG = WINDOW%nseg
+         IDFIRST = WINDOW%seg_first
+         IDLAST = WINDOW%seg_last
+         STORE_GEN = BUDGET_AT(IGP) .OR. IDRAG.EQ.6
+         DEN_TAU = PWIND(4) * GRAV * TWOPI**2
+         SIG_THR = 0.7 * SIGPKD
+         FAC_ICE = MERGE(FACTOR_ON_SIN, 1., AICELOC.GT.0.)
+         DO ISEG = 1, NSEG
+            !$OMP SIMD PRIVATE(COSDIF, WC_V)
+            DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+               COSDIF = SPCDIR(ID,2)*CTW + SPCDIR(ID,3)*STW
+               COSDIF_A(ID) = COSDIF
+               WC_V = WIND10 * COSDIF
+               ADUM_DIR(ID) = FACTA * (WC_V * WC_V)**2
+            END DO
+         END DO
+         IF (STORE_GEN) THEN
+            DO ISEG = 1, NSEG
+               DO IS = 1, WINDOW%ISSTOP
+                  SIGMA   = SPCSIG(IS)
+                  SIGTPI  = SIGMA * TWOPI
+                  CINV    = KWAVE(IS,1) / SIGMA
+                  FACTB   = PWIND(2) * PWIND(9) * SIGMA / TWOPI
+                  W_CINV  = WIND10 * CINV
+                  TAU_NUM = SIGMA**2 * WIND10
+                  DO_TERM_A = SIGMA .GE. SIG_THR
+                  !$OMP SIMD PRIVATE(COSDIF, AC2CEN, ADUM, BDUM, TAUINV, ALIM_V, EXP_G, EXP_D, IMP_D, SWIND_EXP, SWIND_IMP)
+                  DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                     COSDIF = COSDIF_A(ID)
+                     AC2CEN = AC2(ID,IS,IGP)
+                     ALIM_V = ALIMW(ID,IS)
+                     ADUM   = MERGE(MAX(0., ADUM_DIR(ID) / SIGTPI), 0., DO_TERM_A)
+                     BDUM   = FACTB * MAX(0., W_CINV * COSDIF - PWIND(3)) * 5.
+                     EXP_G  = ADUM + BDUM * AC2CEN
+                     TAUINV = MERGE(0., (TAU_NUM * ABS(COSDIF)) / DEN_TAU, COSDIF.LT.0.)
+                     IMP_D  = MERGE(TAUINV, 0., AC2CEN.GT.0.)
+                     EXP_D  = IMP_D * ALIM_V
+                     SWIND_EXP = MERGE(EXP_G, EXP_D, GROWW(ID,IS)) * FAC_ICE
+                     SWIND_IMP = MERGE(0., IMP_D, GROWW(ID,IS)) * FAC_ICE
+                     IMATRA(ID,IS)  = IMATRA(ID,IS)  + SWIND_EXP
+                     IMATDA(ID,IS)  = IMATDA(ID,IS)  + SWIND_IMP
+                     GENC0(ID,IS,1) = GENC0(ID,IS,1) + SWIND_EXP
+                     GENC1(ID,IS,1) = GENC1(ID,IS,1) - SWIND_IMP
+                  END DO
+               END DO
+            END DO
+         ELSE
+            DO ISEG = 1, NSEG
+               DO IS = 1, WINDOW%ISSTOP
+                  SIGMA   = SPCSIG(IS)
+                  SIGTPI  = SIGMA * TWOPI
+                  CINV    = KWAVE(IS,1) / SIGMA
+                  FACTB   = PWIND(2) * PWIND(9) * SIGMA / TWOPI
+                  W_CINV  = WIND10 * CINV
+                  TAU_NUM = SIGMA**2 * WIND10
+                  DO_TERM_A = SIGMA .GE. SIG_THR
+                  !$OMP SIMD PRIVATE(COSDIF, AC2CEN, ADUM, BDUM, TAUINV, ALIM_V, EXP_G, EXP_D, IMP_D, SWIND_EXP, SWIND_IMP)
+                  DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                     COSDIF = COSDIF_A(ID)
+                     AC2CEN = AC2(ID,IS,IGP)
+                     ALIM_V = ALIMW(ID,IS)
+                     ADUM   = MERGE(MAX(0., ADUM_DIR(ID) / SIGTPI), 0., DO_TERM_A)
+                     BDUM   = FACTB * MAX(0., W_CINV * COSDIF - PWIND(3)) * 5.
+                     EXP_G  = ADUM + BDUM * AC2CEN
+                     TAUINV = MERGE(0., (TAU_NUM * ABS(COSDIF)) / DEN_TAU, COSDIF.LT.0.)
+                     IMP_D  = MERGE(TAUINV, 0., AC2CEN.GT.0.)
+                     EXP_D  = IMP_D * ALIM_V
+                     SWIND_EXP = MERGE(EXP_G, EXP_D, GROWW(ID,IS)) * FAC_ICE
+                     SWIND_IMP = MERGE(0., IMP_D, GROWW(ID,IS)) * FAC_ICE
+                     IMATRA(ID,IS) = IMATRA(ID,IS) + SWIND_EXP
+                     IMATDA(ID,IS) = IMATDA(ID,IS) + SWIND_IMP
+                  END DO
+               END DO
+            END DO
+         END IF
+      END BLOCK
+   ELSE
+      DO IS = 1, WINDOW%ISSTOP
+         SIGMA   = SPCSIG(IS)
+         SIGTPI  = SIGMA * TWOPI
+         CINV    = KWAVE(IS,1) / SIGMA
+         FACTB = PWIND(2) * PWIND(9) * SIGMA / TWOPI
+         DO IDDUM = WINDOW%IDCMIN(IS), WINDOW%IDCMAX(IS)
+            ID = IDDUM
+            IF (ID.LT.1) ID = ID + MDC
+            IF (ID.GT.MDC) ID = ID - MDC
+            DTHETA = SPCDIR(ID,1) - THETAW
+            COSDIF = SPCDIR(ID,2)*CTW + SPCDIR(ID,3)*STW
+            AC2CEN = AC2(ID,IS,IGP)
 
-         SWIND_EXP = 0.
-         SWIND_IMP = 0.
+            SWIND_EXP = 0.
+            SWIND_IMP = 0.
 
-         IF ( GROWW(ID,IS) ) THEN
+            IF ( GROWW(ID,IS) ) THEN
 !           *** term A ***
-            IF ( SIGMA .GE. ( 0.7 * SIGPKD ) ) THEN
-               ADUM = FACTA * (((WIND10 * COSDIF))*((WIND10 * COSDIF)))**2
-               ADUM = MAX ( 0. , ADUM / SIGTPI )
-            ELSE
-               ADUM = 0.
-            END IF
+               IF ( SIGMA .GE. ( 0.7 * SIGPKD ) ) THEN
+                  ADUM = FACTA * (((WIND10 * COSDIF))*((WIND10 * COSDIF)))**2
+                  ADUM = MAX ( 0. , ADUM / SIGTPI )
+               ELSE
+                  ADUM = 0.
+               END IF
 !           *** term B; Note that BDUM is multiplied with a factor 5 ***
 !           *** as in the DOLPHIN-B model                            ***
 
-            BDUM = MAX( 0., ((WIND10 * CINV) * COSDIF-PWIND(3)))
-            BDUM = FACTB * BDUM * 5.
-            SWIND_EXP = ADUM + BDUM * AC2CEN
+               BDUM = MAX( 0., ((WIND10 * CINV) * COSDIF-PWIND(3)))
+               BDUM = FACTB * BDUM * 5.
+               SWIND_EXP = ADUM + BDUM * AC2CEN
 
-         ELSE IF ( .NOT. GROWW(ID,IS) .AND. AC2CEN .GT. 0. ) THEN
+            ELSE IF ( .NOT. GROWW(ID,IS) .AND. AC2CEN .GT. 0. ) THEN
 
 !           *** for no energy dissipation outside the wind field     ***
 !           *** TAUINV is set equal zero (as in the DOLPHIN-B model) ***
 
-            IF ( COSDIF .LT. 0. ) THEN
-               TAUINV = 0.
-            ELSE
-               TAUINV = ( SIGMA**2 * WIND10 * ABS(COSDIF) ) / &
-                  ( PWIND(4) * GRAV * TWOPI**2 )
-            ENDIF
-            SWIND_EXP = TAUINV * ALIMW(ID,IS)
-            SWIND_IMP = TAUINV
-            ADUM = ALIMW(ID,IS)
-            BDUM = TAUINV
-         END IF
+               IF ( COSDIF .LT. 0. ) THEN
+                  TAUINV = 0.
+               ELSE
+                  TAUINV = ( SIGMA**2 * WIND10 * ABS(COSDIF) ) / &
+                     ( PWIND(4) * GRAV * TWOPI**2 )
+               ENDIF
+               SWIND_EXP = TAUINV * ALIMW(ID,IS)
+               SWIND_IMP = TAUINV
+               ADUM = ALIMW(ID,IS)
+               BDUM = TAUINV
+            END IF
 
-         IF ( AICELOC.GT.0. ) THEN
-            SWIND_EXP = SWIND_EXP * FACTOR_ON_SIN
-            SWIND_IMP = SWIND_IMP * FACTOR_ON_SIN
-         ENDIF
+            IF ( AICELOC.GT.0. ) THEN
+               SWIND_EXP = SWIND_EXP * FACTOR_ON_SIN
+               SWIND_IMP = SWIND_IMP * FACTOR_ON_SIN
+            ENDIF
 
 !         *** store results in IMATDA and IMATRA ***
 
-         IMATRA(ID,IS) = IMATRA(ID,IS) + SWIND_EXP
-         IMATDA(ID,IS) = IMATDA(ID,IS) + SWIND_IMP
-         IF (TESTFL) PLWNDS(ID,IS,IPTST) = SWIND_EXP
-         IF (TESTFL) PLWNDD(ID,IS,IPTST) = -1.*SWIND_IMP
-         GENC0(ID,IS,1) = GENC0(ID,IS,1) + SWIND_EXP
-         GENC1(ID,IS,1) = GENC1(ID,IS,1) - SWIND_IMP
+            IMATRA(ID,IS) = IMATRA(ID,IS) + SWIND_EXP
+            IMATDA(ID,IS) = IMATDA(ID,IS) + SWIND_IMP
+            IF (TESTFL) PLWNDS(ID,IS,IPTST) = SWIND_EXP
+            IF (TESTFL) PLWNDD(ID,IS,IPTST) = -1.*SWIND_IMP
+            GENC0(ID,IS,1) = GENC0(ID,IS,1) + SWIND_EXP
+            GENC1(ID,IS,1) = GENC1(ID,IS,1) - SWIND_IMP
 
 !         *** test output ***
 !
 !         Value of ITEST changed from 10 to 110 to reduce test output     40.13
-         IF ( TESTFL .AND. ITEST .GE. 110 ) THEN
-            WRITE(PRINTF,"(' WNDPAR: IS ID GROWW ADUM BDUM     :', 2I3,2X,L1,2X,2E12.4)") IS, ID, GROWW(ID,IS), ADUM, BDUM
-         END IF
+            IF ( TESTFL .AND. ITEST .GE. 110 ) THEN
+               WRITE(PRINTF,"(' WNDPAR: IS ID GROWW ADUM BDUM     :', 2I3,2X,L1,2X,2E12.4)") IS, ID, GROWW(ID,IS), ADUM, BDUM
+            END IF
+         ENDDO
       ENDDO
-   ENDDO
+   END IF
 
 !     *** test output ***
 !
@@ -2175,9 +2265,9 @@ SUBROUTINE SWIND3 (SPCSIG, THETAW, KWAVE, IMATRA, GENC0, WINDOW, AC2, UFRIC, FPM
 !****************************************************************
 
    USE swan_service_interfaces, ONLY: STRACE
+   USE swan_budget_points, ONLY: BUDGET_AT
    USE swan_stencil, ONLY: MICMAX
    USE swan_physics_selection
-   USE swan_budget_points, ONLY: BUDGET_AT
    USE swan_physical_settings
    USE swan_computational_grid
    USE swan_spectral_grid
@@ -2422,39 +2512,86 @@ SUBROUTINE SWIND3 (SPCSIG, THETAW, KWAVE, IMATRA, GENC0, WINDOW, AC2, UFRIC, FPM
             END DO
          END DO
          IF (MAX_WND_COS.LE.0.) RETURN
-         IF (STORE_GEN) THEN
-            DO IS = 1, WINDOW%ISSTOP
-               SIGMA = SPCSIG(IS)
-               TEMP3 = TEMP2 * (KWAVE(IS,1) / SIGMA)
-               IF (TEMP3 * MAX_WND_COS .LE. 1.0) CYCLE
-               T1_SIG = TEMP1 * SIGMA
-               A_IS   = T1_SIG * TEMP3
-               DO ISEG = 1, NSEG
-                  !$OMP SIMD PRIVATE(SWINEB, SRC_VAL)
-                  DO ID = IDFIRST(ISEG), IDLAST(ISEG)
-                     SWINEB = MAX(0., A_IS * WND_COS(ID) - T1_SIG)
-                     SRC_VAL = SWINEB * AC2(ID,IS,IGP)
-                     IMATRA(ID,IS)  = IMATRA(ID,IS)  + SRC_VAL
-                     GENC0(ID,IS,1) = GENC0(ID,IS,1) + SRC_VAL
+         BLOCK
+            INTEGER :: NACT_IS, ACT_IS(64), IA
+            REAL :: A_IS_V(64), T1_V(64), T2_MAXC
+            IF (WINDOW%ISSTOP.LE.64) THEN
+               T2_MAXC = TEMP2 * MAX_WND_COS
+               NACT_IS = 0
+               DO IS = 1, WINDOW%ISSTOP
+                  SIGMA = SPCSIG(IS)
+                  IF (KWAVE(IS,1) * T2_MAXC .LE. SIGMA) CYCLE
+                  TEMP3 = TEMP2 * (KWAVE(IS,1) / SIGMA)
+                  IF (TEMP3 * MAX_WND_COS .LE. 1.0) CYCLE
+                  NACT_IS = NACT_IS + 1
+                  ACT_IS(NACT_IS) = IS
+                  T1_V(NACT_IS)   = TEMP1 * SIGMA
+                  A_IS_V(NACT_IS) = T1_V(NACT_IS) * TEMP3
+               END DO
+               IF (NACT_IS.EQ.0) RETURN
+               IF (STORE_GEN) THEN
+                  DO ISEG = 1, NSEG
+                     DO IA = 1, NACT_IS
+                        IS = ACT_IS(IA)
+                        T1_SIG = T1_V(IA)
+                        A_IS   = A_IS_V(IA)
+                        !$OMP SIMD PRIVATE(SWINEB, SRC_VAL)
+                        DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                           SWINEB = MAX(0., A_IS * WND_COS(ID) - T1_SIG)
+                           SRC_VAL = SWINEB * AC2(ID,IS,IGP)
+                           IMATRA(ID,IS)  = IMATRA(ID,IS)  + SRC_VAL
+                           GENC0(ID,IS,1) = GENC0(ID,IS,1) + SRC_VAL
+                        END DO
+                     END DO
+                  END DO
+               ELSE
+                  DO ISEG = 1, NSEG
+                     DO IA = 1, NACT_IS
+                        IS = ACT_IS(IA)
+                        T1_SIG = T1_V(IA)
+                        A_IS   = A_IS_V(IA)
+                        !$OMP SIMD PRIVATE(SWINEB)
+                        DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                           SWINEB = MAX(0., A_IS * WND_COS(ID) - T1_SIG)
+                           IMATRA(ID,IS) = IMATRA(ID,IS) + SWINEB * AC2(ID,IS,IGP)
+                        END DO
+                     END DO
+                  END DO
+               END IF
+            ELSE IF (STORE_GEN) THEN
+               DO IS = 1, WINDOW%ISSTOP
+                  SIGMA = SPCSIG(IS)
+                  TEMP3 = TEMP2 * (KWAVE(IS,1) / SIGMA)
+                  IF (TEMP3 * MAX_WND_COS .LE. 1.0) CYCLE
+                  T1_SIG = TEMP1 * SIGMA
+                  A_IS   = T1_SIG * TEMP3
+                  DO ISEG = 1, NSEG
+                     !$OMP SIMD PRIVATE(SWINEB, SRC_VAL)
+                     DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                        SWINEB = MAX(0., A_IS * WND_COS(ID) - T1_SIG)
+                        SRC_VAL = SWINEB * AC2(ID,IS,IGP)
+                        IMATRA(ID,IS)  = IMATRA(ID,IS)  + SRC_VAL
+                        GENC0(ID,IS,1) = GENC0(ID,IS,1) + SRC_VAL
+                     END DO
                   END DO
                END DO
-            END DO
-         ELSE
-            DO IS = 1, WINDOW%ISSTOP
-               SIGMA = SPCSIG(IS)
-               TEMP3 = TEMP2 * (KWAVE(IS,1) / SIGMA)
-               IF (TEMP3 * MAX_WND_COS .LE. 1.0) CYCLE
-               T1_SIG = TEMP1 * SIGMA
-               A_IS   = T1_SIG * TEMP3
-               DO ISEG = 1, NSEG
-                  !$OMP SIMD PRIVATE(SWINEB)
-                  DO ID = IDFIRST(ISEG), IDLAST(ISEG)
-                     SWINEB = MAX(0., A_IS * WND_COS(ID) - T1_SIG)
-                     IMATRA(ID,IS) = IMATRA(ID,IS) + SWINEB * AC2(ID,IS,IGP)
+            ELSE
+               DO IS = 1, WINDOW%ISSTOP
+                  SIGMA = SPCSIG(IS)
+                  TEMP3 = TEMP2 * (KWAVE(IS,1) / SIGMA)
+                  IF (TEMP3 * MAX_WND_COS .LE. 1.0) CYCLE
+                  T1_SIG = TEMP1 * SIGMA
+                  A_IS   = T1_SIG * TEMP3
+                  DO ISEG = 1, NSEG
+                     !$OMP SIMD PRIVATE(SWINEB)
+                     DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                        SWINEB = MAX(0., A_IS * WND_COS(ID) - T1_SIG)
+                        IMATRA(ID,IS) = IMATRA(ID,IS) + SWINEB * AC2(ID,IS,IGP)
+                     END DO
                   END DO
                END DO
-            END DO
-         END IF
+            END IF
+         END BLOCK
       END BLOCK
       RETURN
    END IF

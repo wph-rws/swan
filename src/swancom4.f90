@@ -4815,6 +4815,7 @@ SUBROUTINE SWLTA (AC2, DEP2, CGO, SPCSIG, IMATRA, IMATDA, REDC0, REDC1, WINDOW, 
 !****************************************************************
 
    USE swan_service_interfaces, ONLY: STRACE
+   USE swan_budget_points, ONLY: BUDGET_AT
    USE swan_diagnostics_level
    USE swan_io_units
    USE swan_stencil, ONLY: MICMAX
@@ -5076,153 +5077,330 @@ SUBROUTINE SWLTA (AC2, DEP2, CGO, SPCSIG, IMATRA, IMATDA, REDC0, REDC1, WINDOW, 
 !     --- compute 3 wave-wave interactions
 
       IF ( .NOT.URSELL(IGP).LT.PTRIAD(5) ) THEN
-         BLOCK
-            REAL :: E(MSC), ED(MSC), &
-               SA(MDC,MSC+ISP1(2)), &
-               SA3(MDC,MSC+ISP1(3))
-            E   = 0.
-            ED  = 0.
-            SA  = 0.
-            SA3 = 0.
+         IF (.NOT.TESTFL .AND. MDC.LE.64 .AND. MSC + MAX(ISP1(2), ISP1(3)).LE.64) THEN
+!           Fixed-size stack buffers in (IS, ID) layout eliminate per-point
+!           heap allocation (and Windows heap lock contention), keep SA/SA3
+!           stores unit-stride in frequency, skip SA3 when ITRIAD == 11, and
+!           skip REDC0/REDC1 writes when budgets are not requested at IGP.
+            BLOCK
+               REAL :: E_L(64), ED_L(64), SA_L(64, 64), SA3_L(64, 64)
+               REAL :: STR_G, STR_L, DEN_S
+               INTEGER :: NS2, NS3, ID_S, NSEG_L, ISEG_L, IDFIRST_L(2), IDLAST_L(2)
+               LOGICAL :: DO_BUDGET_L, DO_THIRD
+
+               NS2 = MSC + ISP1(2)
+               NS3 = MSC + ISP1(3)
+               DO_BUDGET_L = BUDGET_AT(IGP)
+               DO_THIRD = (ITRIAD.NE.11)
+               SINBPH = SIN(-BIPH)
+
+               IF ( PTRIAD(8).NE.-1. ) THEN
+                  PWDTH = PTRIAD(8) * PI/180.
+                  IDW = NINT(PWDTH/(2.*DDIR))
+               ELSE
+                  IDW = -1
+               ENDIF
+
+               IF ( IDW.EQ.-1 ) THEN
+                  DO IS = 1, MSC
+                     ED_L(IS) = SUM(AC2(1:MDC,IS,IGP)) * 2.*PI*SPCSIG(IS) * DDIR
+                  END DO
+               ENDIF
+
+               FIRST_FULL = MAX(1, 1 - MIN(ISM1(2,1), ISM1(3,1), ISM1(3,2)))
+               DO II = WINDOW%IDDLOW, WINDOW%IDDTOP
+                  ID = MOD ( II - 1 + MDC , MDC ) + 1
+                  !$OMP SIMD
+                  DO IS = 1, MSC
+                     E_L(IS) = AC2(ID,IS,IGP) * 2. * PI * SPCSIG(IS)
+                  END DO
+                  IF ( IDW.NE.-1 ) THEN
+                     ID1 = II - IDW
+                     ID2 = II + IDW
+                     IF ( .NOT.FULCIR ) THEN
+                        ID1 = MAX(ID1,  1)
+                        ID2 = MIN(ID2,MDC)
+                     ENDIF
+                     ED_L(1:MSC) = 0.
+                     DO IDDUM = ID1, ID2
+                        IDD = MOD( IDDUM - 1 + MDC , MDC ) + 1
+                        !$OMP SIMD
+                        DO IS = 1, MSC
+                           ED_L(IS) = ED_L(IS) + AC2(IDD,IS,IGP)
+                        END DO
+                     ENDDO
+                     !$OMP SIMD
+                     DO IS = 1, MSC
+                        ED_L(IS) = ED_L(IS) * 2. * PI * SPCSIG(IS)
+                     END DO
+                     IF ( IDW.NE.0 ) THEN
+                        !$OMP SIMD
+                        DO IS = 1, MSC
+                           ED_L(IS) = ED_L(IS) * DDIR
+                        END DO
+                     END IF
+                  ENDIF
+
+                  IF (ISMAX.LT.NS2) SA_L(ISMAX+1:NS2, ID) = 0.
+                  IF (DO_THIRD .AND. ISMAX.LT.NS3) SA3_L(ISMAX+1:NS3, ID) = 0.
+
+                  IF (.NOT.DO_THIRD) THEN
+                     DO BAND = 1, 2
+                        IF (BAND.EQ.1) THEN
+                           FIRST = 1
+                           LAST = MIN(ISMAX, FIRST_FULL-1)
+                        ELSE
+                           FIRST = FIRST_FULL
+                           LAST = ISMAX
+                        END IF
+                        !$OMP SIMD PRIVATE(E0, ED0, EM, EDM, FT)
+                        DO IS = FIRST, LAST
+                           E0  = E_L(IS)
+                           ED0 = ED_L(IS)
+                           IF ( BAND.EQ.2 .OR. IS.GT.-ISM1(2,1) ) THEN
+                              EM  = WISM (2,1) * E_L (IS+ISM1(2,1)) + WISM1(2,1) * E_L (IS+ISM (2,1))
+                              EDM = WISM (2,1) * ED_L(IS+ISM1(2,1)) + WISM1(2,1) * ED_L(IS+ISM (2,1))
+                           ELSE
+                              EM  = 0.
+                              EDM = 0.
+                           END IF
+                           FT = TRIADS%scaling(IS,IGP,1) * SINBPH
+                           SA_L(IS,ID) = MAX(0., FT * ( EDM * (EM - E0) - ED0 * EM ))
+                        END DO
+                     END DO
+                  ELSE
+                     DO BAND = 1, 2
+                        IF (BAND.EQ.1) THEN
+                           FIRST = 1
+                           LAST = MIN(ISMAX, FIRST_FULL-1)
+                        ELSE
+                           FIRST = FIRST_FULL
+                           LAST = ISMAX
+                        END IF
+                        !$OMP SIMD PRIVATE(E0, ED0, EM, EDM, EPM, EDPM, FT, EE1, EE2, EE3)
+                        DO IS = FIRST, LAST
+                           E0  = E_L(IS)
+                           ED0 = ED_L(IS)
+                           IF ( BAND.EQ.2 .OR. IS.GT.-ISM1(2,1) ) THEN
+                              EM  = WISM (2,1) * E_L (IS+ISM1(2,1)) + WISM1(2,1) * E_L (IS+ISM (2,1))
+                              EDM = WISM (2,1) * ED_L(IS+ISM1(2,1)) + WISM1(2,1) * ED_L(IS+ISM (2,1))
+                           ELSE
+                              EM  = 0.
+                              EDM = 0.
+                           END IF
+                           FT = TRIADS%scaling(IS,IGP,1) * SINBPH
+                           SA_L(IS,ID) = MAX(0., FT * ( EDM * (EM - E0) - ED0 * EM ))
+                           IF ( BAND.EQ.2 .OR. IS.GT.-ISM1(3,1) ) THEN
+                              EPM  = WISM (3,1) * E_L (IS+ISM1(3,1)) + WISM1(3,1) * E_L (IS+ISM (3,1))
+                              EDPM = WISM (3,1) * ED_L(IS+ISM1(3,1)) + WISM1(3,1) * ED_L(IS+ISM (3,1))
+                           ELSE
+                              EPM  = 0.
+                              EDPM = 0.
+                           END IF
+                           IF ( BAND.EQ.2 .OR. IS.GT.-ISM1(3,2) ) THEN
+                              EM  = WISM (3,2) * E_L (IS+ISM1(3,2)) + WISM1(3,2) * E_L (IS+ISM (3,2))
+                              EDM = WISM (3,2) * ED_L(IS+ISM1(3,2)) + WISM1(3,2) * ED_L(IS+ISM (3,2))
+                           ELSE
+                              EM  = 0.
+                              EDM = 0.
+                           END IF
+                           EE1 = 0.5 * ( EM*EDPM + EDM*EPM )
+                           EE2 = 0.5 * ( E0*EDPM + ED0*EPM )
+                           EE3 = 0.5 * ( EM*ED0  + EDM*E0  )
+                           FT = TRIADS%scaling(IS,IGP,2) * SINBPH
+                           SA3_L(IS,ID) = MAX(0., FT * ( EE1 - EE2 - EE3 ))
+                        END DO
+                     END DO
+                  END IF
+               END DO
+
+               DO IS = 1, WINDOW%ISSTOP
+                  SIGPI = SPCSIG(IS) * 2. * PI
+                  IF (DO_THIRD) CG = CGO(IS,1)
+                  IF (WINDOW%same_range) THEN
+                     NSEG_L = WINDOW%nseg
+                     IDFIRST_L = WINDOW%seg_first
+                     IDLAST_L = WINDOW%seg_last
+                  ELSE
+                     CALL direction_segments(WINDOW%IDCMIN(IS), WINDOW%IDCMAX(IS), NSEG_L, IDFIRST_L, IDLAST_L)
+                  END IF
+                  DO ISEG_L = 1, NSEG_L
+                     !$OMP SIMD PRIVATE(STRI, STR_G, STR_L, DEN_S)
+                     DO ID_S = IDFIRST_L(ISEG_L), IDLAST_L(ISEG_L)
+                        STRI = SA_L(IS,ID_S) - 2.*(WISP (2) * SA_L(IS+ISP1(2),ID_S) + &
+                           WISP1(2) * SA_L(IS+ISP (2),ID_S))
+                        IF (DO_THIRD) THEN
+                           IF (LTA_CONSERVE) THEN
+                              STRI = STRI + SA3_L(IS,ID_S) &
+                                 - (WISP (3) * SA3_L(IS+ISP1(3),ID_S) + WISP1(3) * SA3_L(IS+ISP (3),ID_S)) &
+                                 - (WISH     * SA3_L(IS+ISH1   ,ID_S) + WISH1    * SA3_L(IS+ISH    ,ID_S))
+                           ELSE
+                              STRI = STRI + SA3_L(IS,ID_S) &
+                                 - 2.*(WISP (3) * SA3_L(IS+ISP1(3),ID_S) + WISP1(3) * SA3_L(IS+ISP (3),ID_S))
+                           END IF
+                        END IF
+                        STRI = CG * STRI
+                        DEN_S = MAX(1.E-18, AC2(ID_S,IS,IGP) * SIGPI)
+                        STR_G = MERGE(STRI / SIGPI, 0., STRI.GT.0.)
+                        STR_L = MERGE(0., STRI / DEN_S, STRI.GT.0.)
+                        IMATRA(ID_S,IS) = IMATRA(ID_S,IS) + STR_G
+                        IMATDA(ID_S,IS) = IMATDA(ID_S,IS) - STR_L
+                        IF (DO_BUDGET_L) THEN
+                           REDC0(ID_S,IS,2) = REDC0(ID_S,IS,2) + STR_G
+                           REDC1(ID_S,IS,2) = REDC1(ID_S,IS,2) + STR_L
+                        END IF
+                     END DO
+                  END DO
+               END DO
+            END BLOCK
+         ELSE
+            BLOCK
+               REAL :: E(MSC), ED(MSC), &
+                  SA(MDC,MSC+ISP1(2)), &
+                  SA3(MDC,MSC+ISP1(3))
+               E   = 0.
+               ED  = 0.
+               SA  = 0.
+               SA3 = 0.
 
 !        --- determine sine of biphase
 
-            SINBPH = SIN(-BIPH)
+               SINBPH = SIN(-BIPH)
 
 !        --- determine directional range for CCA integration
 
-            IF ( PTRIAD(8).NE.-1. ) THEN
-               PWDTH = PTRIAD(8) * PI/180.
-               IDW = NINT(PWDTH/(2.*DDIR))
-            ELSE
+               IF ( PTRIAD(8).NE.-1. ) THEN
+                  PWDTH = PTRIAD(8) * PI/180.
+                  IDW = NINT(PWDTH/(2.*DDIR))
+               ELSE
 !           full directional integration
-               IDW = -1
-            ENDIF
+                  IDW = -1
+               ENDIF
 
 !        --- calculate integral of E(f,t) over all directions, if desired
-            IF ( IDW.EQ.-1 ) THEN
-               ED(:) = SUM(AC2(:,:,IGP),DIM=1) * 2.*PI*SPCSIG(:) *DDIR
-            ENDIF
+               IF ( IDW.EQ.-1 ) THEN
+                  ED(:) = SUM(AC2(:,:,IGP),DIM=1) * 2.*PI*SPCSIG(:) *DDIR
+               ENDIF
 
 !           All lower harmonics are in range from this frequency onward.
 !           gfortran can vectorize that band once it sees the fixed bounds.
-            FIRST_FULL = MAX(1, 1 - MIN(ISM1(2,1), ISM1(3,1), ISM1(3,2)))
-            DO II = WINDOW%IDDLOW, WINDOW%IDDTOP
-               ID = MOD ( II - 1 + MDC , MDC ) + 1
+               FIRST_FULL = MAX(1, 1 - MIN(ISM1(2,1), ISM1(3,1), ISM1(3,2)))
+               DO II = WINDOW%IDDLOW, WINDOW%IDDTOP
+                  ID = MOD ( II - 1 + MDC , MDC ) + 1
 
 !           --- initialize array with E(f) for the direction theta considered
 
-               E(:) = AC2(ID,:,IGP) * 2. * PI * SPCSIG(:)
+                  E(:) = AC2(ID,:,IGP) * 2. * PI * SPCSIG(:)
 
 !           --- integrate E(f,t) over range dir-p <= theta <= dir+p
 
-               IF ( IDW.NE.-1 ) THEN
-                  ID1 = II - IDW
-                  ID2 = II + IDW
-                  IF ( .NOT.FULCIR ) THEN
-                     ID1 = MAX(ID1,  1)
-                     ID2 = MIN(ID2,MDC)
+                  IF ( IDW.NE.-1 ) THEN
+                     ID1 = II - IDW
+                     ID2 = II + IDW
+                     IF ( .NOT.FULCIR ) THEN
+                        ID1 = MAX(ID1,  1)
+                        ID2 = MIN(ID2,MDC)
+                     ENDIF
+                     ED(:) = 0.
+                     DO IDDUM = ID1, ID2
+                        IDD = MOD( IDDUM - 1 + MDC , MDC ) + 1
+                        ED(:) = ED(:) + AC2(IDD,:,IGP)
+                     ENDDO
+                     ED(:) = ED(:) * 2. * PI * SPCSIG(:)
+                     IF ( IDW.NE.0 ) ED = ED * DDIR
                   ENDIF
-                  ED(:) = 0.
-                  DO IDDUM = ID1, ID2
-                     IDD = MOD( IDDUM - 1 + MDC , MDC ) + 1
-                     ED(:) = ED(:) + AC2(IDD,:,IGP)
-                  ENDDO
-                  ED(:) = ED(:) * 2. * PI * SPCSIG(:)
-                  IF ( IDW.NE.0 ) ED = ED * DDIR
-               ENDIF
 
 !           --- compute LTA contribution
 
-               DO BAND = 1, 2
-                  IF (BAND.EQ.1) THEN
-                     FIRST = 1
-                     LAST = MIN(ISMAX, FIRST_FULL-1)
-                  ELSE
-                     FIRST = FIRST_FULL
-                     LAST = ISMAX
-                  END IF
-                  !$OMP SIMD PRIVATE(E0, ED0, EM, EDM, EPM, EDPM, FT, EE1, EE2, EE3)
-                  DO IS = FIRST, LAST
+                  DO BAND = 1, 2
+                     IF (BAND.EQ.1) THEN
+                        FIRST = 1
+                        LAST = MIN(ISMAX, FIRST_FULL-1)
+                     ELSE
+                        FIRST = FIRST_FULL
+                        LAST = ISMAX
+                     END IF
+                     !$OMP SIMD PRIVATE(E0, ED0, EM, EDM, EPM, EDPM, FT, EE1, EE2, EE3)
+                     DO IS = FIRST, LAST
 
 !              --- bound super harmonic
-                     E0  = E (IS)
-                     ED0 = ED(IS)
+                        E0  = E (IS)
+                        ED0 = ED(IS)
 
 !              --- primary wave (self interaction)
-                     IF ( BAND.EQ.2 .OR. IS.GT.-ISM1(2,1) ) THEN
-                        EM  = WISM (2,1) * E (IS+ISM1(2,1)) + &
-                           WISM1(2,1) * E (IS+ISM (2,1))
-                        EDM = WISM (2,1) * ED(IS+ISM1(2,1)) + &
-                           WISM1(2,1) * ED(IS+ISM (2,1))
-                     ELSE
-                        EM  = 0.
-                        EDM = 0.
-                     END IF
+                        IF ( BAND.EQ.2 .OR. IS.GT.-ISM1(2,1) ) THEN
+                           EM  = WISM (2,1) * E (IS+ISM1(2,1)) + &
+                              WISM1(2,1) * E (IS+ISM (2,1))
+                           EDM = WISM (2,1) * ED(IS+ISM1(2,1)) + &
+                              WISM1(2,1) * ED(IS+ISM (2,1))
+                        ELSE
+                           EM  = 0.
+                           EDM = 0.
+                        END IF
 
 !              --- compute contribution
 !                  (improved collinear approximation)
 
-                     FT = TRIADS%scaling(IS,IGP,1) * SINBPH
+                        FT = TRIADS%scaling(IS,IGP,1) * SINBPH
 
-                     SA(ID,IS) = MAX(0., FT * ( EDM * (EM - E0) - ED0 * EM ))
+                        SA(ID,IS) = MAX(0., FT * ( EDM * (EM - E0) - ED0 * EM ))
 
 !              --- primary wave (sum interaction)
-                     IF ( BAND.EQ.2 .OR. IS.GT.-ISM1(3,1) ) THEN
-                        EPM  = WISM (3,1) * E (IS+ISM1(3,1)) + &
-                           WISM1(3,1) * E (IS+ISM (3,1))
-                        EDPM = WISM (3,1) * ED(IS+ISM1(3,1)) + &
-                           WISM1(3,1) * ED(IS+ISM (3,1))
-                     ELSE
-                        EPM  = 0.
-                        EDPM = 0.
-                     END IF
+                        IF ( BAND.EQ.2 .OR. IS.GT.-ISM1(3,1) ) THEN
+                           EPM  = WISM (3,1) * E (IS+ISM1(3,1)) + &
+                              WISM1(3,1) * E (IS+ISM (3,1))
+                           EDPM = WISM (3,1) * ED(IS+ISM1(3,1)) + &
+                              WISM1(3,1) * ED(IS+ISM (3,1))
+                        ELSE
+                           EPM  = 0.
+                           EDPM = 0.
+                        END IF
 
 !              --- secondary wave (sum interaction)
-                     IF ( BAND.EQ.2 .OR. IS.GT.-ISM1(3,2) ) THEN
-                        EM  = WISM (3,2) * E (IS+ISM1(3,2)) + &
-                           WISM1(3,2) * E (IS+ISM (3,2))
-                        EDM = WISM (3,2) * ED(IS+ISM1(3,2)) + &
-                           WISM1(3,2) * ED(IS+ISM (3,2))
-                     ELSE
-                        EM  = 0.
-                        EDM = 0.
-                     END IF
+                        IF ( BAND.EQ.2 .OR. IS.GT.-ISM1(3,2) ) THEN
+                           EM  = WISM (3,2) * E (IS+ISM1(3,2)) + &
+                              WISM1(3,2) * E (IS+ISM (3,2))
+                           EDM = WISM (3,2) * ED(IS+ISM1(3,2)) + &
+                              WISM1(3,2) * ED(IS+ISM (3,2))
+                        ELSE
+                           EM  = 0.
+                           EDM = 0.
+                        END IF
 
 !              --- compute quadratic products of energy density
 !                  (improved collinear approximation)
 
-                     EE1 = 0.5 * ( EM*EDPM + EDM*EPM )
-                     EE2 = 0.5 * ( E0*EDPM + ED0*EPM )
-                     EE3 = 0.5 * ( EM*ED0  + EDM*E0  )
+                        EE1 = 0.5 * ( EM*EDPM + EDM*EPM )
+                        EE2 = 0.5 * ( E0*EDPM + ED0*EPM )
+                        EE3 = 0.5 * ( EM*ED0  + EDM*E0  )
 
 !              --- compute contribution
 
-                     FT = TRIADS%scaling(IS,IGP,2) * SINBPH
-                     IF (ITRIAD.EQ.11) FT = 0.
+                        FT = TRIADS%scaling(IS,IGP,2) * SINBPH
+                        IF (ITRIAD.EQ.11) FT = 0.
 
-                     SA3(ID,IS) = MAX(0., FT * ( EE1 - EE2 - EE3 ))
+                        SA3(ID,IS) = MAX(0., FT * ( EE1 - EE2 - EE3 ))
 
+                     END DO
                   END DO
                END DO
-            END DO
 
 !         ---  put source term together
 
-            DO IS = 1, WINDOW%ISSTOP
-               SIGPI = SPCSIG(IS) * 2. * PI
-               IF (ITRIAD.NE.11) CG = CGO(IS,1)
-               DO IDDUM = WINDOW%IDCMIN(IS), WINDOW%IDCMAX(IS)
-                  ID = IDDUM
-                  IF (ID.LT.1) ID = ID + MDC
-                  IF (ID.GT.MDC) ID = ID - MDC
+               DO IS = 1, WINDOW%ISSTOP
+                  SIGPI = SPCSIG(IS) * 2. * PI
+                  IF (ITRIAD.NE.11) CG = CGO(IS,1)
+                  DO IDDUM = WINDOW%IDCMIN(IS), WINDOW%IDCMAX(IS)
+                     ID = IDDUM
+                     IF (ID.LT.1) ID = ID + MDC
+                     IF (ID.GT.MDC) ID = ID - MDC
 
 !              --- self interaction
-                  STRI = SA(ID,IS) - 2.*(WISP (2) * SA(ID,IS+ISP1(2)) + &
-                     WISP1(2) * SA(ID,IS+ISP (2)))
+                     STRI = SA(ID,IS) - 2.*(WISP (2) * SA(ID,IS+ISP1(2)) + &
+                        WISP1(2) * SA(ID,IS+ISP (2)))
 
 !              --- interaction at third harmonic
-                  IF (LTA_CONSERVE) THEN
+                     IF (LTA_CONSERVE) THEN
 !                 This fork (BF-63; TRIAD ... UPSTREAM for the form of
 !                 TU Delft 41.51 below): the energy that
 !                 arrives at 3p comes one third from p and two thirds from
@@ -5232,36 +5410,37 @@ SUBROUTINE SWLTA (AC2, DEP2, CGO, SPCSIG, IMATRA, IMATDA, REDC0, REDC1, WINDOW, 
 !                 SA3(3f/2) as secondary wave. Upstream takes 2*SA3(3f) from
 !                 f and nothing from 2f, so one third of the gain at 3p is
 !                 not taken from anywhere.
-                     STRI = STRI + SA3(ID,IS) &
-                        - (WISP (3) * SA3(ID,IS+ISP1(3)) + &
-                        WISP1(3) * SA3(ID,IS+ISP (3))) &
-                        - (WISH     * SA3(ID,IS+ISH1   ) + &
-                        WISH1    * SA3(ID,IS+ISH    ))
-                  ELSE
-                     STRI = STRI + &
-                        SA3(ID,IS) - 2.*(WISP (3) * SA3(ID,IS+ISP1(3)) + &
-                        WISP1(3) * SA3(ID,IS+ISP (3)))
-                  END IF
+                        STRI = STRI + SA3(ID,IS) &
+                           - (WISP (3) * SA3(ID,IS+ISP1(3)) + &
+                           WISP1(3) * SA3(ID,IS+ISP (3))) &
+                           - (WISH     * SA3(ID,IS+ISH1   ) + &
+                           WISH1    * SA3(ID,IS+ISH    ))
+                     ELSE
+                        STRI = STRI + &
+                           SA3(ID,IS) - 2.*(WISP (3) * SA3(ID,IS+ISP1(3)) + &
+                           WISP1(3) * SA3(ID,IS+ISP (3)))
+                     END IF
 
 !              --- make energy flux conservative
-                  STRI = CG * STRI
+                     STRI = CG * STRI
 
 !              --- store results in rhs and main diagonal according
 !                  to Patankar-rules
 
-                  IF(TESTFL) PLTRI(ID,IS,IPTST) = STRI / SIGPI
-                  IF (STRI.GT.0.) THEN
-                     IMATRA(ID,IS) = IMATRA(ID,IS) + STRI / SIGPI
-                     REDC0(ID,IS,2)= REDC0(ID,IS,2)+ STRI / SIGPI
-                  ELSE
-                     IMATDA(ID,IS) = IMATDA(ID,IS) - STRI / &
-                        MAX(1.E-18,AC2(ID,IS,IGP)*SIGPI)
-                     REDC1(ID,IS,2)= REDC1(ID,IS,2)+ STRI / &
-                        MAX(1.E-18,AC2(ID,IS,IGP)*SIGPI)
-                  END IF
+                     IF(TESTFL) PLTRI(ID,IS,IPTST) = STRI / SIGPI
+                     IF (STRI.GT.0.) THEN
+                        IMATRA(ID,IS) = IMATRA(ID,IS) + STRI / SIGPI
+                        REDC0(ID,IS,2)= REDC0(ID,IS,2)+ STRI / SIGPI
+                     ELSE
+                        IMATDA(ID,IS) = IMATDA(ID,IS) - STRI / &
+                           MAX(1.E-18,AC2(ID,IS,IGP)*SIGPI)
+                        REDC1(ID,IS,2)= REDC1(ID,IS,2)+ STRI / &
+                           MAX(1.E-18,AC2(ID,IS,IGP)*SIGPI)
+                     END IF
+                  END DO
                END DO
-            END DO
-         END BLOCK
+            END BLOCK
+         END IF
 
       END IF
 
