@@ -1769,17 +1769,49 @@ SUBROUTINE SWSNL2 (WINDOW, WWINT, WWAWG, UE, SA1, SA2, SPCSIG, SNLC1, DAL1, DAL2
       J_LO = IDLOW - IIID
       J_HI = IDHGH + IIID
       NTAIL = ISHGH - MSC
-!     Walk IS in the outer loop and contiguous direction segments of J_LO..J_HI
-!     in the inner loop so AC2(ID,IS,IGP) is read at unit stride (avoiding
-!     stride-MDC gathers) and SPCSIG(IS)*JACOBI is computed once per frequency.
-      IF (J_HI.GE.J_LO .AND. (J_HI - J_LO + 1).LE.96) THEN
+!     Copy groups of neighbouring directions into contiguous frequency
+!     columns of UE. Split at the seam once per group of directions and
+!     compute the frequency factor once for the whole copy.
+      IF (J_HI.GE.J_LO .AND. (J_HI - J_LO + 1).LE.96 .AND. MSC.LE.SIZE(FAC_IS)) THEN
+         BLOCK
+            INTEGER :: FIRST_ID, LAST_J
+            !$OMP SIMD
+            DO IS = 1, MSC
+               FAC_IS(IS) = SPCSIG(IS) * JACOBI
+            END DO
+            J = J_LO
+            FIRST_ID = MODULO(J_LO - 1, MDC) + 1
+            DO WHILE (J.LE.J_HI)
+               LAST_J = MIN(J_HI, J + MDC - FIRST_ID)
+               DO WHILE (J + 3.LE.LAST_J)
+                  !$OMP SIMD
+                  DO IS = 1, MSC
+                     UE(IS,J)   = AC2(FIRST_ID,  IS,IGP) * FAC_IS(IS)
+                     UE(IS,J+1) = AC2(FIRST_ID+1,IS,IGP) * FAC_IS(IS)
+                     UE(IS,J+2) = AC2(FIRST_ID+2,IS,IGP) * FAC_IS(IS)
+                     UE(IS,J+3) = AC2(FIRST_ID+3,IS,IGP) * FAC_IS(IS)
+                  END DO
+                  J = J + 4
+                  FIRST_ID = FIRST_ID + 4
+               END DO
+               DO WHILE (J.LE.LAST_J)
+                  !$OMP SIMD
+                  DO IS = 1, MSC
+                     UE(IS,J) = AC2(FIRST_ID,IS,IGP) * FAC_IS(IS)
+                  END DO
+                  J = J + 1
+                  FIRST_ID = FIRST_ID + 1
+               END DO
+               FIRST_ID = 1
+            END DO
+         END BLOCK
+      ELSE IF (J_HI.GE.J_LO .AND. (J_HI - J_LO + 1).LE.96) THEN
          BLOCK
             INTEGER :: ID_MAP(96), N_UE, K_UE
             REAL :: SIG_J
             N_UE = J_HI - J_LO + 1
             DO K_UE = 1, N_UE
-               ID_MAP(K_UE) = MOD(J_LO + K_UE - 2 + MDC, MDC) + 1
-               IF (ID_MAP(K_UE).LT.1) ID_MAP(K_UE) = ID_MAP(K_UE) + MDC
+               ID_MAP(K_UE) = MODULO(J_LO + K_UE - 2, MDC) + 1
             END DO
             DO IS = 1, MSC
                SIG_J = SPCSIG(IS) * JACOBI
