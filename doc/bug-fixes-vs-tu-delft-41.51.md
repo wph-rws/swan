@@ -514,6 +514,14 @@ and the history disagree; see [history.md](history.md).
 | BF-74 | `de077f367e` | Record that DIFPAR did not see obstacles with the Intel compiler (BF-74) |
 | BF-75 | `b7302729b6` | Let hcat refuse a negative halo and end its errors with exit code 1 (BF-75) |
 | BF-76 | `97a31fd501` | Clear a point that falls dry before the sweeps, also with test points (BF-76) |
+| BF-77 | `932cffa` | Record the upstream OpenMP race in MDIA, which the fork fixed in 0f9877e, with a test |
+| BF-78 | `29eccb9` | Compute triad coefficients for the first unstructured vertex |
+| BF-79 | `b2557aa` | Size the ST6 reduction factors for the full frequency tail |
+| BF-80 | `daf2893` | Clear unstructured front storage before a second computation |
+| BF-81 | `b4ee097` | Keep the partition wind-sea cutoff inside the frequency grid |
+| BF-82 | `8bb250217b` | Keep refraction away from a point that falls dry in the time step |
+| BF-83 | `bb7b031c6a` | Give every wet basin its own set-up level |
+| BF-84 | `8aea61b566` | Keep the bound infragravity energy through the second COMPUTE |
 
 ## Appendix: BF-34 against the literature
 

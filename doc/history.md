@@ -69,7 +69,7 @@ before BF-57, whose test needs it.
 
 ## Fixes without a test in their own commit
 
-For 57 of the 76 fixes the commit also adds or extends a test under `tests/`
+For 65 of the 84 fixes the commit also adds or extends a test under `tests/`
 or `examples/`. For the other 19 it does not:
 
 - **The test is in the same commit, outside `tests/`.** BF-02 registers its
