@@ -5490,6 +5490,7 @@ SUBROUTINE SACCUR (DEP2       ,KGRPNT     , &
 !  6. Local variables
 
    INTEGER  IS    ,ID    ,IX,IY,IX1,IX2,IY1,IY2
+   INTEGER  IYA, IYB ! first and last grid row of this subdomain without its halo, for all threads together
    INTEGER  WETGRDt, IACCURt
 
 !     INDX  : counter                                                     30.82
@@ -5611,8 +5612,6 @@ SUBROUTINE SACCUR (DEP2       ,KGRPNT     , &
 !     vectorizes with SPCSIG(IS)**2 factored out.
    WETGRDt = 0
    IACCURt = 0
-   HSMN2t  = 0.
-   SMN2t   = 0.
    NINDXt  = 0
    FAC_SD  = FRINTF * DDIR
 
@@ -5649,8 +5648,6 @@ SUBROUTINE SACCUR (DEP2       ,KGRPNT     , &
                HSACC2(INDX) = MAX ( 1.E-20 , (4. * SQRT(SME_B)) )
             END IF
 
-            HSMN2t = HSMN2t + HSACC2(INDX)
-            SMN2t  =  SMN2t +  SACC2(INDX)
             NINDXt = NINDXt + 1
          ELSE IF (INDX .GT. 1) THEN
             HSACC1(INDX) = 0.
@@ -5662,15 +5659,39 @@ SUBROUTINE SACCUR (DEP2       ,KGRPNT     , &
 !     Global sum of NINDX                                                 40.31
    !$OMP ATOMIC
    NINDX = NINDX + NINDXt
-   !$OMP ATOMIC
-   HSMN2 = HSMN2 + HSMN2t
-   !$OMP ATOMIC
-   SMN2 = SMN2 + SMN2t
 
    !$OMP BARRIER
    !$OMP MASTER
-   ARR(1) = HSMN2
-   ARR(2) = SMN2
+!     The means of Hs and Tm over the wet points are summed here by one
+!     thread, in the order of the grid. Upstream lets every thread sum its
+!     own rows and adds those sums as they arrive, so the last bits of the
+!     means depend on the number of threads; a point that is just at the
+!     limit of the overall accuracy measure can then count as converged
+!     with one thread count and not with another. The sum below gives the
+!     same means at every thread count, and the same as one thread gave.
+   IF ( LMYF ) THEN
+      IYA = 1
+   ELSE
+      IYA = 1+IHALOY
+   END IF
+   IF ( LMYL ) THEN
+      IYB = MYC
+   ELSE
+      IYB = MYC-IHALOY
+   END IF
+   HSMN2t = 0.
+   SMN2t  = 0.
+   do IY = IYA, IYB
+      do IX = IX1, IX2
+         INDX = KGRPNT(IX,IY)
+         IF (DEP2(INDX) .GT. DEPMIN) THEN
+            HSMN2t = HSMN2t + HSACC2(INDX)
+            SMN2t  =  SMN2t +  SACC2(INDX)
+         END IF
+      end do
+   end do
+   ARR(1) = HSMN2t
+   ARR(2) = SMN2t
    CALL SWREDUCE( ARR, 2, SWSUM )
    CALL SWREDUCE( NINDX, 1, SWSUM )
    IF (mpi_backend_enabled) THEN
