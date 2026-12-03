@@ -18,10 +18,13 @@ module swan_wave_setup
 !  Shared scratch buffers for the OpenMP-parallel SETUPP and SETUP2D calls
 !  inside SWCOMP's active parallel region. Allocated once on the master thread
 !  and released by cleanup_setup_workspace() when SWCOMP exits.
-   real, allocatable, save :: row_depmax(:)
-   integer, allocatable, save :: row_idxmax(:)
-   real, save :: depmax_s = 0.
-   integer, save :: idxmax_s = 0, dry_warn_idx_s = 0
+!  basin_of(INDX) is the number of the wet basin that grid point INDX lies
+!  in, basin_shift(N) the correction that brings the deepest point of basin N
+!  to the set-up the user asked for, basin_stack the work list of the search
+!  (see SETUP_BASIN_SHIFTS).
+   integer, allocatable, save :: basin_of(:), basin_stack(:)
+   real, allocatable, save :: basin_shift(:)
+   integer, save :: dry_warn_idx_s = 0
    logical, save :: solver_done_s = .false., solver_fallback_s = .false.
    integer, save :: solver_it_s = 0, solver_ixinf_s = 0, solver_iyinf_s = 0
    real(real64), save :: solver_resm_s = 0.0_real64, solver_resm0_s = 0.0_real64
@@ -36,8 +39,9 @@ module swan_wave_setup
 contains
 
 subroutine cleanup_setup_workspace()
-   if (allocated(row_depmax)) deallocate(row_depmax)
-   if (allocated(row_idxmax)) deallocate(row_idxmax)
+   if (allocated(basin_of))    deallocate(basin_of)
+   if (allocated(basin_stack)) deallocate(basin_stack)
+   if (allocated(basin_shift)) deallocate(basin_shift)
    if (allocated(s_d))        deallocate(s_d)
    if (allocated(s_msinv))    deallocate(s_msinv)
    if (allocated(s_a1))       deallocate(s_a1)
@@ -207,7 +211,6 @@ SUBROUTINE SETUPP (KGRPNT, MSTPDA, SETPDA, AC2, DEP2, DEPSAV, &
 !     CHARS       array to pass character info to MSGERR
 !     CK          CGO*KWAVE
 !     DDET        determinant
-!     DEPMAX      maximum depth
 !     DEPLOC      local depth
 !     DIX         di/dx
 !     DIY         di/dy
@@ -224,7 +227,6 @@ SUBROUTINE SETUPP (KGRPNT, MSTPDA, SETPDA, AC2, DEP2, DEPSAV, &
 !     ETA1        setup in  point i in 1-D case
 !     ETA2        setup in  point i+1 in 1-D case
 !     ID          counter in directional space
-!     IDXMAX      index of location with maximum depth
 !     IENT        number of entries
 !     IF1         first non-character in string1
 !     IL1         last non-character in string1
@@ -257,28 +259,24 @@ SUBROUTINE SETUPP (KGRPNT, MSTPDA, SETPDA, AC2, DEP2, DEPSAV, &
 !     RSYY        yy-component of the radiation stress
 !     RSYYI       derivative of RSYY in i-direction
 !     RSYYJ       derivative of RSYY in j-direction
-!     S_UPCOR     total correction to setup (user defined and S_UPDP)
-!     S_UPDP      setup at location with maximum depth, before correction
 !     SIG         dummy variable for frequency
 !     SXX1        radiation stress in  point i in 1-D case
 !     SXX2        radiation stress in  point i+1 in 1-D case
 
    INTEGER, SAVE :: IENT = 0
-   INTEGER  IDXMAX, INDXR, INDXU, INDXB, &
+   INTEGER  INDXR, INDXU, INDXB, &
       ID, INDX, INDXL, IS, IX, &
       IXLO, IXUP, IY, IYLO, IYUP, LINK
 
-   REAL     CK, DDET, DEPLOC, DEPMAX, DIX, DIY, DJX, DJY, &
+   REAL     CK, DDET, DEPLOC, DIX, DIY, DJX, DJY, &
       DP1, DP2, DS2, DXI, DXJ, DYI, DYJ, ELOC, ETA1, ETA2, &
       RRDI, RRDJ, RSXX,  RSXXI, RSXXJ, RSXY, &
       RSXYI, RSXYJ, RSYY, RSYYI, RSYYJ, &
-      S_UPCOR, &
-      S_UPDP, &
       SXX1  ,SXX2
    REAL     CG(MSC), K(MSC), N(MSC), ND(MSC)
    REAL     AC_CK(MDC), AC_E(MDC)
-   REAL     S_E, S_C2, S_CS, S_S2, SIG_IS, HALF_SIG, ROW_DMAX, FAC_DF, W_CK, W_E
-   INTEGER  IF1, IL1, ITER_VAL, ROW_IMAX, ICOL, ICOL_MAX
+   REAL     S_E, S_C2, S_CS, S_S2, SIG_IS, HALF_SIG, FAC_DF, W_CK, W_E
+   INTEGER  IF1, IL1, ITER_VAL, ICOL, ICOL_MAX
    CHARACTER(LEN=20) CHARS(1)
    CHARACTER(LEN=80) MSGSTR
 
@@ -290,12 +288,6 @@ SUBROUTINE SETUPP (KGRPNT, MSTPDA, SETPDA, AC2, DEP2, DEPSAV, &
 
    !$OMP MASTER
    CONVERGED = .TRUE.
-   IF (.NOT.ALLOCATED(row_depmax)) THEN
-      ALLOCATE(row_depmax(MYC), row_idxmax(MYC))
-   ELSE IF (SIZE(row_depmax).NE.MYC) THEN
-      DEALLOCATE(row_depmax, row_idxmax)
-      ALLOCATE(row_depmax(MYC), row_idxmax(MYC))
-   END IF
    dry_warn_idx_s = 0
    !$OMP END MASTER
    !$OMP BARRIER
@@ -331,11 +323,11 @@ SUBROUTINE SETUPP (KGRPNT, MSTPDA, SETPDA, AC2, DEP2, DEPSAV, &
 !     Then Calculate Setup in all grid points
 !     Else Call SETUP2 to compute setup in all grid points
 !     ---------------------------------------------------------
-!     S_UPDP is setup in deepest point
-!     Add user defined correction to setup
+!     For every wet basin: the set-up in its deepest point, minus the
+!     set-up the user asked for there, is the correction of that basin
 !     For all grid points do
 !         If dep2 > DEPMIN
-!            SETUP2 := SETUP2 - S_UPCOR
+!            SETUP2 := SETUP2 - correction of its basin
 !         If dep2 > DEPMIN
 !            compute new value for DEP2
 !     ---------------------------------------------------------
@@ -368,19 +360,10 @@ SUBROUTINE SETUPP (KGRPNT, MSTPDA, SETPDA, AC2, DEP2, DEPSAV, &
 
    !$OMP DO SCHEDULE(STATIC, 1)
    DO IY = 1, MYC
-      ROW_DMAX = 0.
-      ROW_IMAX = 0
       DO IX = 1, MXC
          INDX = KGRPNT(IX,IY)
          IF (INDX.GT.1) THEN
             IF (DEP2(INDX).GT.DEPMIN) THEN
-
-!             --- seek deepest point (row-local max reduced in IY order below)
-
-               IF (DEPSAV(INDX).GT.ROW_DMAX) THEN
-                  ROW_DMAX = DEPSAV(INDX)
-                  ROW_IMAX = INDX
-               ENDIF
 
 !             --- compute radiation stress components RSXX, RSXY and RSYY
 
@@ -437,26 +420,8 @@ SUBROUTINE SETUPP (KGRPNT, MSTPDA, SETPDA, AC2, DEP2, DEPSAV, &
             ENDIF
          ENDIF
       ENDDO
-      row_depmax(IY) = ROW_DMAX
-      row_idxmax(IY) = ROW_IMAX
    ENDDO
    !$OMP END DO
-
-   !$OMP MASTER
-   DEPMAX = 0.
-   IDXMAX = 0
-   DO IY = 1, MYC
-      IF (row_depmax(IY).GT.DEPMAX) THEN
-         DEPMAX = row_depmax(IY)
-         IDXMAX = row_idxmax(IY)
-      END IF
-   END DO
-   depmax_s = DEPMAX
-   idxmax_s = IDXMAX
-   !$OMP END MASTER
-   !$OMP BARRIER
-   DEPMAX = depmax_s
-   IDXMAX = idxmax_s
 
    IF ( ONED ) THEN
 
@@ -603,10 +568,19 @@ SUBROUTINE SETUPP (KGRPNT, MSTPDA, SETPDA, AC2, DEP2, DEPSAV, &
 !       set set-up to 0 for deepest point (This is allowed because the    31.03
 !       solution of a Poisson equation + constant is again a solution of  31.03
 !       the same Poisson equation)
-      S_UPDP = SETUP2(IDXMAX)
-      S_UPCOR = S_UPDP - PSETUP(2)
-!       Wait until every thread has read SETUP2(IDXMAX) before the loop
-!       below shifts SETUP2(IDXMAX) in place.
+!
+!       The same holds for every wet basin on its own: a basin that dry
+!       points cut off from the others has a constant of its own. Upstream
+!       takes the correction of the basin with the deepest point of the
+!       grid for all of them, so a cut-off basin gets a level that depends
+!       on how the solver happened to leave it. The fork brings the deepest
+!       point of every basin to the set-up the user asked for. With one
+!       basin that is what upstream does.
+      !$OMP MASTER
+      CALL SETUP_BASIN_SHIFTS (KGRPNT, DEP2, DEPSAV, SETUP2)
+      !$OMP END MASTER
+!       Wait until the master thread has read the set-up of the deepest
+!       points before the loop below shifts them in place.
       !$OMP BARRIER
       !$OMP DO SCHEDULE(STATIC)
       DO IY = 1, MYC
@@ -614,7 +588,7 @@ SUBROUTINE SETUPP (KGRPNT, MSTPDA, SETPDA, AC2, DEP2, DEPSAV, &
             INDX = KGRPNT(IX,IY)
             IF (INDX.GT.1) THEN
                IF (DEP2(INDX).GT.DEPMIN) THEN
-                  SETUP2(INDX) = SETUP2(INDX) - S_UPCOR
+                  SETUP2(INDX) = SETUP2(INDX) - basin_shift(basin_of(INDX))
                ELSE
                   IF (ABS(SETUP2(INDX)).GT.1.E-7) THEN
                      !$OMP ATOMIC WRITE
@@ -717,6 +691,114 @@ SUBROUTINE SETUPP (KGRPNT, MSTPDA, SETPDA, AC2, DEP2, DEPSAV, &
    RETURN
 !     end of subroutine SETUPP
 end subroutine SETUPP
+
+!********************************************************************
+!                                                                   *
+subroutine SETUP_BASIN_SHIFTS (KGRPNT, DEP2, DEPSAV, SETUP2)
+!                                                                   *
+!********************************************************************
+!
+!  Purpose
+!
+!     The set-up follows from a Poisson equation with a closed boundary, so
+!     it is known up to a constant. That holds for every wet basin on its
+!     own: two basins with dry points between them exchange nothing, and
+!     each has a constant that the equation leaves free. This routine finds
+!     the wet basins and gives each the correction that brings its deepest
+!     point to the set-up the user asked for (PSETUP(2), zero by default).
+!
+!  Method
+!
+!     Two wet points belong to one basin when they are neighbours along a
+!     grid line. That is the coupling of the matrix in SETUP2D: a flux is
+!     only taken between two wet neighbours along a grid line, and the cross
+!     terms of a curvilinear grid only use points next to one of those two.
+!     The search goes through the grid row by row and, from every wet point
+!     without a basin, walks to all wet points it can reach.
+!
+!     The deepest point of a basin is the one with the largest DEPSAV; of
+!     equal depths the first in the order of the grid (rows, then columns),
+!     as upstream chooses the deepest point of the whole grid. Upstream
+!     only accepts a point with DEPSAV > 0 and reads SETUP2(0) when there is
+!     none; here a basin always has a deepest point, and a grid without wet
+!     points has no basin and no correction.
+!
+!  Result
+!
+!     basin_of(INDX)   number of the basin of wet point INDX, 0 if dry
+!     basin_shift(N)   correction to subtract from the set-up in basin N
+!
+   USE swan_physics_selection, ONLY: PSETUP
+   USE swan_physical_settings, ONLY: DEPMIN
+   USE swan_computational_grid, ONLY: MXC, MYC, MCGRD
+
+   IMPLICIT NONE(TYPE, EXTERNAL)
+
+   INTEGER, INTENT(IN) :: KGRPNT(MXC,MYC)
+   REAL, INTENT(IN)    :: DEP2(MCGRD), DEPSAV(MCGRD), SETUP2(MCGRD)
+
+   INTEGER, PARAMETER :: STEP_X(4) = [1, -1, 0, 0], STEP_Y(4) = [0, 0, 1, -1]
+   INTEGER :: IX, IY, JX, JY, INDX, JNDX, NBASIN, NSTACK, LINK
+   INTEGER :: POS, JPOS, POS_DEEP, INDX_DEEP
+   REAL    :: DEP_DEEP
+   REAL, ALLOCATABLE :: GROWN(:)
+
+   IF (ALLOCATED(basin_of)) THEN
+      IF (SIZE(basin_of).NE.MCGRD) DEALLOCATE(basin_of, basin_stack)
+   END IF
+   IF (.NOT.ALLOCATED(basin_of)) ALLOCATE(basin_of(MCGRD), basin_stack(MCGRD))
+   IF (.NOT.ALLOCATED(basin_shift)) ALLOCATE(basin_shift(16))
+   basin_of = 0
+   NBASIN = 0
+
+   DO IY = 1, MYC
+      DO IX = 1, MXC
+         INDX = KGRPNT(IX,IY)
+         IF (INDX.LE.1) CYCLE
+         IF (DEP2(INDX).LE.DEPMIN .OR. basin_of(INDX).NE.0) CYCLE
+
+!          --- a wet point without a basin: a new basin starts here
+
+         NBASIN = NBASIN + 1
+         basin_of(INDX) = NBASIN
+         POS_DEEP  = (IY-1)*MXC + IX
+         INDX_DEEP = INDX
+         DEP_DEEP  = DEPSAV(INDX)
+         NSTACK = 1
+         basin_stack(1) = POS_DEEP
+         DO WHILE (NSTACK.GT.0)
+            POS = basin_stack(NSTACK)
+            NSTACK = NSTACK - 1
+            DO LINK = 1, 4
+               JX = MOD(POS-1, MXC) + 1 + STEP_X(LINK)
+               JY = (POS-1)/MXC + 1 + STEP_Y(LINK)
+               IF (JX.LT.1 .OR. JX.GT.MXC .OR. JY.LT.1 .OR. JY.GT.MYC) CYCLE
+               JNDX = KGRPNT(JX,JY)
+               IF (JNDX.LE.1) CYCLE
+               IF (DEP2(JNDX).LE.DEPMIN .OR. basin_of(JNDX).NE.0) CYCLE
+               basin_of(JNDX) = NBASIN
+               JPOS = (JY-1)*MXC + JX
+               NSTACK = NSTACK + 1
+               basin_stack(NSTACK) = JPOS
+               IF (DEPSAV(JNDX).GT.DEP_DEEP .OR. &
+                  (DEPSAV(JNDX).EQ.DEP_DEEP .AND. JPOS.LT.POS_DEEP)) THEN
+                  POS_DEEP  = JPOS
+                  INDX_DEEP = JNDX
+                  DEP_DEEP  = DEPSAV(JNDX)
+               END IF
+            END DO
+         END DO
+
+         IF (NBASIN.GT.SIZE(basin_shift)) THEN
+            ALLOCATE(GROWN(2*SIZE(basin_shift)))
+            GROWN(1:NBASIN-1) = basin_shift(1:NBASIN-1)
+            CALL MOVE_ALLOC(GROWN, basin_shift)
+         END IF
+         basin_shift(NBASIN) = SETUP2(INDX_DEEP) - PSETUP(2)
+      END DO
+   END DO
+
+end subroutine SETUP_BASIN_SHIFTS
 !****************************************************************
 
 SUBROUTINE SETUP2D ( SETUP , XCGRID, YCGRID, WFRCX, WFRCY, &

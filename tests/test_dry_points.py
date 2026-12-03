@@ -1,10 +1,18 @@
-"""Dry points next to wet ones: a shoal that falls dry.
+"""Dry points next to wet ones: a shoal that falls dry and a cut-off basin.
 
-A shoal falls dry during a nonstationary run. Upstream decides from the
-depth of the previous time step whether a point has land in its stencil,
-but takes the refraction from the new depth, where the shoal has the wave
-number -1. The points next to the shoal then turned up to 39 degrees in
-the step in which it fell dry. No example deck reaches this.
+Two small decks, each for a fault that upstream has and that no example
+deck reaches.
+
+- A shoal falls dry during a nonstationary run. Upstream decides from the
+  depth of the previous time step whether a point has land in its stencil,
+  but takes the refraction from the new depth, where the shoal has the wave
+  number -1. The points next to the shoal then turned up to 39 degrees in
+  the step in which it fell dry.
+- A lagoon lies behind a dry ridge. The set-up is known up to a constant in
+  every wet basin on its own; upstream fixes the constant of the basin with
+  the deepest point and gives the other basins the same correction. The
+  lagoon has no waves, so its set-up must be zero; it got the 3 mm that
+  belong to the sea.
 """
 from __future__ import annotations
 
@@ -12,9 +20,13 @@ import os
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from swan_executable import swan_executable
 
 REPO = Path(__file__).resolve().parent.parent
+SETUP2D = REPO / "examples" / "setup" / "setup2d.swn"
+
 
 def _run(work: Path, deck: str, files: dict[str, str], threads: int = 1) -> None:
     work.mkdir(parents=True)
@@ -85,3 +97,54 @@ def test_refraction_next_to_a_point_that_falls_dry(tmp_path):
     #  Upstream 43e9bbb and the fork before this fix: 39 degrees. With the
     #  fix 5 degrees remain, from the energy the shoal still passed on.
     assert turn < 10.0, directions
+
+
+def _ridge_bottom() -> str:
+    #  41 x 21 points of 50 m: a sea from 10 m to 0.5 m, a ridge 1 m above the
+    #  water in columns 28 to 30, and behind it a lagoon of 2 m with one
+    #  point of 3 m.
+    rows = []
+    for j in range(21):
+        row = []
+        for i in range(41):
+            if i < 28:
+                depth = 10.0 - 9.5 * i / 27.0
+            elif i <= 30:
+                depth = -1.0
+            else:
+                depth = 2.0
+            if (i, j) == (36, 10):
+                depth = 3.0
+            row.append(f"{depth:.3f}")
+        rows.append(" ".join(row))
+    return "\n".join(rows) + "\n"
+
+
+def _ridge_deck() -> str:
+    deck = SETUP2D.read_text(encoding="utf-8")
+    for old, new in [
+        ("'slope.bot'", "'ridge.bot'"),
+        ("WIND 10.0 250.0", ""),
+        ("GEN3 KOMEN", "GEN3 KOMEN\nOFF QUAD"),
+        ("POINTS 'LINE' 1000. 500. 1500. 500. 1800. 500. 1900. 300.",
+         "POINTS 'LINE' 0. 500. 1000. 500. 1800. 500. 1700. 200."),
+        ("TABLE 'LINE' HEADER 'setup2d.tbl' XP YP DEPTH HSIGN SETUP TM01 DIR",
+         "TABLE 'LINE' NOHEADER 'setup.tbl' HSIGN SETUP"),
+    ]:
+        assert old in deck, "the set-up example has changed shape"
+        deck = deck.replace(old, new, 1)
+    return deck
+
+
+@pytest.mark.parametrize("threads", [1, 4])
+def test_cut_off_basin_gets_its_own_setup_level(tmp_path, threads):
+    work = tmp_path / "ridge"
+    _run(work, _ridge_deck(), {"ridge.bot": _ridge_bottom()}, threads=threads)
+    sea_edge, sea, lagoon, lagoon_south = _table(work / "setup.tbl")
+    assert sea[0] > 1.0, "the waves reach the middle of the sea"
+    assert abs(sea[1] + 6.037e-3) < 2.0e-5, "the set-down in the sea has changed"
+    assert abs(sea_edge[1] - 3.236e-3) < 2.0e-5, "the set-up at the sea boundary has changed"
+    #  No waves pass the ridge, so nothing sets the lagoon up or down.
+    #  Upstream 43e9bbb gives 3.2 mm here, the fork before this fix 2.7 mm.
+    assert lagoon[0] == 0.0 and lagoon_south[0] == 0.0
+    assert abs(lagoon[1]) < 1.0e-5 and abs(lagoon_south[1]) < 1.0e-5
