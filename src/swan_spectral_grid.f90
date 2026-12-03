@@ -21,6 +21,7 @@ module swan_spectral_grid
    public :: spectral_window_t
    public :: sweep_window_covers_active_bins
    public :: direction_segments
+   public :: fill_sweep_bin_mask
 
 !     Non-owning view of the active part of the spectrum for one sweep.
 !     The solvers retain ownership of the thread-local arrays and counters;
@@ -62,6 +63,18 @@ module swan_spectral_grid
       integer :: nseg = 0
       integer :: seg_first(2) = 1
       integer :: seg_last(2) = 0
+!     What FILL_SWEEP_BIN_MASK remembers of the ANYBIN it filled last.
+!     mask_known is false when ANYBIN was filled in another way (by SWPSEL)
+!     or not yet; the mask is then filled anew. mask_uniform says that all
+!     frequencies have the one range mask_idlo to mask_idhi. mask_lo and
+!     mask_hi, when the owner of the window gives them, hold the range of
+!     every frequency (none when mask_hi is below mask_lo).
+      logical :: mask_known = .false.
+      logical :: mask_uniform = .false.
+      integer :: mask_idlo = 0
+      integer :: mask_idhi = 0
+      integer, pointer, contiguous :: mask_lo(:) => null()
+      integer, pointer, contiguous :: mask_hi(:) => null()
    end type spectral_window_t
 
 !     MSC : number of frequencies
@@ -132,6 +145,78 @@ pure subroutine direction_segments(id_low, id_high, nseg, first, last)
       end if
    end if
 end subroutine direction_segments
+
+!  Makes ANYBIN the mask of the bins of the sweep, from the direction ranges
+!  IDCMIN(IS) to IDCMAX(IS) of the window, for a sweep whose bins are exactly
+!  those ranges (the fast path of SWOMPU).
+!
+!  The mask of a frequency depends on its range alone, and from one grid
+!  point of a sweep to the next few ranges change: none on a regular grid
+!  without a current, a few with a current. The window remembers the ranges
+!  of the mask it holds, and only the frequencies whose range changed are
+!  filled again. When all frequencies share one range, as they do without a
+!  current, three comparisons settle that nothing changed. Whoever fills
+!  ANYBIN in another way must set mask_known to false, as SWPSEL does.
+subroutine fill_sweep_bin_mask(WINDOW, ANYBIN)
+   type(spectral_window_t), intent(inout) :: WINDOW
+   logical, intent(inout) :: ANYBIN(MDC,MSC)
+
+   integer :: is, iseg, nseg, first(2), last(2), lo, hi
+   logical :: rows, known
+
+   if ( WINDOW%same_range .and. WINDOW%isstop == MSC ) then
+      lo = WINDOW%idcmin(1)
+      hi = WINDOW%idcmax(1)
+!        the common case: nothing changed since the previous point
+      if ( WINDOW%mask_known .and. WINDOW%mask_uniform .and. &
+         WINDOW%mask_idlo == lo .and. WINDOW%mask_idhi == hi ) return
+   end if
+
+   rows = associated(WINDOW%mask_lo) .and. associated(WINDOW%mask_hi)
+   if ( rows ) rows = size(WINDOW%mask_lo) >= MSC .and. size(WINDOW%mask_hi) >= MSC
+
+   if ( WINDOW%same_range .and. WINDOW%isstop == MSC ) then
+      call direction_segments(lo, hi, nseg, first, last)
+      ANYBIN = .false.
+      do iseg = 1, nseg
+         ANYBIN(first(iseg):last(iseg),:) = .true.
+      end do
+      if ( rows ) then
+         WINDOW%mask_lo(1:MSC) = lo
+         WINDOW%mask_hi(1:MSC) = hi
+      end if
+      WINDOW%mask_known = .true.
+      WINDOW%mask_uniform = .true.
+      WINDOW%mask_idlo = lo
+      WINDOW%mask_idhi = hi
+   else
+!        without the two arrays nothing is remembered per frequency
+      known = WINDOW%mask_known .and. rows
+      do is = 1, MSC
+         if ( is <= WINDOW%isstop ) then
+            lo = WINDOW%idcmin(is)
+            hi = WINDOW%idcmax(is)
+         else
+            lo = 1
+            hi = 0
+         end if
+         if ( known ) then
+            if ( WINDOW%mask_lo(is) == lo .and. WINDOW%mask_hi(is) == hi ) cycle
+         end if
+         call direction_segments(lo, hi, nseg, first, last)
+         ANYBIN(:,is) = .false.
+         do iseg = 1, nseg
+            ANYBIN(first(iseg):last(iseg),is) = .true.
+         end do
+         if ( rows ) then
+            WINDOW%mask_lo(is) = lo
+            WINDOW%mask_hi(is) = hi
+         end if
+      end do
+      WINDOW%mask_known = rows
+      WINDOW%mask_uniform = .false.
+   end if
+end subroutine fill_sweep_bin_mask
 
 !  Whether every active bin of the sweep lies inside IDCMIN..IDCMAX.
 !

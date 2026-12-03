@@ -956,7 +956,7 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
       COMPDA(MCGRD,MCMVAR)
 
    INTEGER, DIMENSION(:), ALLOCATABLE, TARGET :: IDCMIN, IDCMAX, &
-      ISCMIN, ISCMAX
+      ISCMIN, ISCMAX, MASKLO, MASKHI
    TYPE(spectral_window_t) :: SPECTRAL_WINDOW
    TYPE(iteration_cache_t) :: ITERATION_CACHE
 
@@ -1515,7 +1515,7 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
    END IF
    !$OMP PARALLEL DEFAULT(SHARED) &
       !$OMP PRIVATE(ITER, SWPDIR, ISWP, IX, IY, II, IJ, IK, THREAD_INDEX) &
-      !$OMP PRIVATE(IDCMIN, IDCMAX, ISCMIN, ISCMAX, SPECTRAL_WINDOW, ITERATION_CACHE) &
+      !$OMP PRIVATE(IDCMIN, IDCMAX, ISCMIN, ISCMAX, MASKLO, MASKHI, SPECTRAL_WINDOW, ITERATION_CACHE) &
       !$OMP PRIVATE(OBST_DIRTY, INOCNT, NCALM_T, CALM_PT, FBD) &
       !$OMP PRIVATE(IP,IDC,ISC,IGP_SWEEP) &
       !$OMP PRIVATE(I1GRD,I2GRD,I1MYC,I2MYC) &
@@ -1573,6 +1573,13 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
    SPECTRAL_WINDOW%IDCMAX => IDCMAX
    SPECTRAL_WINDOW%ISCMIN => ISCMIN
    SPECTRAL_WINDOW%ISCMAX => ISCMAX
+!     the ranges for which the bin mask of this thread is filled; it holds
+!     nothing yet that FILL_SWEEP_BIN_MASK may keep
+   ALLOCATE(MASKLO(MSC))
+   ALLOCATE(MASKHI(MSC))
+   SPECTRAL_WINDOW%mask_lo => MASKLO
+   SPECTRAL_WINDOW%mask_hi => MASKHI
+   SPECTRAL_WINDOW%mask_known = .FALSE.
 !     *** quadruplets ***
    IF ( IQUAD .GE. 1) THEN
       ALLOCATE(THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%SOURCE%DIA%UE(MSC4MI:MSC4MA,MDC4MI:MDC4MA))
@@ -2879,6 +2886,8 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
    DEALLOCATE(IDCMAX)
    DEALLOCATE(ISCMIN)
    DEALLOCATE(ISCMAX)
+   DEALLOCATE(MASKLO)
+   DEALLOCATE(MASKHI)
    CALL THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%SOURCE%DIA%RELEASE()
    DEALLOCATE(QTL1)
    DEALLOCATE(QTL2)
@@ -3878,16 +3887,12 @@ SUBROUTINE SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, DT, XIS, SWTSDA, INOCNV, 
          END DO
       END IF
 
-!     HJLIM and SOLPRE_OUTSIDE read ANYBIN even on this fast path. For a
-!     current the active direction range can differ at every frequency.
-      LSWMAT(:,:,JABIN) = .FALSE.
-      DO IS = 1, WINDOW%ISSTOP
-         CALL direction_segments(WINDOW%IDCMIN(IS), WINDOW%IDCMAX(IS), &
-            NSEG_C, SEG_LO_C, SEG_HI_C)
-         DO ISEG_C = 1, NSEG_C
-            LSWMAT(SEG_LO_C(ISEG_C):SEG_HI_C(ISEG_C),IS,JABIN) = .TRUE.
-         END DO
-      END DO
+!     Kernels without a route of their own for the sweep window read ANYBIN
+!     on this fast path too: the limiter and the outside-bin step for a range
+!     that differs per frequency. FILL_SWEEP_BIN_MASK keeps the mask that of
+!     this point, and fills only the frequencies whose range changed since
+!     the previous point.
+      CALL fill_sweep_bin_mask(WINDOW, LSWMAT(1,1,JABIN))
    ELSE
 !     *** Get grid point numbers for points in computational stencil ***
       st_ix(1) = IX

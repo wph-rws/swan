@@ -458,6 +458,12 @@ if( BUILD_TESTING )
   target_link_libraries( test_sweep_sector_budget PRIVATE swan${VERSION} )
   add_test( NAME sweep_sector_budget COMMAND test_sweep_sector_budget )
 
+  # The bin mask of the fast path: filled again when the range of the sweep
+  # changes, and only then.
+  add_executable( test_sweep_bin_mask tests/test_sweep_bin_mask.f90 )
+  target_link_libraries( test_sweep_bin_mask PRIVATE swan${VERSION} )
+  add_test( NAME sweep_bin_mask COMMAND test_sweep_bin_mask )
+
   # Runs SWMAIN twice in one process. It needs a directory of its own because
   # both runs write INPUT, PRINT and the result table in the working directory.
   add_executable( test_two_cases tests/test_two_cases.f90 )

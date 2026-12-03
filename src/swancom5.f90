@@ -621,6 +621,9 @@ SUBROUTINE SWPSEL(SWPDIR    ,WINDOW    ,CAX       , &
    SECTOR_1 = 0
    IRREGULAR = .FALSE.
    WINDOW%exact_sector = .TRUE.
+!     ANYBIN is filled below, so it is no longer the mask that
+!     FILL_SWEEP_BIN_MASK remembers
+   WINDOW%mask_known = .FALSE.
 
    IF (ICUR.GT.0 .AND. MDC.LE.256 .AND. .NOT.(TESTFL .AND. ITEST.GE.190)) THEN
 !     Single-pass current path: evaluate active bins in a pure SIMD loop per
