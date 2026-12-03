@@ -148,7 +148,11 @@ from 16% of the processor time to under 1%.
   each on a core of its own; never with 8. This machine (Core Ultra 9 185H)
   has six performance cores: logical CPUs 0-1 and 10-19, two per core; WSL
   does not show which CPU is which kind (`start /affinity` pins a run under
-  Windows). Checks of the output itself can run under WSL.
+  Windows). Checks of the output itself can run under WSL. Build the
+  programs for it from WSL with `python3 benchmarks/windows/build_commit.py
+  COMMIT` (or `--worktree`), which copies the source of the commit to
+  `C:\temp\swan-win`, builds it there with MSYS2 gfortran 16.2 and prints
+  the path of its `swan.exe`; do not write a build script per round.
 - Run the builds in turn, several times, and use the median. Time only on a
   quiet machine: check that no other agent, build or run is busy, and say so
   when that was not possible.
@@ -261,3 +265,6 @@ one found.
 - perf under WSL (software events only), callgrind and hyperfine: profiles,
   instruction counts and repeated timings. An instruction count is not a
   time.
+- VTune under Windows: processor time per routine of the Windows build, and
+  how long and how often threads wait; with administrator rights also
+  instruction counts from the hardware counters.

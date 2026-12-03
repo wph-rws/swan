@@ -72,9 +72,10 @@ Their output goes to `build-*` directories, which git ignores.
 
 What does not work here: WSL2 gives no hardware performance counters, so
 `perf` only has software events (`task-clock`, `cpu-clock`) and cache misses
-or IPC cannot be measured; `rr`, likwid and most of VTune need those counters
-as well. The processor has performance and efficiency cores, so pin threads
-for multicore timings.
+or IPC cannot be measured; `rr` and likwid need those counters as well. VTune
+does run, under Windows itself; see "VTune under Windows" below. The
+processor has performance and efficiency cores, so pin threads for multicore
+timings.
 
 WSL2 also hides which logical CPU is which kind of core, and a virtual CPU
 is not tied to a physical one: `taskset` in WSL picks a CPU number, not a
@@ -92,3 +93,87 @@ P-core; on 15 November 2026 at `2466aa4`, with the laptop in use, 1.3 times
 (Voordelta). The sweep is a pipeline of grid rows with `SCHEDULE(STATIC,1)`, in
 which every row waits for the row before it, so the slowest thread sets the
 pace: one E-core among the threads slows all of them.
+
+## VTune under Windows
+
+Intel VTune 2026.3 is installed under Windows and profiles the Windows build
+of the fork. It answers two questions that perf under WSL cannot: how much of
+the processor time is spent waiting, and on what. It reads the debug
+information that gfortran writes, so no conversion to Windows symbols is
+needed. Tried on 3 December 2026 on commit `10acd3a` (MSYS2 gfortran 16.2,
+OpenMP, built with `-g`), with the deck `s_current` of the speed suite on four
+threads, a run of 2.4 s:
+
+- **Where the time goes: `-collect hotspots`.** Processor time per routine,
+  with the names that LTO leaves: `swcomp._omp_fn.0.lto_priv.0` is the
+  parallel region of `SWCOMP`, `strsd_cached.constprop.0` a copy of
+  `STRSD_CACHED` for constant arguments. Some code that LTO split off has no
+  name and shows as `func@0x14000348b`. `addr2line -e swan.exe 0x14000348b`
+  under WSL, on the same binary, gives its file and line; here both such
+  entries were lines of `SWSIP_SAME_RANGE`.
+- **Where threads wait: `-collect threading`.** Waiting time per
+  synchronisation object, and how often a thread waited there. The barriers
+  of libgomp show as semaphores: in a small test program with 400 parallel
+  regions on four threads, one semaphore had 1,200 waits, three per region.
+  VTune also splits processor time into effective time and spin time. In a
+  perf profile a spinning thread just counts as busy.
+- **Instructions per routine: hardware counters.** The analyses on
+  hardware events (`-collect uarch-exploration`, `memory-access`) need
+  administrator rights, and they work although Windows runs with
+  virtualisation-based security for WSL2. On the same deck,
+  `uarch-exploration` gave the instructions retired per routine (25.2
+  billion in `SWSNL2`, 7.8 billion in the parallel region of `SWCOMP`) and
+  the share of the pipeline that waits on memory. That is the job callgrind
+  does under WSL, now on the Windows program. Two limits. The counts are
+  estimates: VTune samples every few million events and multiplies, where
+  callgrind counts every instruction; for runs of seconds the error is
+  small. And the driver for call stacks (`vtss`) does not start on this
+  machine, probably because Windows memory integrity blocks it, so hardware
+  samples come per routine without the chain of callers.
+
+The steps, all from WSL:
+
+1. Build with debug information. `-g` adds the names and lines; in the build
+   of `10acd3a` it changed 71 instructions, and only in which register they
+   use:
+
+       EXE=$(python3 benchmarks/windows/build_commit.py HEAD --variant g --flags=-g)
+
+2. Run VTune on a deck folder (the command file is its `INPUT`, the file
+   given with `--input`, or its only `.swn`):
+
+       python3 benchmarks/windows/vtune_profile.py "$EXE" DECKDIR
+       python3 benchmarks/windows/vtune_profile.py "$EXE" DECKDIR --collect threading
+       python3 benchmarks/windows/vtune_profile.py "$EXE" DECKDIR --collect uarch-exploration
+
+   The script copies the deck to a job folder under
+   `C:\temp\swan-win\vtune-jobs`, pins the threads to performance cores
+   (`--threads`, default 4), and prints the summary. The job folder keeps
+   the result for the VTune window, `summary.txt`, the time per routine in
+   `functions.csv` and, for hardware counters, the counts per routine in
+   `events.csv`.
+
+3. The analyses on hardware counters go through the scheduled task
+   `\SWAN\VTune`, which runs them with administrator rights without asking.
+   Set it up once with `vtune_profile.py --install`; Windows asks for
+   permission that one time. The task runs `vtune_job.ps1` from
+   `C:\ProgramData\swan-vtune`, which only administrators can change, and
+   that script accepts only a `swan.exe` under `C:\temp\swan-win`, a few
+   VTune analyses and up to six threads. What the task opens up: any program
+   of the user can start it, and the `swan.exe` it runs lies in a folder the
+   user can write to. How to remove it is in `vtune_task_install.ps1`.
+
+What a recording is not:
+
+- **It is not a timing.** Recording costs time, and `uarch-exploration`
+  switches between groups of counters during the run, so each count is
+  extrapolated from part of it. Times come from
+  `benchmarks/windows/speed_suite.ps1`.
+- **A short run gives few samples.** VTune takes about one sample every
+  10 ms per thread, so a deck of a few seconds is the shortest that gives a
+  usable picture.
+- **Windows routines have no names.** VTune warns "Cannot locate debugging
+  information" for `ntdll.dll`, `ucrtbase.dll` and the other DLLs of
+  Windows, and lists their time under the DLL. The Windows heap and its lock
+  live in `ntdll`. To see that lock by name, VTune would need the symbol
+  server of Microsoft, which has not been tried.
