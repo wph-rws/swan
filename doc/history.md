@@ -263,3 +263,30 @@ that part; those states are not in the history, and the numbers stand as
 an account of the work. The timings of the commits as they are in the
 history are those under Windows in
 [../benchmarks/speed-vs-upstream.md](../benchmarks/speed-vs-upstream.md).
+
+## Timings of 25 November to 2 December 2026
+
+On 3 December 2026 the commits after `51fa9a9` were put in order once
+more, in the same way: one commit for each subject or round of
+measurements, with what was found later about a change in the commit of
+that change. The timings of those days were made on builds of the source
+as it then was. Each of those builds has the source of a commit of this
+history, or differs from it as the table says; the documents, the scripts
+and the result directories name that commit. None of these builds was
+timed again.
+
+| Build that was timed | Named as | How its source differs from that commit |
+|---|---|---|
+| the round of 25 November (the Windows build `m1125`) | `471f379` | `FAC3WW` asked in one statement whether the dispersion cache is filled and whether its depth is that of the point; the commit has two statements. The output of the timed decks and the time are the same. |
+| the suite of 1 December: every build from `1d6976d` on | `1d6976d` to `6cfde02` | The northward component of the Janssen wave stress was zero. The timed deck with Janssen, `s_janssen`, has a wind from the west. |
+| the suite of 1 December: every build from `ea1111f` on | `ea1111f` to `6cfde02` | Without the barrier before the exchange of `COMPDA`, once per iteration. The matrix entries of refraction above the highest refracted frequency were cleared only with the frequency shift on, which every timed deck has. `SwanConvAccurPar` stood in `SwanConvAccur.f90`; it is the same code. |
+| the suite of 1 December: every build from `36d71f7` on | `36d71f7`, `6cfde02` | The cached fast path did not fill the active bin mask; the commit clears and fills that mask at each visit of a grid point. A run with a mud layer could reuse the sweep cache from one time step to the next; the timed deck with mud, `n_mud`, has a changing water level, which builds the cache again at every step in both. |
+| the suite of 1 December: the build of `6cfde02` (series A, C, D and E, and `s_setup` in series B) | `6cfde02` | With a mud layer `SETUPP` took the wave number of the dispersion cache, and the refresh of the sweep cache after a set-up dropped the flag that the frequency shift needs without refraction. No timed deck has set-up with mud, or set-up without refraction. |
+
+The messages of the commits of 30 November to 2 December (`c04cb8d` to
+`0aecdca`) also give timings, under WSL2 and under Windows, of the source
+as it was when each was written; those numbers stand as an account of the
+work. The work of 2 December (`5dfae33` to `0aecdca`) has no timings in
+this repository. Where one commit holds several parts that were built and
+compared one after the other, as `eac0131` does, the states between the
+parts are not in the history.
