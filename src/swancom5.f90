@@ -1712,6 +1712,7 @@ SUBROUTINE SPROSD (SPCSIG     ,KWAVE      ,CAS        , &
    REAL  :: REFR_COEF_V(MSC), DCDX_V(MSC), DCDY_V(MSC), CAST1_V(MSC), CAST5_V(MSC)
    REAL  :: RDX1_H, RDX2_H, RDY1_H, RDY2_H
    LOGICAL :: HOIST_DIR, FAST_GRADK, USE_SINH_CACHE, USE_KWAVE_CACHE
+   LOGICAL :: STENCIL_HAS_LAND ! a point of the five-point stencil is land or dry, now or in the previous time step
    REAL  :: DHDX   ,DHDY ! depth gradient
    REAL  :: DCDX   ,DCDY ! celerity gradient
    REAL  :: DUXDX ,DUXDY ,DUYDX ,DUYDY ! current velocity gradients
@@ -1805,12 +1806,24 @@ SUBROUTINE SPROSD (SPCSIG     ,KWAVE      ,CAS        , &
 
 !     Refraction and frequency shift are not defined for points
 !     neighbouring to landpoints
+!
+!     Upstream tests the depth of the previous time step only (DEP1), but
+!     takes the gradients below from the new depth (DEP2) and from wave
+!     numbers that belong to it. A neighbour that falls dry in this time
+!     step, or by the set-up of this iteration, has KWAVE = -1, so with the
+!     gradient of the phase speed (IGRADK = 1) its phase speed is -sigma,
+!     and the point next to the new waterline gets a refraction that belongs
+!     to no depth. The fork tests both depths.
 
-   IF ( (KCG1.EQ.1).OR.(DEP1(KCG1).LE.DEPMIN).OR. &
-      (KCG2.EQ.1).OR.(DEP1(KCG2).LE.DEPMIN).OR. &
-      (KCG3.EQ.1).OR.(DEP1(KCG3).LE.DEPMIN).OR. &
-      (KCG4.EQ.1).OR.(DEP1(KCG4).LE.DEPMIN).OR. &
-      (KCG5.EQ.1).OR.(DEP1(KCG5).LE.DEPMIN) ) THEN
+   STENCIL_HAS_LAND = (KCG1.EQ.1) .OR. (KCG2.EQ.1) .OR. (KCG3.EQ.1) .OR. &
+      (KCG4.EQ.1) .OR. (KCG5.EQ.1) .OR. &
+      (DEP1(KCG1).LE.DEPMIN) .OR. (DEP1(KCG2).LE.DEPMIN) .OR. &
+      (DEP1(KCG3).LE.DEPMIN) .OR. (DEP1(KCG4).LE.DEPMIN) .OR. &
+      (DEP1(KCG5).LE.DEPMIN) .OR. &
+      (DEP2(KCG1).LE.DEPMIN) .OR. (DEP2(KCG2).LE.DEPMIN) .OR. &
+      (DEP2(KCG3).LE.DEPMIN) .OR. (DEP2(KCG4).LE.DEPMIN) .OR. &
+      (DEP2(KCG5).LE.DEPMIN)
+   IF ( STENCIL_HAS_LAND ) THEN
       DO IS = 1, MSC
          DO ID = 1, MDC
             CAD(ID,IS,1) = 0.

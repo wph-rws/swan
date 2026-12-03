@@ -746,6 +746,16 @@ if( BUILD_TESTING )
   )
   set_tests_properties( diffraction_workspace PROPERTIES RUN_SERIAL TRUE TIMEOUT 300 )
 
+  # A shoal that falls dry in a time step and a lagoon behind a dry ridge:
+  # the refraction next to the new waterline and the set-up of a cut-off
+  # basin (BF-82, BF-83).
+  add_test(
+    NAME dry_points
+    COMMAND ${CMAKE_COMMAND} -E env ${SWAN_PYTEST_ENVIRONMENT}
+            ${Python3_EXECUTABLE} -m pytest
+            ${CMAKE_SOURCE_DIR}/tests/test_dry_points.py -q
+  )
+
   # SWMAIN sets abrupt underflow, and only the run time shows when that is
   # lost. This shows it in the output: the source terms of a test point hold
   # subnormal numbers when the run computes with gradual underflow.
