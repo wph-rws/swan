@@ -2161,6 +2161,43 @@ of `SPROSD` (BF-82) split in two, tried on top of `935a6a3`: the count of
 `SPROSD` did not move, and a loop of `SPROXY` that nothing had touched
 took 7.7e6 more instructions on `s_komen`.
 
+## Copying the DIA work spectrum, 3 December 2026
+
+`ae8b3ff` copies groups of neighbouring directions into contiguous frequency
+columns of the DIA work spectrum. On the six-iteration `s_komen` and
+`s_current` decks, Callgrind counted 3.8% and 2.5% fewer instructions in the
+whole run against `6f593e4`. The Hsig blocks were byte-identical. The quick
+check passed all 85 selected CTests and gave byte-identical output on its
+eight decks at one and four threads.
+
+On native Windows, the table gives median times in seconds from `935a6a3`
+to `ae8b3ff`. Both builds used MSYS2 gfortran 16.2, Release with OpenMP and
+LTO. The runs alternated between builds with one worker per performance
+core, on logical CPUs 12, 14, 16, 18, 10 and 0, in that order. There were
+three runs per build except where marked, which had seven. The output
+checksums matched throughout. Background load varied during the series.
+
+| Deck | 1 worker | 2 workers | 4 workers | 6 workers |
+|---|---:|---:|---:|---:|
+| `s_komen` | 3.955 → 3.832 | 2.167 → 2.103 (7) | 1.252 → 1.203 | 0.996 → 0.980 (7) |
+| `s_current` | 6.736 → 6.609 | 3.829 → 3.752 | 2.166 → 2.149 | 1.710 → 1.671 |
+| `n_sl_current` | 9.233 → 8.993 | 5.229 → 4.869 | 2.955 → 2.827 (7) | 2.305 → 2.270 (7) |
+
+The seven-run series were repeats of settings where the first comparison
+had given a higher median for the new build. The first medians went from
+2.136 to 2.142 and 1.037 to 1.092 s on `s_komen` at two and six workers,
+and from 2.813 to 2.824 and 2.252 to 2.292 s on `n_sl_current` at four and
+six workers.
+
+Two checks on `s_current` used the same pinning and three runs per build.
+Against the build timed on 2 December (`03307e7`), `935a6a3` went from 7.105
+to 7.164 s at one worker and from 2.125 to 2.191 s at four. Splitting the
+old-depth and new-depth tests in `SPROSD` on top of `935a6a3` went from
+7.119 to 6.924 s at one worker and from 2.157 to 2.187 s at four. The output
+checksums matched. A separate set of five pairs at four workers compared
+`ae8b3ff` directly with the 2 December build. The medians went from 2.237
+to 2.308 s and the paired changes ranged from 5.4% shorter to 7.1% longer.
+
 ## Windows against Linux
 
 The Windows build does not give the output of the Linux build bit for bit.
