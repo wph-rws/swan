@@ -3696,21 +3696,21 @@ SUBROUTINE SORDUP (         WINDOW  ,CAX     , &
                   DP7 = 0.5
                END IF
                IF (KEEP_TRAN) THEN
-                  DO IS = 1, WINDOW%ISSTOP
-                     IF (READ_CACHE) THEN
-                        C1 = DP1 * prop_cgo(IS,IND1)
-                        C2 = DP2 * prop_cgo(IS,IND2)
-                        C3 = DP3 * prop_cgo(IS,IND3)
-                        C6 = DP6 * prop_cgo(IS,IND6)
-                        C7 = DP7 * prop_cgo(IS,IND7)
-                     ELSE
-                        C1 = DP1 * CGO(IS,1)
-                        C2 = DP2 * CGO(IS,2)
-                        C3 = DP3 * CGO(IS,3)
-                        C6 = DP6 * CGO(IS,6)
-                        C7 = DP7 * CGO(IS,7)
-                     END IF
-                     DO ISEG = 1, NSEG
+                  DO ISEG = 1, NSEG
+                     DO IS = 1, WINDOW%ISSTOP
+                        IF (READ_CACHE) THEN
+                           C1 = DP1 * prop_cgo(IS,IND1)
+                           C2 = DP2 * prop_cgo(IS,IND2)
+                           C3 = DP3 * prop_cgo(IS,IND3)
+                           C6 = DP6 * prop_cgo(IS,IND6)
+                           C7 = DP7 * prop_cgo(IS,IND7)
+                        ELSE
+                           C1 = DP1 * CGO(IS,1)
+                           C2 = DP2 * CGO(IS,2)
+                           C3 = DP3 * CGO(IS,3)
+                           C6 = DP6 * CGO(IS,6)
+                           C7 = DP7 * CGO(IS,7)
+                        END IF
                         !$OMP SIMD PRIVATE(FXY1, FXY2)
                         DO ID = SEG_LO(ISEG), SEG_HI(ISEG)
                            FXY1 = C1 * E12(ID)
@@ -3723,22 +3723,32 @@ SUBROUTINE SORDUP (         WINDOW  ,CAX     , &
                         END DO
                      END DO
                   END DO
-               ELSE
-                  DO IS = 1, WINDOW%ISSTOP
-                     IF (READ_CACHE) THEN
+               ELSE IF (READ_CACHE) THEN
+                  DO ISEG = 1, NSEG
+                     DO IS = 1, WINDOW%ISSTOP
                         C1 = DP1 * prop_cgo(IS,IND1)
                         C2 = DP2 * prop_cgo(IS,IND2)
                         C3 = DP3 * prop_cgo(IS,IND3)
                         C6 = DP6 * prop_cgo(IS,IND6)
                         C7 = DP7 * prop_cgo(IS,IND7)
-                     ELSE
+                        !$OMP SIMD PRIVATE(FXY1, FXY2)
+                        DO ID = SEG_LO(ISEG), SEG_HI(ISEG)
+                           FXY1 = C1 * E12(ID)
+                           FXY2 = (AC2(ID,IS,IND2)*C2 - AC2(ID,IS,IND6)*C6) * EX1(ID) + &
+                              (AC2(ID,IS,IND3)*C3 - AC2(ID,IS,IND7)*C7) * EY2(ID)
+                           IMATRA(ID,IS) = IMATRA(ID,IS) + FXY2
+                           IMATDA(ID,IS) = IMATDA(ID,IS) + FXY1
+                        END DO
+                     END DO
+                  END DO
+               ELSE
+                  DO ISEG = 1, NSEG
+                     DO IS = 1, WINDOW%ISSTOP
                         C1 = DP1 * CGO(IS,1)
                         C2 = DP2 * CGO(IS,2)
                         C3 = DP3 * CGO(IS,3)
                         C6 = DP6 * CGO(IS,6)
                         C7 = DP7 * CGO(IS,7)
-                     END IF
-                     DO ISEG = 1, NSEG
                         !$OMP SIMD PRIVATE(FXY1, FXY2)
                         DO ID = SEG_LO(ISEG), SEG_HI(ISEG)
                            FXY1 = C1 * E12(ID)

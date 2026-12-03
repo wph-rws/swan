@@ -1761,14 +1761,59 @@ SUBROUTINE SWSNL2 (WINDOW, WWINT, WWAWG, UE, SA1, SA2, SPCSIG, SNLC1, DAL1, DAL2
 
    BLOCK
       INTEGER :: J_LO, J_HI, N_IS, N_ID, NTAIL, K, K_OFF, ID_SHIFT
-      INTEGER :: JP_LO, JP_HI, JM_LO, JM_HI, D_MAX
+      INTEGER :: JP_LO, JP_HI, JM_LO, JM_HI, D_MAX, DP_MIN, DP_MAX, DM_MIN, DM_MAX
+      INTEGER :: J1_LO, J1_HI, J2_LO, J2_HI, J_BOTH_LO, J_BOTH_HI
+      INTEGER :: ISCHG_T, ISHGH_T, UE_LO_T, UE_HI_T
       REAL :: TAIL_FAC(64), FAC_IS(64)
       REAL :: UP(64, 64), UM(64, 64)
       REAL :: WISP, WISP1, WIDP, WIDP1, WISM, WISM1, WIDM, WIDM1, U_TOP, CONS_PQ
+      LOGICAL :: TIGHT_RANGE
 
+      DP_MIN = MIN(IDP, IDP1)
+      DP_MAX = MAX(IDP, IDP1)
+      DM_MIN = MIN(IDM, IDM1)
+      DM_MAX = MAX(IDM, IDM1)
+      D_MAX = MAX(DP_MAX, DM_MAX)
+
+      ISCHG_T = ISCHG
+      ISHGH_T = ISHGH
       J_LO = IDLOW - IIID
       J_HI = IDHGH + IIID
-      NTAIL = ISHGH - MSC
+
+      TIGHT_RANGE = (.NOT.PERCIR) .AND. (.NOT.LTSTFL) .AND. &
+         IDP.GE.0 .AND. IDP1.GE.0 .AND. IDM.GE.0 .AND. IDM1.GE.0 .AND. &
+         WINDOW%ISSTOP.GE.1 .AND. WINDOW%IDDLOW.LE.WINDOW%IDDTOP .AND. &
+         (WINDOW%IDDLOW - D_MAX).GE.IDCLOW .AND. (WINDOW%IDDTOP + D_MAX).LE.IDCHGH
+
+      IF (TIGHT_RANGE) THEN
+         J1_LO = WINDOW%IDDLOW - DP_MAX
+         J1_HI = WINDOW%IDDTOP + DM_MAX
+         J2_LO = WINDOW%IDDLOW - DM_MAX
+         J2_HI = WINDOW%IDDTOP + DP_MAX
+         J_BOTH_LO = MAX(J1_LO, J2_LO)
+         J_BOTH_HI = MIN(J1_HI, J2_HI)
+         JP_LO = MIN(J1_LO + DP_MIN, J2_LO - DP_MAX)
+         JP_HI = MAX(J1_HI + DP_MAX, J2_HI - DP_MIN)
+         JM_LO = MIN(J1_LO - DM_MAX, J2_LO + DM_MIN)
+         JM_HI = MAX(J1_HI - DM_MIN, J2_HI + DM_MAX)
+         UE_LO_T = MIN(J1_LO, J2_LO, JP_LO, JM_LO)
+         UE_HI_T = MAX(J1_HI, J2_HI, JP_HI, JM_HI)
+         ISCHG_T = MIN(ISCHG, WINDOW%ISSTOP - MIN(0, ISP, ISP1, ISM, ISM1))
+         ISHGH_T = MIN(ISHGH, ISCHG_T + MAX(0, ISP, ISP1, ISM, ISM1))
+         N_IS = ISCHG_T - ISCLW + 1
+         N_ID = UE_HI_T - UE_LO_T + 1
+         IF (N_IS.GE.1 .AND. N_IS.LE.64 .AND. N_ID.GE.1 .AND. N_ID.LE.64 .AND. &
+            UE_LO_T.GE.J_LO .AND. UE_HI_T.LE.J_HI) THEN
+            J_LO = UE_LO_T
+            J_HI = UE_HI_T
+         ELSE
+            TIGHT_RANGE = .FALSE.
+            ISCHG_T = ISCHG
+            ISHGH_T = ISHGH
+         END IF
+      END IF
+
+      NTAIL = ISHGH_T - MSC
 !     Copy groups of neighbouring directions into contiguous frequency
 !     columns of UE. Split at the seam once per group of directions and
 !     compute the frequency factor once for the whole copy.
@@ -1845,9 +1890,9 @@ SUBROUTINE SWSNL2 (WINDOW, WWINT, WWAWG, UE, SA1, SA2, SPCSIG, SNLC1, DAL1, DAL2
                UE(MSC + K, ID) = U_TOP * TAIL_FAC(K)
             END DO
          END DO
-      ELSE
+      ELSE IF (NTAIL.GE.1) THEN
          DO ID = J_LO, J_HI
-            DO IS = MSC + 1, ISHGH
+            DO IS = MSC + 1, ISHGH_T
                UE(IS, ID) = UE(IS - 1, ID) * FACHFR
             END DO
          END DO
@@ -1860,18 +1905,19 @@ SUBROUTINE SWSNL2 (WINDOW, WWINT, WWAWG, UE, SA1, SA2, SPCSIG, SNLC1, DAL1, DAL2
 !     (WIDP,WIDP1) and AWG5..8 = (WISM,WISM1) x (WIDM,WIDM1), with each 1D
 !     pair summing to 1. Recovering those 1D weights by summing rows/columns
 !     of AWG lets us blend UE in frequency once per direction into fixed-size
-!     stack arrays UP and UM (no heap allocation), cutting the loads and
-!     multiply-adds in EP1, EP2, EM1 and EM2 in half. The guard checks that
-!     all shifted direction indices lie inside the filled range J_LO..J_HI
-!     and fit within the 64x64 stack buffers (32 KB total, L1-resident);
-!     larger grids fall back below.
+!     stack arrays UP and UM (32 KB total, fits in L1D), cutting the loads
+!     and multiply-adds in EP1, EP2, EM1 and EM2 in half.
+!
+!     On non-periodic sweeps without trace output, compute UE, UP, UM, SA1
+!     and SA2 only on the exact direction columns and frequencies that the
+!     source gather reads.
 
-      N_IS = ISCHG - ISCLW + 1
+      N_IS = ISCHG_T - ISCLW + 1
       N_ID = J_HI - J_LO + 1
-      D_MAX = MAX(IDP, IDP1, IDM, IDM1)
       CONS_PQ = CONS * PQUAD(2)
-      IF (N_IS.GE.1 .AND. N_IS.LE.64 .AND. N_ID.GE.1 .AND. N_ID.LE.64 .AND. &
-         IDCLOW - D_MAX.GE.J_LO .AND. IDCHGH + D_MAX.LE.J_HI) THEN
+
+      IF (TIGHT_RANGE .OR. (N_IS.GE.1 .AND. N_IS.LE.64 .AND. N_ID.GE.1 .AND. N_ID.LE.64 .AND. &
+         IDCLOW - D_MAX.GE.J_LO .AND. IDCHGH + D_MAX.LE.J_HI)) THEN
          WISP  = AWG1 + AWG2
          WISP1 = AWG3 + AWG4
          WIDP  = AWG1 + AWG3
@@ -1886,41 +1932,124 @@ SUBROUTINE SWSNL2 (WINDOW, WWINT, WWAWG, UE, SA1, SA2, SPCSIG, SNLC1, DAL1, DAL2
          DO K = 1, N_IS
             FAC_IS(K) = CONS_PQ * AF11(K_OFF + K)
          END DO
-         JP_LO = IDCLOW - MAX(IDP, IDP1)
-         JP_HI = IDCHGH + MAX(IDP, IDP1)
-         DO ID = JP_LO, JP_HI
-            !$OMP SIMD
-            DO K = 1, N_IS
-               UP(K, ID + ID_SHIFT) = WISP * UE(K_OFF + K + ISP1, ID) + &
-                  WISP1 * UE(K_OFF + K + ISP, ID)
+
+         IF (TIGHT_RANGE) THEN
+            DO ID = JP_LO, JP_HI
+               !$OMP SIMD
+               DO K = 1, N_IS
+                  UP(K, ID + ID_SHIFT) = WISP * UE(K_OFF + K + ISP1, ID) + &
+                     WISP1 * UE(K_OFF + K + ISP, ID)
+               END DO
             END DO
-         END DO
-         JM_LO = IDCLOW - MAX(IDM, IDM1)
-         JM_HI = IDCHGH + MAX(IDM, IDM1)
-         DO ID = JM_LO, JM_HI
-            !$OMP SIMD
-            DO K = 1, N_IS
-               UM(K, ID + ID_SHIFT) = WISM * UE(K_OFF + K + ISM1, ID) + &
-                  WISM1 * UE(K_OFF + K + ISM, ID)
+            DO ID = JM_LO, JM_HI
+               !$OMP SIMD
+               DO K = 1, N_IS
+                  UM(K, ID + ID_SHIFT) = WISM * UE(K_OFF + K + ISM1, ID) + &
+                     WISM1 * UE(K_OFF + K + ISM, ID)
+               END DO
             END DO
-         END DO
-         DO ID = IDCLOW, IDCHGH
-            !$OMP SIMD PRIVATE(E00, EP1, EM1, EP2, EM2, FACTOR, SA1A, SA1B, SA2A, SA2B)
-            DO K = 1, N_IS
-               E00 = UE(K_OFF + K, ID)
-               EP1 = WIDP * UP(K, ID + IDP1 + ID_SHIFT) + WIDP1 * UP(K, ID + IDP + ID_SHIFT)
-               EM1 = WIDM * UM(K, ID - IDM1 + ID_SHIFT) + WIDM1 * UM(K, ID - IDM + ID_SHIFT)
-               EP2 = WIDP * UP(K, ID - IDP1 + ID_SHIFT) + WIDP1 * UP(K, ID - IDP + ID_SHIFT)
-               EM2 = WIDM * UM(K, ID + IDM1 + ID_SHIFT) + WIDM1 * UM(K, ID + IDM + ID_SHIFT)
-               FACTOR = FAC_IS(K) * E00
-               SA1A = E00 * (EP1 * DAL1 + EM1 * DAL2)
-               SA1B = SA1A - EP1 * EM1 * DAL3
-               SA2A = E00 * (EP2 * DAL1 + EM2 * DAL2)
-               SA2B = SA2A - EP2 * EM2 * DAL3
-               SA1(K_OFF + K, ID) = FACTOR * SA1B
-               SA2(K_OFF + K, ID) = FACTOR * SA2B
+            DO ID = J2_LO, J_BOTH_LO - 1
+               !$OMP SIMD PRIVATE(E00, EP2, EM2, FACTOR, SA2A, SA2B)
+               DO K = 1, N_IS
+                  E00 = UE(K_OFF + K, ID)
+                  EP2 = WIDP * UP(K, ID - IDP1 + ID_SHIFT) + WIDP1 * UP(K, ID - IDP + ID_SHIFT)
+                  EM2 = WIDM * UM(K, ID + IDM1 + ID_SHIFT) + WIDM1 * UM(K, ID + IDM + ID_SHIFT)
+                  FACTOR = FAC_IS(K) * E00
+                  SA2A = E00 * (EP2 * DAL1 + EM2 * DAL2)
+                  SA2B = SA2A - EP2 * EM2 * DAL3
+                  SA2(K_OFF + K, ID) = FACTOR * SA2B
+               END DO
             END DO
-         END DO
+            DO ID = J1_LO, J_BOTH_LO - 1
+               !$OMP SIMD PRIVATE(E00, EP1, EM1, FACTOR, SA1A, SA1B)
+               DO K = 1, N_IS
+                  E00 = UE(K_OFF + K, ID)
+                  EP1 = WIDP * UP(K, ID + IDP1 + ID_SHIFT) + WIDP1 * UP(K, ID + IDP + ID_SHIFT)
+                  EM1 = WIDM * UM(K, ID - IDM1 + ID_SHIFT) + WIDM1 * UM(K, ID - IDM + ID_SHIFT)
+                  FACTOR = FAC_IS(K) * E00
+                  SA1A = E00 * (EP1 * DAL1 + EM1 * DAL2)
+                  SA1B = SA1A - EP1 * EM1 * DAL3
+                  SA1(K_OFF + K, ID) = FACTOR * SA1B
+               END DO
+            END DO
+            DO ID = J_BOTH_LO, J_BOTH_HI
+               !$OMP SIMD PRIVATE(E00, EP1, EM1, EP2, EM2, FACTOR, SA1A, SA1B, SA2A, SA2B)
+               DO K = 1, N_IS
+                  E00 = UE(K_OFF + K, ID)
+                  EP1 = WIDP * UP(K, ID + IDP1 + ID_SHIFT) + WIDP1 * UP(K, ID + IDP + ID_SHIFT)
+                  EM1 = WIDM * UM(K, ID - IDM1 + ID_SHIFT) + WIDM1 * UM(K, ID - IDM + ID_SHIFT)
+                  EP2 = WIDP * UP(K, ID - IDP1 + ID_SHIFT) + WIDP1 * UP(K, ID - IDP + ID_SHIFT)
+                  EM2 = WIDM * UM(K, ID + IDM1 + ID_SHIFT) + WIDM1 * UM(K, ID + IDM + ID_SHIFT)
+                  FACTOR = FAC_IS(K) * E00
+                  SA1A = E00 * (EP1 * DAL1 + EM1 * DAL2)
+                  SA1B = SA1A - EP1 * EM1 * DAL3
+                  SA2A = E00 * (EP2 * DAL1 + EM2 * DAL2)
+                  SA2B = SA2A - EP2 * EM2 * DAL3
+                  SA1(K_OFF + K, ID) = FACTOR * SA1B
+                  SA2(K_OFF + K, ID) = FACTOR * SA2B
+               END DO
+            END DO
+            DO ID = J_BOTH_HI + 1, J1_HI
+               !$OMP SIMD PRIVATE(E00, EP1, EM1, FACTOR, SA1A, SA1B)
+               DO K = 1, N_IS
+                  E00 = UE(K_OFF + K, ID)
+                  EP1 = WIDP * UP(K, ID + IDP1 + ID_SHIFT) + WIDP1 * UP(K, ID + IDP + ID_SHIFT)
+                  EM1 = WIDM * UM(K, ID - IDM1 + ID_SHIFT) + WIDM1 * UM(K, ID - IDM + ID_SHIFT)
+                  FACTOR = FAC_IS(K) * E00
+                  SA1A = E00 * (EP1 * DAL1 + EM1 * DAL2)
+                  SA1B = SA1A - EP1 * EM1 * DAL3
+                  SA1(K_OFF + K, ID) = FACTOR * SA1B
+               END DO
+            END DO
+            DO ID = J_BOTH_HI + 1, J2_HI
+               !$OMP SIMD PRIVATE(E00, EP2, EM2, FACTOR, SA2A, SA2B)
+               DO K = 1, N_IS
+                  E00 = UE(K_OFF + K, ID)
+                  EP2 = WIDP * UP(K, ID - IDP1 + ID_SHIFT) + WIDP1 * UP(K, ID - IDP + ID_SHIFT)
+                  EM2 = WIDM * UM(K, ID + IDM1 + ID_SHIFT) + WIDM1 * UM(K, ID + IDM + ID_SHIFT)
+                  FACTOR = FAC_IS(K) * E00
+                  SA2A = E00 * (EP2 * DAL1 + EM2 * DAL2)
+                  SA2B = SA2A - EP2 * EM2 * DAL3
+                  SA2(K_OFF + K, ID) = FACTOR * SA2B
+               END DO
+            END DO
+         ELSE
+            JP_LO = IDCLOW - DP_MAX
+            JP_HI = IDCHGH + DP_MAX
+            DO ID = JP_LO, JP_HI
+               !$OMP SIMD
+               DO K = 1, N_IS
+                  UP(K, ID + ID_SHIFT) = WISP * UE(K_OFF + K + ISP1, ID) + &
+                     WISP1 * UE(K_OFF + K + ISP, ID)
+               END DO
+            END DO
+            JM_LO = IDCLOW - DM_MAX
+            JM_HI = IDCHGH + DM_MAX
+            DO ID = JM_LO, JM_HI
+               !$OMP SIMD
+               DO K = 1, N_IS
+                  UM(K, ID + ID_SHIFT) = WISM * UE(K_OFF + K + ISM1, ID) + &
+                     WISM1 * UE(K_OFF + K + ISM, ID)
+               END DO
+            END DO
+            DO ID = IDCLOW, IDCHGH
+               !$OMP SIMD PRIVATE(E00, EP1, EM1, EP2, EM2, FACTOR, SA1A, SA1B, SA2A, SA2B)
+               DO K = 1, N_IS
+                  E00 = UE(K_OFF + K, ID)
+                  EP1 = WIDP * UP(K, ID + IDP1 + ID_SHIFT) + WIDP1 * UP(K, ID + IDP + ID_SHIFT)
+                  EM1 = WIDM * UM(K, ID - IDM1 + ID_SHIFT) + WIDM1 * UM(K, ID - IDM + ID_SHIFT)
+                  EP2 = WIDP * UP(K, ID - IDP1 + ID_SHIFT) + WIDP1 * UP(K, ID - IDP + ID_SHIFT)
+                  EM2 = WIDM * UM(K, ID + IDM1 + ID_SHIFT) + WIDM1 * UM(K, ID + IDM + ID_SHIFT)
+                  FACTOR = FAC_IS(K) * E00
+                  SA1A = E00 * (EP1 * DAL1 + EM1 * DAL2)
+                  SA1B = SA1A - EP1 * EM1 * DAL3
+                  SA2A = E00 * (EP2 * DAL1 + EM2 * DAL2)
+                  SA2B = SA2A - EP2 * EM2 * DAL3
+                  SA1(K_OFF + K, ID) = FACTOR * SA1B
+                  SA2(K_OFF + K, ID) = FACTOR * SA2B
+               END DO
+            END DO
+         END IF
       ELSE
          DO ID = IDCLOW , IDCHGH
 !           the values of one bin are named private, so that the loop does
@@ -2071,20 +2200,45 @@ SUBROUTINE SWSNL2 (WINDOW, WWINT, WWAWG, UE, SA1, SA2, SPCSIG, SNLC1, DAL1, DAL2
                NSEG = WINDOW%nseg
                IDFIRST = WINDOW%seg_first
                IDLAST = WINDOW%seg_last
-               DO I = 1, WINDOW%ISSTOP
-                  SIGPI = SPCSIG(I) * JACOBI
-                  INV_SIGPI = 1. / SIGPI
-                  DO ISEG = 1, NSEG
-                     !$OMP SIMD PRIVATE(SF_V, GAIN, LOSS)
-                     DO ID = IDFIRST(ISEG), IDLAST(ISEG)
-                        SF_V = SFNL(I,ID)
-                        GAIN = IMATRA(ID,I) + SF_V * INV_SIGPI
-                        LOSS = IMATDA(ID,I) - SF_V / MAX(1.E-18, AC2(ID,I,IGP)*SIGPI)
-                        IMATRA(ID,I) = MERGE(GAIN, IMATRA(ID,I), SF_V.GT.0.)
-                        IMATDA(ID,I) = MERGE(IMATDA(ID,I), LOSS, SF_V.GT.0.)
+               IF (WINDOW%ISSTOP.LE.64) THEN
+                  BLOCK
+                     REAL :: SIGPI_A(64), INV_SIGPI_A(64)
+                     !$OMP SIMD
+                     DO I = 1, WINDOW%ISSTOP
+                        SIGPI_A(I) = SPCSIG(I) * JACOBI
+                        INV_SIGPI_A(I) = 1. / SIGPI_A(I)
+                     END DO
+                     DO ISEG = 1, NSEG
+                        DO I = 1, WINDOW%ISSTOP
+                           SIGPI = SIGPI_A(I)
+                           INV_SIGPI = INV_SIGPI_A(I)
+                           !$OMP SIMD PRIVATE(SF_V, GAIN, LOSS)
+                           DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                              SF_V = SFNL(I,ID)
+                              GAIN = IMATRA(ID,I) + SF_V * INV_SIGPI
+                              LOSS = IMATDA(ID,I) - SF_V / MAX(1.E-18, AC2(ID,I,IGP)*SIGPI)
+                              IMATRA(ID,I) = MERGE(GAIN, IMATRA(ID,I), SF_V.GT.0.)
+                              IMATDA(ID,I) = MERGE(IMATDA(ID,I), LOSS, SF_V.GT.0.)
+                           END DO
+                        END DO
+                     END DO
+                  END BLOCK
+               ELSE
+                  DO I = 1, WINDOW%ISSTOP
+                     SIGPI = SPCSIG(I) * JACOBI
+                     INV_SIGPI = 1. / SIGPI
+                     DO ISEG = 1, NSEG
+                        !$OMP SIMD PRIVATE(SF_V, GAIN, LOSS)
+                        DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                           SF_V = SFNL(I,ID)
+                           GAIN = IMATRA(ID,I) + SF_V * INV_SIGPI
+                           LOSS = IMATDA(ID,I) - SF_V / MAX(1.E-18, AC2(ID,I,IGP)*SIGPI)
+                           IMATRA(ID,I) = MERGE(GAIN, IMATRA(ID,I), SF_V.GT.0.)
+                           IMATDA(ID,I) = MERGE(IMATDA(ID,I), LOSS, SF_V.GT.0.)
+                        END DO
                      END DO
                   END DO
-               END DO
+               END IF
             ELSE
                DO I = 1, WINDOW%ISSTOP
                   SIGPI = SPCSIG(I) * JACOBI
