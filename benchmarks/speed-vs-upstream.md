@@ -2198,6 +2198,44 @@ checksums matched. A separate set of five pairs at four workers compared
 `ae8b3ff` directly with the 2 December build. The medians went from 2.237
 to 2.308 s and the paired changes ranged from 5.4% shorter to 7.1% longer.
 
+## The tile size of the OpenMP wavefront, 3 December 2026
+
+A VTune profile of Voordelta on four threads (commit `10acd3a`, under
+Windows) showed that the threads used 3.1 of the 4 cores. About 0.5 s of
+the 4.9 s of processor time went into the loop where a thread waits for a
+ready tile, and about as much into the barrier at the end of a sweep. On a
+grid of 131 by 141 points the tiles were 8 by 8 (7 by 7 on six threads),
+so a sweep was a chain of some 34 tiles that must be done one after the
+other, against about 9 ms of work per thread per sweep: at the start and
+at the end of a sweep there are too few ready tiles to keep every thread
+busy.
+
+A probe build (`23ace1f`, which reads the tile size from `SWAN_TILE`) was
+timed on the performance cores, five runs per tile size in a new random
+order each time; the table gives the medians. "Formula" is the tile size
+of `10acd3a`: `MAX(4, MIN(8, N/(3*threads)))` per direction.
+
+| Deck | Threads | Formula | 4 by 4 | 3 by 3 |
+|---|---:|---:|---:|---:|
+| Voordelta, stationary (131 by 141) | 4 | 1.31 s | 1.29 s | 1.25 s |
+| | 6 | 1.06 s | 0.99 s | 0.96 s |
+| `n_sl`, nonstationary, same grid | 2 | 2.94 s | 2.94 s | 2.98 s |
+| | 4 | 1.72 s | 1.64 s | 1.69 s |
+| | 6 | 1.39 s | 1.25 s | 1.25 s |
+| Operational so-rp, 10 iterations (249 by 578) | 4 | 6.88 s | 6.94 s | 6.94 s |
+| | 6 | 5.01 s | 5.01 s | 5.03 s |
+
+Tiles of 5, 6 and 8 points on Voordelta and of 6 and 8 points on so-rp lay
+between these. Small tiles shorten the chain and cost nothing measurable
+on the large so-rp grid, where 4 by 4 gives some 9,000 tiles per sweep;
+3 by 3 is a little slower on two threads. So the sweep now uses tiles of
+4 by 4 on every grid. Within one deck the output was byte-identical for
+every tile size and thread count, as it must be: every point still waits
+for its upwind neighbours. The script is
+[`windows/tile_size_2026_12_03.ps1`](windows/tile_size_2026_12_03.ps1) and
+the runs are in
+[`windows/results/tile-size-2026-12-03/`](windows/results/tile-size-2026-12-03/).
+
 ## Windows against Linux
 
 The Windows build does not give the output of the Linux build bit for bit.

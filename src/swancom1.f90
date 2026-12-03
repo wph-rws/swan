@@ -2195,8 +2195,14 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
          !$ IF (USE_TILED_SWEEP) THEN
             !$ NX_SWP = ABS(IX2 - IX1) + 1
             !$ NY_SWP = ABS(IY2 - IY1) + 1
-            !$ TX_BLK = MAX(4, MIN(8, NX_SWP / MAX(1, 3 * NTHR_SWEEP)))
-            !$ TY_BLK = MAX(4, MIN(8, NY_SWP / MAX(1, 3 * NTHR_SWEEP)))
+!           Tiles of 4 by 4 points. Smaller tiles shorten the chain of
+!           tiles that must be done one after the other, so threads wait
+!           less at the start and end of a sweep. Larger tiles, chosen
+!           from the grid size and the number of threads, were 5 to 10%
+!           slower on the Voordelta grid on four and six threads and no
+!           faster on the operational so-rp grid (3 December 2026).
+            !$ TX_BLK = 4
+            !$ TY_BLK = 4
             !$ NTX = (NX_SWP + TX_BLK - 1) / TX_BLK
             !$ NTY = (NY_SWP + TY_BLK - 1) / TY_BLK
             !$ N_TILES_TOTAL = NTX * NTY
