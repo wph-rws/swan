@@ -4702,110 +4702,228 @@ SUBROUTINE SANDL ( WINDOW  ,CGO     ,CAX     , &
                END DO
             END DO
             IF (ICUR.EQ.0) THEN
-               DO IS = 1, WINDOW%ISSTOP
-                  IF (READ_CACHE) THEN
-                     C1 = MERGE(0., prop_cgo(IS,IND1), IND1.LE.1)
-                     C2 = MERGE(0., prop_cgo(IS,IND2), IND2.LE.1)
-                     C3 = MERGE(0., prop_cgo(IS,IND3), IND3.LE.1)
-                     C6 = MERGE(0., prop_cgo(IS,IND6), IND6.LE.1)
-                     C7 = MERGE(0., prop_cgo(IS,IND7), IND7.LE.1)
-                     C8 = MERGE(0., prop_cgo(IS,IND8), IND8.LE.1)
-                     C9 = MERGE(0., prop_cgo(IS,IND9), IND9.LE.1)
+               BLOCK
+                  LOGICAL :: ALL_WET
+                  ALL_WET = IND1.GT.1 .AND. IND2.GT.1 .AND. IND3.GT.1 .AND. &
+                     IND4.GT.1 .AND. IND5.GT.1 .AND. IND6.GT.1 .AND. &
+                     IND7.GT.1 .AND. IND8.GT.1 .AND. IND9.GT.1
+                  IF (ALL_WET .AND. READ_CACHE .AND. .NOT.KEEP_TRAN) THEN
                      IF (READ_OLD_CACHE) THEN
-                        O2 = MERGE(0., prop_cgo_old(IS,IND2), IND2.LE.1)
-                        O3 = MERGE(0., prop_cgo_old(IS,IND3), IND3.LE.1)
-                        O4 = MERGE(0., prop_cgo_old(IS,IND4), IND4.LE.1)
-                        O5 = MERGE(0., prop_cgo_old(IS,IND5), IND5.LE.1)
-                     ELSE
-                        O2 = C2
-                        O3 = C3
-                        O4 = MERGE(0., prop_cgo(IS,IND4), IND4.LE.1)
-                        O5 = MERGE(0., prop_cgo(IS,IND5), IND5.LE.1)
-                     END IF
-                  ELSE
-                     C1 = MERGE(0., CGO(IS,1), IND1.LE.1)
-                     C2 = MERGE(0., CGO(IS,2), IND2.LE.1)
-                     C3 = MERGE(0., CGO(IS,3), IND3.LE.1)
-                     C6 = MERGE(0., CGO(IS,6), IND6.LE.1)
-                     C7 = MERGE(0., CGO(IS,7), IND7.LE.1)
-                     C8 = MERGE(0., CGO(IS,8), IND8.LE.1)
-                     C9 = MERGE(0., CGO(IS,9), IND9.LE.1)
-                     O2 = MERGE(0., CGO1(IS,2), IND2.LE.1)
-                     O3 = MERGE(0., CGO1(IS,3), IND3.LE.1)
-                     O4 = MERGE(0., CGO1(IS,4), IND4.LE.1)
-                     O5 = MERGE(0., CGO1(IS,5), IND5.LE.1)
-                  END IF
-                  C2_E = 1.25 * C2;    C3_E = 1.25 * C3
-                  C6_E = 0.5  * C6;    C7_E = 0.5  * C7
-                  C8_E = 0.08333 * C8; C9_E = 0.08333 * C9
-                  O2_E = 0.25 * O2;    O3_E = 0.25 * O3
-                  O4_E = 0.25 * O4;    O5_E = 0.25 * O5
-                  IF (KEEP_TRAN) THEN
-                     IF (ITERMX.EQ.1) THEN
+                        IF (ITERMX.EQ.1) THEN
+                           DO ISEG = 1, NSEG
+                              DO IS = 1, WINDOW%ISSTOP
+                                 C1   = prop_cgo(IS,IND1)
+                                 C2_E = 1.25 * prop_cgo(IS,IND2)
+                                 C3_E = 1.25 * prop_cgo(IS,IND3)
+                                 C6_E = 0.5  * prop_cgo(IS,IND6)
+                                 C7_E = 0.5  * prop_cgo(IS,IND7)
+                                 C8_E = 0.08333 * prop_cgo(IS,IND8)
+                                 C9_E = 0.08333 * prop_cgo(IS,IND9)
+                                 O2_E = 0.25 * prop_cgo_old(IS,IND2)
+                                 O3_E = 0.25 * prop_cgo_old(IS,IND3)
+                                 O4_E = 0.25 * prop_cgo_old(IS,IND4)
+                                 O5_E = 0.25 * prop_cgo_old(IS,IND5)
+                                 !$OMP SIMD PRIVATE(FX1_A, FX2_A, FXY1, FXY2)
+                                 DO ID = SEG_LO(ISEG), SEG_HI(ISEG)
+                                    FX1_A = C2_E*AC2(ID,IS,IND2) - C6_E*AC2(ID,IS,IND6) + C8_E*AC2(ID,IS,IND8) &
+                                       + O2_E*AC1(ID,IS,IND2) - O5_E*AC1(ID,IS,IND5)
+                                    FX2_A = C3_E*AC2(ID,IS,IND3) - C7_E*AC2(ID,IS,IND7) + C9_E*AC2(ID,IS,IND9) &
+                                       + O3_E*AC1(ID,IS,IND3) - O4_E*AC1(ID,IS,IND4)
+                                    FXY1 = C1 * E12(ID)
+                                    FXY2 = FX1_A * EX1(ID) + FX2_A * EX2(ID)
+                                    IMATRA(ID,IS) = (IMATRA(ID,IS) + FXY2) + AC2(ID,IS,IND1)*RDTIM_S
+                                    IMATDA(ID,IS) = (IMATDA(ID,IS) + FXY1) + RDTIM_S
+                                 END DO
+                              END DO
+                           END DO
+                        ELSE
+                           DO ISEG = 1, NSEG
+                              DO IS = 1, WINDOW%ISSTOP
+                                 C1   = prop_cgo(IS,IND1)
+                                 C2_E = 1.25 * prop_cgo(IS,IND2)
+                                 C3_E = 1.25 * prop_cgo(IS,IND3)
+                                 C6_E = 0.5  * prop_cgo(IS,IND6)
+                                 C7_E = 0.5  * prop_cgo(IS,IND7)
+                                 C8_E = 0.08333 * prop_cgo(IS,IND8)
+                                 C9_E = 0.08333 * prop_cgo(IS,IND9)
+                                 O2_E = 0.25 * prop_cgo_old(IS,IND2)
+                                 O3_E = 0.25 * prop_cgo_old(IS,IND3)
+                                 O4_E = 0.25 * prop_cgo_old(IS,IND4)
+                                 O5_E = 0.25 * prop_cgo_old(IS,IND5)
+                                 !$OMP SIMD PRIVATE(FX1_A, FX2_A, FXY1, FXY2)
+                                 DO ID = SEG_LO(ISEG), SEG_HI(ISEG)
+                                    FX1_A = C2_E*AC2(ID,IS,IND2) - C6_E*AC2(ID,IS,IND6) + C8_E*AC2(ID,IS,IND8) &
+                                       + O2_E*AC1(ID,IS,IND2) - O5_E*AC1(ID,IS,IND5)
+                                    FX2_A = C3_E*AC2(ID,IS,IND3) - C7_E*AC2(ID,IS,IND7) + C9_E*AC2(ID,IS,IND9) &
+                                       + O3_E*AC1(ID,IS,IND3) - O4_E*AC1(ID,IS,IND4)
+                                    FXY1 = C1 * E12(ID)
+                                    FXY2 = FX1_A * EX1(ID) + FX2_A * EX2(ID)
+                                    IMATRA(ID,IS) = (IMATRA(ID,IS) + FXY2) + AC1(ID,IS,IND1)*RDTIM_S
+                                    IMATDA(ID,IS) = (IMATDA(ID,IS) + FXY1) + RDTIM_S
+                                 END DO
+                              END DO
+                           END DO
+                        END IF
+                     ELSE IF (ITERMX.EQ.1) THEN
                         DO ISEG = 1, NSEG
-                           !$OMP SIMD PRIVATE(FX1_A, FX2_A, FXY1, FXY2, ACOLD)
-                           DO ID = SEG_LO(ISEG), SEG_HI(ISEG)
-                              FX1_A = C2_E*AC2(ID,IS,IND2) - C6_E*AC2(ID,IS,IND6) + C8_E*AC2(ID,IS,IND8) &
-                                 + O2_E*AC1(ID,IS,IND2) - O5_E*AC1(ID,IS,IND5)
-                              FX2_A = C3_E*AC2(ID,IS,IND3) - C7_E*AC2(ID,IS,IND7) + C9_E*AC2(ID,IS,IND9) &
-                                 + O3_E*AC1(ID,IS,IND3) - O4_E*AC1(ID,IS,IND4)
-                              FXY1 = C1 * E12(ID)
-                              FXY2 = FX1_A * EX1(ID) + FX2_A * EX2(ID)
-                              ACOLD = AC2(ID,IS,IND1)
-                              IMATRA(ID,IS) = (IMATRA(ID,IS) + FXY2) + ACOLD*RDTIM_S
-                              IMATDA(ID,IS) = (IMATDA(ID,IS) + FXY1) + RDTIM_S
-                              TRAC0(ID,IS,1) = (TRAC0(ID,IS,1) - FXY2) - ACOLD*RDTIM_S
-                              TRAC1(ID,IS,1) = (TRAC1(ID,IS,1) + FXY1) + RDTIM_S
+                           DO IS = 1, WINDOW%ISSTOP
+                              C1   = prop_cgo(IS,IND1)
+                              C2   = prop_cgo(IS,IND2)
+                              C3   = prop_cgo(IS,IND3)
+                              C2_E = 1.25 * C2
+                              C3_E = 1.25 * C3
+                              C6_E = 0.5  * prop_cgo(IS,IND6)
+                              C7_E = 0.5  * prop_cgo(IS,IND7)
+                              C8_E = 0.08333 * prop_cgo(IS,IND8)
+                              C9_E = 0.08333 * prop_cgo(IS,IND9)
+                              O2_E = 0.25 * C2
+                              O3_E = 0.25 * C3
+                              O4_E = 0.25 * prop_cgo(IS,IND4)
+                              O5_E = 0.25 * prop_cgo(IS,IND5)
+                              !$OMP SIMD PRIVATE(FX1_A, FX2_A, FXY1, FXY2)
+                              DO ID = SEG_LO(ISEG), SEG_HI(ISEG)
+                                 FX1_A = C2_E*AC2(ID,IS,IND2) - C6_E*AC2(ID,IS,IND6) + C8_E*AC2(ID,IS,IND8) &
+                                    + O2_E*AC1(ID,IS,IND2) - O5_E*AC1(ID,IS,IND5)
+                                 FX2_A = C3_E*AC2(ID,IS,IND3) - C7_E*AC2(ID,IS,IND7) + C9_E*AC2(ID,IS,IND9) &
+                                    + O3_E*AC1(ID,IS,IND3) - O4_E*AC1(ID,IS,IND4)
+                                 FXY1 = C1 * E12(ID)
+                                 FXY2 = FX1_A * EX1(ID) + FX2_A * EX2(ID)
+                                 IMATRA(ID,IS) = (IMATRA(ID,IS) + FXY2) + AC2(ID,IS,IND1)*RDTIM_S
+                                 IMATDA(ID,IS) = (IMATDA(ID,IS) + FXY1) + RDTIM_S
+                              END DO
                            END DO
                         END DO
                      ELSE
                         DO ISEG = 1, NSEG
-                           !$OMP SIMD PRIVATE(FX1_A, FX2_A, FXY1, FXY2, ACOLD)
-                           DO ID = SEG_LO(ISEG), SEG_HI(ISEG)
-                              FX1_A = C2_E*AC2(ID,IS,IND2) - C6_E*AC2(ID,IS,IND6) + C8_E*AC2(ID,IS,IND8) &
-                                 + O2_E*AC1(ID,IS,IND2) - O5_E*AC1(ID,IS,IND5)
-                              FX2_A = C3_E*AC2(ID,IS,IND3) - C7_E*AC2(ID,IS,IND7) + C9_E*AC2(ID,IS,IND9) &
-                                 + O3_E*AC1(ID,IS,IND3) - O4_E*AC1(ID,IS,IND4)
-                              FXY1 = C1 * E12(ID)
-                              FXY2 = FX1_A * EX1(ID) + FX2_A * EX2(ID)
-                              ACOLD = AC1(ID,IS,IND1)
-                              IMATRA(ID,IS) = (IMATRA(ID,IS) + FXY2) + ACOLD*RDTIM_S
-                              IMATDA(ID,IS) = (IMATDA(ID,IS) + FXY1) + RDTIM_S
-                              TRAC0(ID,IS,1) = (TRAC0(ID,IS,1) - FXY2) - ACOLD*RDTIM_S
-                              TRAC1(ID,IS,1) = (TRAC1(ID,IS,1) + FXY1) + RDTIM_S
+                           DO IS = 1, WINDOW%ISSTOP
+                              C1   = prop_cgo(IS,IND1)
+                              C2   = prop_cgo(IS,IND2)
+                              C3   = prop_cgo(IS,IND3)
+                              C2_E = 1.25 * C2
+                              C3_E = 1.25 * C3
+                              C6_E = 0.5  * prop_cgo(IS,IND6)
+                              C7_E = 0.5  * prop_cgo(IS,IND7)
+                              C8_E = 0.08333 * prop_cgo(IS,IND8)
+                              C9_E = 0.08333 * prop_cgo(IS,IND9)
+                              O2_E = 0.25 * C2
+                              O3_E = 0.25 * C3
+                              O4_E = 0.25 * prop_cgo(IS,IND4)
+                              O5_E = 0.25 * prop_cgo(IS,IND5)
+                              !$OMP SIMD PRIVATE(FX1_A, FX2_A, FXY1, FXY2)
+                              DO ID = SEG_LO(ISEG), SEG_HI(ISEG)
+                                 FX1_A = C2_E*AC2(ID,IS,IND2) - C6_E*AC2(ID,IS,IND6) + C8_E*AC2(ID,IS,IND8) &
+                                    + O2_E*AC1(ID,IS,IND2) - O5_E*AC1(ID,IS,IND5)
+                                 FX2_A = C3_E*AC2(ID,IS,IND3) - C7_E*AC2(ID,IS,IND7) + C9_E*AC2(ID,IS,IND9) &
+                                    + O3_E*AC1(ID,IS,IND3) - O4_E*AC1(ID,IS,IND4)
+                                 FXY1 = C1 * E12(ID)
+                                 FXY2 = FX1_A * EX1(ID) + FX2_A * EX2(ID)
+                                 IMATRA(ID,IS) = (IMATRA(ID,IS) + FXY2) + AC1(ID,IS,IND1)*RDTIM_S
+                                 IMATDA(ID,IS) = (IMATDA(ID,IS) + FXY1) + RDTIM_S
+                              END DO
                            END DO
                         END DO
                      END IF
-                  ELSE IF (ITERMX.EQ.1) THEN
-                     DO ISEG = 1, NSEG
-                        !$OMP SIMD PRIVATE(FX1_A, FX2_A, FXY1, FXY2)
-                        DO ID = SEG_LO(ISEG), SEG_HI(ISEG)
-                           FX1_A = C2_E*AC2(ID,IS,IND2) - C6_E*AC2(ID,IS,IND6) + C8_E*AC2(ID,IS,IND8) &
-                              + O2_E*AC1(ID,IS,IND2) - O5_E*AC1(ID,IS,IND5)
-                           FX2_A = C3_E*AC2(ID,IS,IND3) - C7_E*AC2(ID,IS,IND7) + C9_E*AC2(ID,IS,IND9) &
-                              + O3_E*AC1(ID,IS,IND3) - O4_E*AC1(ID,IS,IND4)
-                           FXY1 = C1 * E12(ID)
-                           FXY2 = FX1_A * EX1(ID) + FX2_A * EX2(ID)
-                           IMATRA(ID,IS) = (IMATRA(ID,IS) + FXY2) + AC2(ID,IS,IND1)*RDTIM_S
-                           IMATDA(ID,IS) = (IMATDA(ID,IS) + FXY1) + RDTIM_S
-                        END DO
-                     END DO
                   ELSE
                      DO ISEG = 1, NSEG
-                        !$OMP SIMD PRIVATE(FX1_A, FX2_A, FXY1, FXY2)
-                        DO ID = SEG_LO(ISEG), SEG_HI(ISEG)
-                           FX1_A = C2_E*AC2(ID,IS,IND2) - C6_E*AC2(ID,IS,IND6) + C8_E*AC2(ID,IS,IND8) &
-                              + O2_E*AC1(ID,IS,IND2) - O5_E*AC1(ID,IS,IND5)
-                           FX2_A = C3_E*AC2(ID,IS,IND3) - C7_E*AC2(ID,IS,IND7) + C9_E*AC2(ID,IS,IND9) &
-                              + O3_E*AC1(ID,IS,IND3) - O4_E*AC1(ID,IS,IND4)
-                           FXY1 = C1 * E12(ID)
-                           FXY2 = FX1_A * EX1(ID) + FX2_A * EX2(ID)
-                           IMATRA(ID,IS) = (IMATRA(ID,IS) + FXY2) + AC1(ID,IS,IND1)*RDTIM_S
-                           IMATDA(ID,IS) = (IMATDA(ID,IS) + FXY1) + RDTIM_S
+                        DO IS = 1, WINDOW%ISSTOP
+                           IF (READ_CACHE) THEN
+                              C1 = MERGE(0., prop_cgo(IS,IND1), IND1.LE.1)
+                              C2 = MERGE(0., prop_cgo(IS,IND2), IND2.LE.1)
+                              C3 = MERGE(0., prop_cgo(IS,IND3), IND3.LE.1)
+                              C6 = MERGE(0., prop_cgo(IS,IND6), IND6.LE.1)
+                              C7 = MERGE(0., prop_cgo(IS,IND7), IND7.LE.1)
+                              C8 = MERGE(0., prop_cgo(IS,IND8), IND8.LE.1)
+                              C9 = MERGE(0., prop_cgo(IS,IND9), IND9.LE.1)
+                              IF (READ_OLD_CACHE) THEN
+                                 O2 = MERGE(0., prop_cgo_old(IS,IND2), IND2.LE.1)
+                                 O3 = MERGE(0., prop_cgo_old(IS,IND3), IND3.LE.1)
+                                 O4 = MERGE(0., prop_cgo_old(IS,IND4), IND4.LE.1)
+                                 O5 = MERGE(0., prop_cgo_old(IS,IND5), IND5.LE.1)
+                              ELSE
+                                 O2 = C2
+                                 O3 = C3
+                                 O4 = MERGE(0., prop_cgo(IS,IND4), IND4.LE.1)
+                                 O5 = MERGE(0., prop_cgo(IS,IND5), IND5.LE.1)
+                              END IF
+                           ELSE
+                              C1 = MERGE(0., CGO(IS,1), IND1.LE.1)
+                              C2 = MERGE(0., CGO(IS,2), IND2.LE.1)
+                              C3 = MERGE(0., CGO(IS,3), IND3.LE.1)
+                              C6 = MERGE(0., CGO(IS,6), IND6.LE.1)
+                              C7 = MERGE(0., CGO(IS,7), IND7.LE.1)
+                              C8 = MERGE(0., CGO(IS,8), IND8.LE.1)
+                              C9 = MERGE(0., CGO(IS,9), IND9.LE.1)
+                              O2 = MERGE(0., CGO1(IS,2), IND2.LE.1)
+                              O3 = MERGE(0., CGO1(IS,3), IND3.LE.1)
+                              O4 = MERGE(0., CGO1(IS,4), IND4.LE.1)
+                              O5 = MERGE(0., CGO1(IS,5), IND5.LE.1)
+                           END IF
+                           C2_E = 1.25 * C2;    C3_E = 1.25 * C3
+                           C6_E = 0.5  * C6;    C7_E = 0.5  * C7
+                           C8_E = 0.08333 * C8; C9_E = 0.08333 * C9
+                           O2_E = 0.25 * O2;    O3_E = 0.25 * O3
+                           O4_E = 0.25 * O4;    O5_E = 0.25 * O5
+                           IF (KEEP_TRAN) THEN
+                              IF (ITERMX.EQ.1) THEN
+                                 !$OMP SIMD PRIVATE(FX1_A, FX2_A, FXY1, FXY2, ACOLD)
+                                 DO ID = SEG_LO(ISEG), SEG_HI(ISEG)
+                                    FX1_A = C2_E*AC2(ID,IS,IND2) - C6_E*AC2(ID,IS,IND6) + C8_E*AC2(ID,IS,IND8) &
+                                       + O2_E*AC1(ID,IS,IND2) - O5_E*AC1(ID,IS,IND5)
+                                    FX2_A = C3_E*AC2(ID,IS,IND3) - C7_E*AC2(ID,IS,IND7) + C9_E*AC2(ID,IS,IND9) &
+                                       + O3_E*AC1(ID,IS,IND3) - O4_E*AC1(ID,IS,IND4)
+                                    FXY1 = C1 * E12(ID)
+                                    FXY2 = FX1_A * EX1(ID) + FX2_A * EX2(ID)
+                                    ACOLD = AC2(ID,IS,IND1)
+                                    IMATRA(ID,IS) = (IMATRA(ID,IS) + FXY2) + ACOLD*RDTIM_S
+                                    IMATDA(ID,IS) = (IMATDA(ID,IS) + FXY1) + RDTIM_S
+                                    TRAC0(ID,IS,1) = (TRAC0(ID,IS,1) - FXY2) - ACOLD*RDTIM_S
+                                    TRAC1(ID,IS,1) = (TRAC1(ID,IS,1) + FXY1) + RDTIM_S
+                                 END DO
+                              ELSE
+                                 !$OMP SIMD PRIVATE(FX1_A, FX2_A, FXY1, FXY2, ACOLD)
+                                 DO ID = SEG_LO(ISEG), SEG_HI(ISEG)
+                                    FX1_A = C2_E*AC2(ID,IS,IND2) - C6_E*AC2(ID,IS,IND6) + C8_E*AC2(ID,IS,IND8) &
+                                       + O2_E*AC1(ID,IS,IND2) - O5_E*AC1(ID,IS,IND5)
+                                    FX2_A = C3_E*AC2(ID,IS,IND3) - C7_E*AC2(ID,IS,IND7) + C9_E*AC2(ID,IS,IND9) &
+                                       + O3_E*AC1(ID,IS,IND3) - O4_E*AC1(ID,IS,IND4)
+                                    FXY1 = C1 * E12(ID)
+                                    FXY2 = FX1_A * EX1(ID) + FX2_A * EX2(ID)
+                                    ACOLD = AC1(ID,IS,IND1)
+                                    IMATRA(ID,IS) = (IMATRA(ID,IS) + FXY2) + ACOLD*RDTIM_S
+                                    IMATDA(ID,IS) = (IMATDA(ID,IS) + FXY1) + RDTIM_S
+                                    TRAC0(ID,IS,1) = (TRAC0(ID,IS,1) - FXY2) - ACOLD*RDTIM_S
+                                    TRAC1(ID,IS,1) = (TRAC1(ID,IS,1) + FXY1) + RDTIM_S
+                                 END DO
+                              END IF
+                           ELSE IF (ITERMX.EQ.1) THEN
+                              !$OMP SIMD PRIVATE(FX1_A, FX2_A, FXY1, FXY2)
+                              DO ID = SEG_LO(ISEG), SEG_HI(ISEG)
+                                 FX1_A = C2_E*AC2(ID,IS,IND2) - C6_E*AC2(ID,IS,IND6) + C8_E*AC2(ID,IS,IND8) &
+                                    + O2_E*AC1(ID,IS,IND2) - O5_E*AC1(ID,IS,IND5)
+                                 FX2_A = C3_E*AC2(ID,IS,IND3) - C7_E*AC2(ID,IS,IND7) + C9_E*AC2(ID,IS,IND9) &
+                                    + O3_E*AC1(ID,IS,IND3) - O4_E*AC1(ID,IS,IND4)
+                                 FXY1 = C1 * E12(ID)
+                                 FXY2 = FX1_A * EX1(ID) + FX2_A * EX2(ID)
+                                 IMATRA(ID,IS) = (IMATRA(ID,IS) + FXY2) + AC2(ID,IS,IND1)*RDTIM_S
+                                 IMATDA(ID,IS) = (IMATDA(ID,IS) + FXY1) + RDTIM_S
+                              END DO
+                           ELSE
+                              !$OMP SIMD PRIVATE(FX1_A, FX2_A, FXY1, FXY2)
+                              DO ID = SEG_LO(ISEG), SEG_HI(ISEG)
+                                 FX1_A = C2_E*AC2(ID,IS,IND2) - C6_E*AC2(ID,IS,IND6) + C8_E*AC2(ID,IS,IND8) &
+                                    + O2_E*AC1(ID,IS,IND2) - O5_E*AC1(ID,IS,IND5)
+                                 FX2_A = C3_E*AC2(ID,IS,IND3) - C7_E*AC2(ID,IS,IND7) + C9_E*AC2(ID,IS,IND9) &
+                                    + O3_E*AC1(ID,IS,IND3) - O4_E*AC1(ID,IS,IND4)
+                                 FXY1 = C1 * E12(ID)
+                                 FXY2 = FX1_A * EX1(ID) + FX2_A * EX2(ID)
+                                 IMATRA(ID,IS) = (IMATRA(ID,IS) + FXY2) + AC1(ID,IS,IND1)*RDTIM_S
+                                 IMATDA(ID,IS) = (IMATDA(ID,IS) + FXY1) + RDTIM_S
+                              END DO
+                           END IF
                         END DO
                      END DO
                   END IF
-               END DO
+               END BLOCK
             ELSE
                UX_1 = MERGE(0., UX2(IND1), IND1.LE.1); UY_1 = MERGE(0., UY2(IND1), IND1.LE.1)
                UX_2 = MERGE(0., UX2(IND2), IND2.LE.1); UY_2 = MERGE(0., UY2(IND2), IND2.LE.1)
@@ -5938,121 +6056,127 @@ SUBROUTINE STRSSI(SPCSIG  , &
          END DO
       END IF
    ELSE IF (.NOT.KEEP_TRAN .AND. WINDOW%exact_sector .AND. WINDOW%same_range .AND. &
-      WINDOW%ISSTOP.EQ.MSC .AND. MSC.GE.2 .AND. WINDOW%IDCMIN(1).LE.WINDOW%IDCMAX(1)) THEN
+      WINDOW%ISSTOP.EQ.MSC .AND. MSC.GE.2 .AND. MSC.LE.64 .AND. WINDOW%IDCMIN(1).LE.WINDOW%IDCMAX(1)) THEN
 !     With a current (or Courant limiter) and all frequencies sharing one
-!     exact direction sector: hoist prop_direction_segments outside DO IS,
-!     skip ANYBIN/AC2/IMATRA work (every neighbour in frequency is active),
-!     and overwrite IMAT5L/IMAT6U directly when ACTION skipped clearing them.
-      CALL prop_direction_segments(WINDOW%IDCMIN(1), WINDOW%IDCMAX(1), NSEG, IDFIRST, IDLAST)
-      DS = SPCSIG(2) - SPCSIG(1)
-      PNH = 1. / (2. * DS)
-      PN1 = (1. - PNUMS(PNUMS_CSS)) * PNH
-      PN2 = (1. + PNUMS(PNUMS_CSS)) * PNH
-      IF (DO_OVERWRITE) THEN
-         DO ISEG = 1, NSEG
-            !$OMP SIMD PRIVATE(C2, C3, DIAG12, PCD2, PCD3)
-            DO ID = IDFIRST(ISEG), IDLAST(ISEG)
-               C2 = CAS(ID,1,1)
-               C3 = CAS(ID,2,1)
-               DIAG12 = -(PNH * C2)
-               PCD2 = MERGE(PN2, MERGE(PN1, PNH, MAX(C2,C3).LT.-1.E-8), MIN(C2,C3).GT.1.E-8) * C2
-               PCD3 = MERGE(PN1, MERGE(PN2, PNH, MAX(C2,C3).LT.-1.E-8), MIN(C2,C3).GT.1.E-8) * C3
-               IMAT5L(ID,1) = 0.
-               IMAT6U(ID,1) = PCD3
-               IMATDA(ID,1) = IMATDA(ID,1) + DIAG12 + PCD2
-            END DO
-         END DO
+!     exact direction sector: reuse WINDOW's cached segments, precompute
+!     1/(2*DS) weights in fixed-size stack arrays, hoist ISEG outside DO IS
+!     so wrapping sectors keep a constant inner trip count, and overwrite
+!     IMAT5L/IMAT6U directly when ACTION skipped clearing them.
+      NSEG = WINDOW%nseg
+      IDFIRST = WINDOW%seg_first
+      IDLAST = WINDOW%seg_last
+      BLOCK
+         REAL :: PNH_A(64), PN1_A(64), PN2_A(64), CSS_M, CSS_P
+         CSS_M = 1. - PNUMS(PNUMS_CSS)
+         CSS_P = 1. + PNUMS(PNUMS_CSS)
+         PNH_A(1) = 1. / (2. * (SPCSIG(2) - SPCSIG(1)))
+         PN1_A(1) = CSS_M * PNH_A(1)
+         PN2_A(1) = CSS_P * PNH_A(1)
+         !$OMP SIMD
          DO IS = 2, MSC - 1
-            DS = 0.5 * (SPCSIG(IS+1) - SPCSIG(IS-1))
-            PNH = 1. / (2. * DS)
-            PN1 = (1. - PNUMS(PNUMS_CSS)) * PNH
-            PN2 = (1. + PNUMS(PNUMS_CSS)) * PNH
+            PNH_A(IS) = 1. / (2. * (0.5 * (SPCSIG(IS+1) - SPCSIG(IS-1))))
+            PN1_A(IS) = CSS_M * PNH_A(IS)
+            PN2_A(IS) = CSS_P * PNH_A(IS)
+         END DO
+         PNH_A(MSC) = 1. / (2. * (SPCSIG(MSC) - SPCSIG(MSC-1)))
+         PN1_A(MSC) = CSS_M * PNH_A(MSC)
+         PN2_A(MSC) = CSS_P * PNH_A(MSC)
+         IF (DO_OVERWRITE) THEN
+            PNH = PNH_A(1); PN1 = PN1_A(1); PN2 = PN2_A(1)
             DO ISEG = 1, NSEG
-               !$OMP SIMD PRIVATE(C1, C2, C3, PCD1, PCD2, PCD3, DIAG12)
+               !$OMP SIMD PRIVATE(C2, C3, DIAG12, PCD2, PCD3)
                DO ID = IDFIRST(ISEG), IDLAST(ISEG)
-                  C1 = CAS(ID,IS-1,1)
-                  C2 = CAS(ID,IS,1)
-                  C3 = CAS(ID,IS+1,1)
-                  PCD1 = MERGE(PN2, MERGE(PN1, PNH, MAX(C1,C2).LT.-1.E-8), MIN(C1,C2).GT.1.E-8) * C1
-                  DIAG12 = -(MERGE(PN1, MERGE(PN2, PNH, MAX(C1,C2).LT.-1.E-8), MIN(C1,C2).GT.1.E-8) * C2)
+                  C2 = CAS(ID,1,1)
+                  C3 = CAS(ID,2,1)
+                  DIAG12 = -(PNH * C2)
                   PCD2 = MERGE(PN2, MERGE(PN1, PNH, MAX(C2,C3).LT.-1.E-8), MIN(C2,C3).GT.1.E-8) * C2
                   PCD3 = MERGE(PN1, MERGE(PN2, PNH, MAX(C2,C3).LT.-1.E-8), MIN(C2,C3).GT.1.E-8) * C3
-                  IMAT5L(ID,IS) = -PCD1
-                  IMAT6U(ID,IS) = PCD3
-                  IMATDA(ID,IS) = IMATDA(ID,IS) + DIAG12 + PCD2
+                  IMAT5L(ID,1) = 0.
+                  IMAT6U(ID,1) = PCD3
+                  IMATDA(ID,1) = IMATDA(ID,1) + DIAG12 + PCD2
                END DO
             END DO
-         END DO
-         DS = SPCSIG(MSC) - SPCSIG(MSC-1)
-         PNH = 1. / (2. * DS)
-         PN1 = (1. - PNUMS(PNUMS_CSS)) * PNH
-         PN2 = (1. + PNUMS(PNUMS_CSS)) * PNH
-         DO ISEG = 1, NSEG
-            !$OMP SIMD PRIVATE(C1, C2, PCD1, DIAG12, DIAG23)
-            DO ID = IDFIRST(ISEG), IDLAST(ISEG)
-               C1 = CAS(ID,MSC-1,1)
-               C2 = CAS(ID,MSC,1)
-               PCD1 = MERGE(PN2, MERGE(PN1, PNH, MAX(C1,C2).LT.-1.E-8), MIN(C1,C2).GT.1.E-8) * C1
-               DIAG12 = -(MERGE(PN1, MERGE(PN2, PNH, MAX(C1,C2).LT.-1.E-8), MIN(C1,C2).GT.1.E-8) * C2)
-               DIAG23 = MERGE(PN2*C2 + PN1*C2, MERGE(PN1 * C2, MERGE(2.*PNH*C2, PNH*C2, C2.GT.0.), &
-                  C2.LT.-1.E-8), C2.GT.1.E-8)
-               IMAT5L(ID,MSC) = -PCD1
-               IMAT6U(ID,MSC) = 0.
-               IMATDA(ID,MSC) = IMATDA(ID,MSC) + DIAG12 + DIAG23
-            END DO
-         END DO
-      ELSE
-         DO ISEG = 1, NSEG
-            !$OMP SIMD PRIVATE(C2, C3, DIAG12, PCD2, PCD3)
-            DO ID = IDFIRST(ISEG), IDLAST(ISEG)
-               C2 = CAS(ID,1,1)
-               C3 = CAS(ID,2,1)
-               DIAG12 = -(PNH * C2)
-               PCD2 = MERGE(PN2, MERGE(PN1, PNH, MAX(C2,C3).LT.-1.E-8), MIN(C2,C3).GT.1.E-8) * C2
-               PCD3 = MERGE(PN1, MERGE(PN2, PNH, MAX(C2,C3).LT.-1.E-8), MIN(C2,C3).GT.1.E-8) * C3
-               IMAT6U(ID,1) = IMAT6U(ID,1) + PCD3
-               IMATDA(ID,1) = IMATDA(ID,1) + DIAG12 + PCD2
-            END DO
-         END DO
-         DO IS = 2, MSC - 1
-            DS = 0.5 * (SPCSIG(IS+1) - SPCSIG(IS-1))
-            PNH = 1. / (2. * DS)
-            PN1 = (1. - PNUMS(PNUMS_CSS)) * PNH
-            PN2 = (1. + PNUMS(PNUMS_CSS)) * PNH
             DO ISEG = 1, NSEG
-               !$OMP SIMD PRIVATE(C1, C2, C3, PCD1, PCD2, PCD3, DIAG12)
+               DO IS = 2, MSC - 1
+                  PNH = PNH_A(IS); PN1 = PN1_A(IS); PN2 = PN2_A(IS)
+                  !$OMP SIMD PRIVATE(C1, C2, C3, PCD1, PCD2, PCD3, DIAG12)
+                  DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                     C1 = CAS(ID,IS-1,1)
+                     C2 = CAS(ID,IS,1)
+                     C3 = CAS(ID,IS+1,1)
+                     PCD1 = MERGE(PN2, MERGE(PN1, PNH, MAX(C1,C2).LT.-1.E-8), MIN(C1,C2).GT.1.E-8) * C1
+                     DIAG12 = -(MERGE(PN1, MERGE(PN2, PNH, MAX(C1,C2).LT.-1.E-8), MIN(C1,C2).GT.1.E-8) * C2)
+                     PCD2 = MERGE(PN2, MERGE(PN1, PNH, MAX(C2,C3).LT.-1.E-8), MIN(C2,C3).GT.1.E-8) * C2
+                     PCD3 = MERGE(PN1, MERGE(PN2, PNH, MAX(C2,C3).LT.-1.E-8), MIN(C2,C3).GT.1.E-8) * C3
+                     IMAT5L(ID,IS) = -PCD1
+                     IMAT6U(ID,IS) = PCD3
+                     IMATDA(ID,IS) = IMATDA(ID,IS) + DIAG12 + PCD2
+                  END DO
+               END DO
+            END DO
+            PNH = PNH_A(MSC); PN1 = PN1_A(MSC); PN2 = PN2_A(MSC)
+            DO ISEG = 1, NSEG
+               !$OMP SIMD PRIVATE(C1, C2, PCD1, DIAG12, DIAG23)
                DO ID = IDFIRST(ISEG), IDLAST(ISEG)
-                  C1 = CAS(ID,IS-1,1)
-                  C2 = CAS(ID,IS,1)
-                  C3 = CAS(ID,IS+1,1)
+                  C1 = CAS(ID,MSC-1,1)
+                  C2 = CAS(ID,MSC,1)
                   PCD1 = MERGE(PN2, MERGE(PN1, PNH, MAX(C1,C2).LT.-1.E-8), MIN(C1,C2).GT.1.E-8) * C1
                   DIAG12 = -(MERGE(PN1, MERGE(PN2, PNH, MAX(C1,C2).LT.-1.E-8), MIN(C1,C2).GT.1.E-8) * C2)
-                  PCD2 = MERGE(PN2, MERGE(PN1, PNH, MAX(C2,C3).LT.-1.E-8), MIN(C2,C3).GT.1.E-8) * C2
-                  PCD3 = MERGE(PN1, MERGE(PN2, PNH, MAX(C2,C3).LT.-1.E-8), MIN(C2,C3).GT.1.E-8) * C3
-                  IMAT5L(ID,IS) = IMAT5L(ID,IS) - PCD1
-                  IMAT6U(ID,IS) = IMAT6U(ID,IS) + PCD3
-                  IMATDA(ID,IS) = IMATDA(ID,IS) + DIAG12 + PCD2
+                  DIAG23 = MERGE(PN2*C2 + PN1*C2, MERGE(PN1 * C2, MERGE(2.*PNH*C2, PNH*C2, C2.GT.0.), &
+                     C2.LT.-1.E-8), C2.GT.1.E-8)
+                  IMAT5L(ID,MSC) = -PCD1
+                  IMAT6U(ID,MSC) = 0.
+                  IMATDA(ID,MSC) = IMATDA(ID,MSC) + DIAG12 + DIAG23
                END DO
             END DO
-         END DO
-         DS = SPCSIG(MSC) - SPCSIG(MSC-1)
-         PNH = 1. / (2. * DS)
-         PN1 = (1. - PNUMS(PNUMS_CSS)) * PNH
-         PN2 = (1. + PNUMS(PNUMS_CSS)) * PNH
-         DO ISEG = 1, NSEG
-            !$OMP SIMD PRIVATE(C1, C2, PCD1, DIAG12, DIAG23)
-            DO ID = IDFIRST(ISEG), IDLAST(ISEG)
-               C1 = CAS(ID,MSC-1,1)
-               C2 = CAS(ID,MSC,1)
-               PCD1 = MERGE(PN2, MERGE(PN1, PNH, MAX(C1,C2).LT.-1.E-8), MIN(C1,C2).GT.1.E-8) * C1
-               DIAG12 = -(MERGE(PN1, MERGE(PN2, PNH, MAX(C1,C2).LT.-1.E-8), MIN(C1,C2).GT.1.E-8) * C2)
-               DIAG23 = MERGE(PN2*C2 + PN1*C2, MERGE(PN1 * C2, MERGE(2.*PNH*C2, PNH*C2, C2.GT.0.), &
-                  C2.LT.-1.E-8), C2.GT.1.E-8)
-               IMAT5L(ID,MSC) = IMAT5L(ID,MSC) - PCD1
-               IMATDA(ID,MSC) = IMATDA(ID,MSC) + DIAG12 + DIAG23
+         ELSE
+            PNH = PNH_A(1); PN1 = PN1_A(1); PN2 = PN2_A(1)
+            DO ISEG = 1, NSEG
+               !$OMP SIMD PRIVATE(C2, C3, DIAG12, PCD2, PCD3)
+               DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                  C2 = CAS(ID,1,1)
+                  C3 = CAS(ID,2,1)
+                  DIAG12 = -(PNH * C2)
+                  PCD2 = MERGE(PN2, MERGE(PN1, PNH, MAX(C2,C3).LT.-1.E-8), MIN(C2,C3).GT.1.E-8) * C2
+                  PCD3 = MERGE(PN1, MERGE(PN2, PNH, MAX(C2,C3).LT.-1.E-8), MIN(C2,C3).GT.1.E-8) * C3
+                  IMAT6U(ID,1) = IMAT6U(ID,1) + PCD3
+                  IMATDA(ID,1) = IMATDA(ID,1) + DIAG12 + PCD2
+               END DO
             END DO
-         END DO
-      END IF
+            DO ISEG = 1, NSEG
+               DO IS = 2, MSC - 1
+                  PNH = PNH_A(IS); PN1 = PN1_A(IS); PN2 = PN2_A(IS)
+                  !$OMP SIMD PRIVATE(C1, C2, C3, PCD1, PCD2, PCD3, DIAG12)
+                  DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                     C1 = CAS(ID,IS-1,1)
+                     C2 = CAS(ID,IS,1)
+                     C3 = CAS(ID,IS+1,1)
+                     PCD1 = MERGE(PN2, MERGE(PN1, PNH, MAX(C1,C2).LT.-1.E-8), MIN(C1,C2).GT.1.E-8) * C1
+                     DIAG12 = -(MERGE(PN1, MERGE(PN2, PNH, MAX(C1,C2).LT.-1.E-8), MIN(C1,C2).GT.1.E-8) * C2)
+                     PCD2 = MERGE(PN2, MERGE(PN1, PNH, MAX(C2,C3).LT.-1.E-8), MIN(C2,C3).GT.1.E-8) * C2
+                     PCD3 = MERGE(PN1, MERGE(PN2, PNH, MAX(C2,C3).LT.-1.E-8), MIN(C2,C3).GT.1.E-8) * C3
+                     IMAT5L(ID,IS) = IMAT5L(ID,IS) - PCD1
+                     IMAT6U(ID,IS) = IMAT6U(ID,IS) + PCD3
+                     IMATDA(ID,IS) = IMATDA(ID,IS) + DIAG12 + PCD2
+                  END DO
+               END DO
+            END DO
+            PNH = PNH_A(MSC); PN1 = PN1_A(MSC); PN2 = PN2_A(MSC)
+            DO ISEG = 1, NSEG
+               !$OMP SIMD PRIVATE(C1, C2, PCD1, DIAG12, DIAG23)
+               DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                  C1 = CAS(ID,MSC-1,1)
+                  C2 = CAS(ID,MSC,1)
+                  PCD1 = MERGE(PN2, MERGE(PN1, PNH, MAX(C1,C2).LT.-1.E-8), MIN(C1,C2).GT.1.E-8) * C1
+                  DIAG12 = -(MERGE(PN1, MERGE(PN2, PNH, MAX(C1,C2).LT.-1.E-8), MIN(C1,C2).GT.1.E-8) * C2)
+                  DIAG23 = MERGE(PN2*C2 + PN1*C2, MERGE(PN1 * C2, MERGE(2.*PNH*C2, PNH*C2, C2.GT.0.), &
+                     C2.LT.-1.E-8), C2.GT.1.E-8)
+                  IMAT5L(ID,MSC) = IMAT5L(ID,MSC) - PCD1
+                  IMATDA(ID,MSC) = IMATDA(ID,MSC) + DIAG12 + DIAG23
+               END DO
+            END DO
+         END IF
+      END BLOCK
    ELSE IF (.NOT.KEEP_TRAN .AND. WINDOW%exact_sector .AND. MSC.GE.2) THEN
 !     With a current (or Courant limiter) and no transport budget output:
 !     loop IS outer and contiguous ID inner for stride-1 cache access and
