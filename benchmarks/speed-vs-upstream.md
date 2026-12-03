@@ -2061,6 +2061,96 @@ The branch against `e399889` on these decks:
 The runs and summaries of every series are in
 [windows/results/suite-2026-12-01/](windows/results/suite-2026-12-01/).
 
+## The bin mask of the fast path, 3 December 2026
+
+On the cached fast path of `SWOMPU` the mask of the bins of a sweep,
+`ANYBIN`, was filled at every visit of a grid point (since `36d71f7`
+without a current, since `5dfae33` with one). `7a8c171` fills it only for
+the frequencies whose range changed since the previous point, and
+`603edc4` finds out with one pass over the ranges whether anything changed.
+
+**What it costs now, counted.** Instructions with callgrind on `s_current`
+cut to six iterations (`NUMERIC STOPC STAT MXITST=6`), one thread, the
+OpenMP Release build with LTO of gfortran 16.2 under WSL; `hs.blk` is the
+same file in all three.
+
+| Source | Instructions | `SWOMPU` and the mask routine |
+|---|---:|---:|
+| as timed on 2 December, which never filled the mask (the build `03307e7`, see [../doc/history.md](../doc/history.md)) | 26.594e9 | 506e6 |
+| `7a8c171` | 26.785e9 | 686e6 |
+| `603edc4` | 26.693e9 | 595e6 |
+
+With a current the mask costs 0.37% of the instructions of a run. Without
+a current it is three comparisons at a visit.
+
+**Timed under Windows**, as in "How it was measured" above: the
+performance cores (logical CPUs 12, 14, 16, 18, 10 and 0), MSYS2 gfortran
+16.2, Release with OpenMP and LTO, the two programs of a series in turn,
+on mains power, background load 4 to 5% in the median. The runs are in
+`windows/results/bin-mask-2026-12-03`. These series ran the source of
+`7a8c171` (series A and B a build in which the routine looked at two
+pointers before the comparison of the common case); `603edc4` was not
+timed under Windows.
+
+Series A, against `10acd3a`, which fills the mask at every visit. Factor
+of the medians of three runs, with the time of `7a8c171`:
+
+| Deck | 1 w | 2 w | 4 w | 6 w |
+|---|---:|---:|---:|---:|
+| `s_komen` | 1.02 (3.98 s) | 1.05 (2.14 s) | 1.02 (1.27 s) | 1.04 (1.00 s) |
+| `s_westhuysen` | 1.05 (5.00 s) | 1.06 (2.62 s) | 1.02 (1.54 s) | 1.02 (1.26 s) |
+| `s_janssen` | 1.04 (5.26 s) | 1.02 (2.98 s) | 1.02 (1.68 s) | 1.00 (1.37 s) |
+| `s_obstacles` | 1.00 (4.12 s) | 1.04 (2.24 s) | 1.05 (1.29 s) | 1.00 (1.08 s) |
+| `s_spherical` | 1.06 (4.10 s) | 1.00 (2.37 s) | 1.03 (1.33 s) | 1.04 (1.06 s) |
+| `n_sl` | 1.01 (5.28 s) | 1.03 (2.91 s) | 1.00 (1.68 s) | 1.01 (1.35 s) |
+| `n_bsbt` | 1.04 (4.20 s) | 1.06 (2.40 s) | 1.08 (1.36 s) | 0.98 (1.17 s) |
+| `s_current` | 1.01 (6.89 s) | 1.03 (3.81 s) | 1.01 (2.21 s) | 1.02 (1.72 s) |
+| `n_sl_current` | 1.02 (8.99 s) | 1.00 (5.15 s) | 1.02 (2.89 s) | 1.04 (2.29 s) |
+
+On average 1.028 times as fast without a current and 1.018 with one.
+
+Series D, against a build of `7a8c171` that does not fill the mask at
+all, which is right only where nothing reads it. Mean and standard error
+of the factor over twelve pairs of runs (eight for the decks with a
+current):
+
+| Deck | 1 w | 4 w |
+|---|---:|---:|
+| `s_komen` | 1.006 ± 0.013 | 0.996 ± 0.013 |
+| `n_sl` | 0.994 ± 0.008 | 0.987 ± 0.018 |
+| `s_current` | 0.990 ± 0.007 | 1.009 ± 0.015 |
+| `n_sl_current` | 0.963 ± 0.021 | 1.010 ± 0.011 |
+
+So the mask itself no longer shows in the time of a run.
+
+Series C, against the build of 2 December (`03307e7`), twelve pairs:
+
+| Deck | 1 w | 4 w |
+|---|---:|---:|
+| `s_komen` | 0.987 ± 0.005 | 1.007 ± 0.032 |
+| `s_spherical` | 0.995 ± 0.013 | 1.010 ± 0.012 |
+| `n_sl` | 0.985 ± 0.005 | 1.002 ± 0.013 |
+| `s_current` | 0.985 ± 0.003 | 0.969 ± 0.008 |
+
+On one worker `7a8c171` is 1 to 1.5% slower than the source of 2
+December, and on `s_current` on four workers 3%; without a current there
+is no difference on four workers. Series D shows that this is not the
+mask. Between the two sources lie the other additions that
+[../doc/history.md](../doc/history.md) lists for that build and the fixes
+BF-77 to BF-84; which of them it is was not looked into. Series B is the
+same comparison on all nine decks with five runs.
+
+**What this round taught about measuring.** A difference of 1 to 3% sits
+at the edge of what timing whole runs resolves: these series took five
+builds and two hours. The instruction count above took a few minutes,
+does not vary from run to run, and names the routine. For one change on
+the fast path, count first; time a bundle once at its end. A count is
+not a time, though: `direction_segments` without its two integer
+divisions was tried on top of `603edc4` (one thread, `s_current`, six
+iterations); the routine then no longer fits into its callers, the count
+rose to 26.922e9, and the fastest of twelve runs under WSL took 1.86 s
+against 1.79 s for `7a8c171`. It was left out.
+
 ## Windows against Linux
 
 The Windows build does not give the output of the Linux build bit for bit.

@@ -282,11 +282,13 @@ timed again.
 | the suite of 1 December: every build from `ea1111f` on | `ea1111f` to `6cfde02` | Without the barrier before the exchange of `COMPDA`, once per iteration. The matrix entries of refraction above the highest refracted frequency were cleared only with the frequency shift on, which every timed deck has. `SwanConvAccurPar` stood in `SwanConvAccur.f90`; it is the same code. |
 | the suite of 1 December: every build from `36d71f7` on | `36d71f7`, `6cfde02` | The cached fast path did not fill the active bin mask; the commit clears and fills that mask at each visit of a grid point. A run with a mud layer could reuse the sweep cache from one time step to the next; the timed deck with mud, `n_mud`, has a changing water level, which builds the cache again at every step in both. |
 | the suite of 1 December: the build of `6cfde02` (series A, C, D and E, and `s_setup` in series B) | `6cfde02` | With a mud layer `SETUPP` took the wave number of the dispersion cache, and the refresh of the sweep cache after a set-up dropped the flag that the frequency shift needs without refraction. No timed deck has set-up with mud, or set-up without refraction. |
+| the rounds of 3 December on the bin mask: the build `03307e7`, the source as it was timed on 2 December | `0aecdca` | Without what `5dfae33` to `0aecdca` hold beyond that source: the bin mask filled on the fast path, the three rules for a current on that path (current-induced whitecapping, the limiter on refraction, the bin mask per frequency), the residual of the set-up preconditioner taken in the shape of the caller, the bound on the text buffer of the block output, the wider clearing in `SWSNL3` and `SWSNL4`, the test of the diffraction workspace, and the initial values that the strict gate asks for. It also lacks what the commits of 1 December gained in this history, see the rows above. |
 
 The messages of the commits of 30 November to 2 December (`c04cb8d` to
 `0aecdca`) also give timings, under WSL2 and under Windows, of the source
 as it was when each was written; those numbers stand as an account of the
-work. The work of 2 December (`5dfae33` to `0aecdca`) has no timings in
-this repository. Where one commit holds several parts that were built and
+work. The work of 2 December (`5dfae33` to `0aecdca`) has no timings of
+its own in this repository; the rounds of 3 December on the bin mask use
+a build of it as a reference. Where one commit holds several parts that were built and
 compared one after the other, as `eac0131` does, the states between the
 parts are not in the history.
