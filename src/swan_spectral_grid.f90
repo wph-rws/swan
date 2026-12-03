@@ -172,12 +172,8 @@ subroutine fill_sweep_bin_mask(WINDOW, ANYBIN)
 !        the common case: nothing changed since the previous point
       if ( WINDOW%mask_known .and. WINDOW%mask_uniform .and. &
          WINDOW%mask_idlo == lo .and. WINDOW%mask_idhi == hi ) return
-   end if
-
-   rows = associated(WINDOW%mask_lo) .and. associated(WINDOW%mask_hi)
-   if ( rows ) rows = size(WINDOW%mask_lo) >= MSC .and. size(WINDOW%mask_hi) >= MSC
-
-   if ( WINDOW%same_range .and. WINDOW%isstop == MSC ) then
+      rows = associated(WINDOW%mask_lo) .and. associated(WINDOW%mask_hi)
+      if ( rows ) rows = size(WINDOW%mask_lo) >= MSC .and. size(WINDOW%mask_hi) >= MSC
       call direction_segments(lo, hi, nseg, first, last)
       ANYBIN = .false.
       do iseg = 1, nseg
@@ -194,6 +190,8 @@ subroutine fill_sweep_bin_mask(WINDOW, ANYBIN)
       WINDOW%mask_idhi = hi
    else
 !        without the two arrays nothing is remembered per frequency
+      rows = associated(WINDOW%mask_lo) .and. associated(WINDOW%mask_hi)
+      if ( rows ) rows = size(WINDOW%mask_lo) >= MSC .and. size(WINDOW%mask_hi) >= MSC
       known = WINDOW%mask_known .and. rows
       if ( known ) then
          if ( WINDOW%mask_isstop == WINDOW%isstop ) then

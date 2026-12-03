@@ -303,7 +303,7 @@ SUBROUTINE SWIND_DBYB ( SPCSIG,THETAW,KWAVE,SINA_LOC,HAS_SINA,TAUX_LIN,TAUY_LIN,
 !     RDFSIN : reduction factor per frequency for the wind input of the
 !              thread that calls; computed here for this grid point and
 !              left for SURF_ROUGH_ECMWF
-   REAL, INTENT(INOUT) :: RDFSIN(:)
+   REAL, INTENT(INOUT) :: RDFSIN(MSC+100)
    INTEGER, INTENT(IN) :: IGP
 !   Stencil width passed explicitly by SOURCE.
    INTEGER, INTENT(IN) :: icmax
@@ -2713,7 +2713,7 @@ SUBROUTINE SURF_ROUGH_ECMWF(U, UST, S_IN, SPCSIG, KWAVE, CD, icmax, RDFSIN)
 !     RDFSIN : reduction factor per frequency for the wind input, as
 !              SWIND_DBYB left it at the grid point that the thread
 !              computed before this one
-   REAL, INTENT(IN) :: RDFSIN(:)
+   REAL, INTENT(IN) :: RDFSIN(MSC+100)
 !/
 !/ ------------------------------------------------------------------- /
 !/ Parameter list

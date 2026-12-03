@@ -716,7 +716,7 @@ SUBROUTINE WINDP1 (WIND10, THETAW, WINDOW, FPM, UFRIC, WX2, WY2, ANYWND, SPCDIR,
    LOGICAL, INTENT(IN) :: TESTFL
 !     RDFSIN : reduction factor per frequency for the ST6 wind input of
 !              the thread that calls, for SURF_ROUGH_ECMWF
-   REAL, INTENT(IN) :: RDFSIN(:)
+   REAL, INTENT(IN) :: RDFSIN(MSC+100)
    TYPE(spectral_window_t) :: WINDOW
    INTEGER, INTENT(IN) :: IGP
 !  Stencil width passed explicitly by the solver; forwarded to the drag law.

@@ -3309,7 +3309,7 @@ SUBROUTINE SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, DT, XIS, SWTSDA, INOCNV, 
 
    LOGICAL, INTENT(OUT) :: TESTFL
    LOGICAL, INTENT(INOUT) :: OBST_DIRTY
-   REAL, INTENT(INOUT) :: RDFSIN(:)
+   REAL, INTENT(INOUT) :: RDFSIN(MSC+100)
    REAL, INTENT(IN) :: SPHER_COS(:,:), SPHER_TANR(:,:)
    TYPE(iteration_cache_t) :: ITERATION_CACHE
    TYPE(diffraction_state_t), INTENT(IN) :: DIFFR
@@ -3891,8 +3891,14 @@ SUBROUTINE SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, DT, XIS, SWTSDA, INOCNV, 
 !     on this fast path too: the limiter and the outside-bin step for a range
 !     that differs per frequency. FILL_SWEEP_BIN_MASK keeps the mask that of
 !     this point, and fills only the frequencies whose range changed since
-!     the previous point.
-      CALL fill_sweep_bin_mask(WINDOW, LSWMAT(1,1,JABIN))
+!     the previous point. Skip the call when all frequencies share the range
+!     already stored in the mask.
+      IF (.NOT.(WINDOW%same_range .AND. WINDOW%isstop.EQ.MSC .AND. &
+         WINDOW%mask_known .AND. WINDOW%mask_uniform .AND. &
+         WINDOW%mask_idlo.EQ.WINDOW%IDCMIN(1) .AND. &
+         WINDOW%mask_idhi.EQ.WINDOW%IDCMAX(1))) THEN
+         CALL fill_sweep_bin_mask(WINDOW, LSWMAT(1,1,JABIN))
+      END IF
    ELSE
 !     *** Get grid point numbers for points in computational stencil ***
       st_ix(1) = IX
@@ -8312,7 +8318,7 @@ SUBROUTINE SOURCE (ITER, IX, IY, SWPDIR, KWAVE, SPCSIG, ECOS, ESIN, AC2, DEP2, I
    LOGICAL, INTENT(IN) :: TESTFL
    LOGICAL, INTENT(IN), OPTIONAL :: HAS_REFL
    INTEGER, INTENT(IN) :: IPTST
-   REAL, INTENT(INOUT) :: RDFSIN(:)
+   REAL, INTENT(INOUT) :: RDFSIN(MSC+100)
    TYPE(point_integrals_t) :: POINT_INTEGRALS
    TYPE(test_output_t) :: TEST_OUTPUT
    TYPE(source_budget_t) :: SOURCE_BUDGET
