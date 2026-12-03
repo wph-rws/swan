@@ -2066,22 +2066,29 @@ The runs and summaries of every series are in
 On the cached fast path of `SWOMPU` the mask of the bins of a sweep,
 `ANYBIN`, was filled at every visit of a grid point (since `36d71f7`
 without a current, since `5dfae33` with one). `7a8c171` fills it only for
-the frequencies whose range changed since the previous point, and
-`603edc4` finds out with one pass over the ranges whether anything changed.
+the frequencies whose range changed since the previous point,
+`603edc4` finds out with one pass over the ranges whether anything
+changed, and `935a6a3` makes the comparison of the common case in `SWOMPU`
+itself, so that a deck without a current no longer calls the routine.
 
-**What it costs now, counted.** Instructions with callgrind on `s_current`
-cut to six iterations (`NUMERIC STOPC STAT MXITST=6`), one thread, the
-OpenMP Release build with LTO of gfortran 16.2 under WSL; `hs.blk` is the
-same file in all three.
+**What it costs now, counted.** Instructions with callgrind on `s_komen`
+and `s_current` cut to six iterations (`NUMERIC STOPC STAT MXITST=6`), one
+thread, the OpenMP Release build with LTO of gfortran 16.2 under WSL;
+`hs.blk` of a deck is the same file for every source.
 
-| Source | Instructions | `SWOMPU` and the mask routine |
-|---|---:|---:|
-| as timed on 2 December, which never filled the mask (the build `03307e7`, see [../doc/history.md](../doc/history.md)) | 26.594e9 | 506e6 |
-| `7a8c171` | 26.785e9 | 686e6 |
-| `603edc4` | 26.693e9 | 595e6 |
+| Source | `s_komen` | `s_current` | `SWOMPU` and the mask routine on `s_current` |
+|---|---:|---:|---:|
+| as timed on 2 December, which never filled the mask (the build `03307e7`, see [../doc/history.md](../doc/history.md)) | 15.4079e9 | 26.5945e9 | 506e6 |
+| `7a8c171` | | 26.7845e9 | 686e6 |
+| `603edc4` | 15.4326e9 | 26.6926e9 | 595e6 |
+| `935a6a3` | 15.4196e9 | 26.6836e9 | 589e6 |
 
-With a current the mask costs 0.37% of the instructions of a run. Without
-a current it is three comparisons at a visit.
+`935a6a3` also gives `RDFSIN` its size as an argument again, which BF-79
+had replaced by the shape of the caller; that put the stack frames of
+`SWOMPU` and `SOURCE` back at those of 2 December. Above that source the
+run now takes 0.08% more instructions without a current and 0.34% more
+with one, of which 0.29% is the mask for a range per frequency. The rest
+is in how the compiler builds loops that no fix touched.
 
 **Timed under Windows**, as in "How it was measured" above: the
 performance cores (logical CPUs 12, 14, 16, 18, 10 and 0), MSYS2 gfortran
@@ -2089,8 +2096,8 @@ performance cores (logical CPUs 12, 14, 16, 18, 10 and 0), MSYS2 gfortran
 on mains power, background load 4 to 5% in the median. The runs are in
 `windows/results/bin-mask-2026-12-03`. These series ran the source of
 `7a8c171` (series A and B a build in which the routine looked at two
-pointers before the comparison of the common case); `603edc4` was not
-timed under Windows.
+pointers before the comparison of the common case); `603edc4` and
+`935a6a3` were not timed under Windows.
 
 Series A, against `10acd3a`, which fills the mask at every visit. Factor
 of the medians of three runs, with the time of `7a8c171`:
@@ -2149,7 +2156,10 @@ not a time, though: `direction_segments` without its two integer
 divisions was tried on top of `603edc4` (one thread, `s_current`, six
 iterations); the routine then no longer fits into its callers, the count
 rose to 26.922e9, and the fastest of twelve runs under WSL took 1.86 s
-against 1.79 s for `7a8c171`. It was left out.
+against 1.79 s for `7a8c171`. It was left out. So was the dry-point test
+of `SPROSD` (BF-82) split in two, tried on top of `935a6a3`: the count of
+`SPROSD` did not move, and a loop of `SPROXY` that nothing had touched
+took 7.7e6 more instructions on `s_komen`.
 
 ## Windows against Linux
 
