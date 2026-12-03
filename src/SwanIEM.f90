@@ -73,6 +73,8 @@ module SwanIEM
    ! energy density [J/m2] at offshore boundary over uniformly distributed frequencies
    real   , dimension(:,:)  , save, allocatable :: E0
    real   , dimension(:,:,:), save, allocatable :: Ebig ! bound infragravity wave energy
+   ! action density of the bound ig waves at the start of the second COMPUTE; source at obstacles (routine SWTRCF)
+   real   , dimension(:,:,:), save, allocatable :: ACbig
    real   , dimension(:)    , save, allocatable :: freq ! uniformly distributed relative frequencies
 
    ! indicate whether ig frequencies are uniformly or logarithmically distributed
@@ -279,13 +281,20 @@ subroutine SwanIEMinitig(spectral_powers)
 
    call spectral_powers%rebuild(SPCSIG)
 
-   ! reallocate and refill Ebig to be used as boundary condition at obstacle
+   ! store the ig action density to be used as boundary condition at obstacle
    ! (see routine SWTRCF)
+   !
+   ! Upstream reallocates Ebig as (MDC,MSC,MCGRD) for this and fills it with
+   ! AC2. The output of Hs_ig and of the ig spectrum after the second COMPUTE
+   ! still reads Ebig as bound ig energy on ntf frequencies: it then sums
+   ! action densities as if they were energies, and with a logarithmic
+   ! distribution (MSC differs from ntf) it reads at wrong offsets. The fork
+   ! keeps Ebig as it is and stores the copy of AC2 in an array of its own.
 
-   if (allocated(Ebig)) deallocate(Ebig)
-   allocate(Ebig(MDC,MSC,MCGRD))
+   if (allocated(ACbig)) deallocate(ACbig)
+   allocate(ACbig(MDC,MSC,MCGRD))
 
-   Ebig = AC2 ! note: Ebig has only the function of storing AC2 during second COMPUTE
+   ACbig = AC2
 
    ! remove incoming short-wave boundary conditions
 
@@ -1303,13 +1312,14 @@ subroutine CLEAR_IEM_STATE ()
    if (allocated(freq)) deallocate(freq)
    if (allocated(E0  )) deallocate(E0  )
    if (allocated(Ebig)) deallocate(Ebig)
+   if (allocated(ACbig)) deallocate(ACbig)
 end subroutine CLEAR_IEM_STATE
 
 logical function IEM_STATE_IS_CLEAR ()
    IEM_STATE_IS_CLEAR = .not.allocated(iss) .and. &
       .not.allocated(iwt) .and. .not.allocated(itt) .and. &
       .not.allocated(freq) .and. .not.allocated(E0) .and. &
-      .not.allocated(Ebig)
+      .not.allocated(Ebig) .and. .not.allocated(ACbig)
 end function IEM_STATE_IS_CLEAR
 
 end module SwanIEM

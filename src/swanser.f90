@@ -1852,7 +1852,7 @@ SUBROUTINE SWTRCF (DEP2  , WLEV2 , CHS   , &
    USE M_PARALL
    USE SwanGriddata
    USE SwanCompdata
-   USE SwanIEM, only: ntf, Ebig
+   USE SwanIEM, only: ntf, ACbig
 
    IMPLICIT NONE(TYPE, EXTERNAL)
 
@@ -2405,7 +2405,7 @@ SUBROUTINE SWTRCF (DEP2  , WLEV2 , CHS   , &
             LRFRD    = COBST%RFTYP3
             IF ( LSRFB .AND. ntf.GT.0 ) THEN
 !                impose bound ig components at obstacle                   41.85
-               CALL REFLECT(Ebig, REFLSO, X1, Y1, X2, Y2, &
+               CALL REFLECT(ACbig, REFLSO, X1, Y1, X2, Y2, &
                   X3, Y3, X4, Y4, CAX, &
                   CAY, RDX, RDY, ILINK, &
                   REFLCOEF, LREFDIFF, POWN, ANYBIN, &
