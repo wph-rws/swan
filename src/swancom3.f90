@@ -1643,8 +1643,12 @@ SUBROUTINE WINDP2 (WINDOW, SIGPKD, FPM, ETOTW, AC2, SPCSIG, WIND10, IGP, TESTFL)
    DO IS = ISFPM, MSC
       SIG = SPCSIG(IS)
       ATOTD = 0.
+!     ID follows IDDUM around the circle without an integer division per
+!     bin: the same directions as MOD(IDDUM-1+MDC,MDC)+1, in the same order
+      ID = MOD ( WINDOW%IDWMIN - 2 + MDC, MDC ) + 1
       DO IDDUM = WINDOW%IDWMIN, WINDOW%IDWMAX
-         ID = MOD ( IDDUM - 1 + MDC, MDC ) + 1
+         ID = ID + 1
+         IF (ID.GT.MDC) ID = 1
          ATOTD = ATOTD + AC2(ID,IS,IGP)
       ENDDO
       IF (IS.EQ.ISFPM) THEN

@@ -205,6 +205,11 @@ else()
     ${SRC}/coupling/swan_esmf_coupling_backend_disabled.f90
   )
 endif()
+if( CMAKE_C_COMPILER )
+  set( SWAN_PREFETCH_SOURCE ${SRC}/swan_prefetch_c.f90 )
+else()
+  set( SWAN_PREFETCH_SOURCE ${SRC}/swan_prefetch_none.f90 )
+endif()
 if( NOT TARGET swan${VERSION} )
   if( NOT NETCDF )
     include( ${SRC}/srclist.cmake )
@@ -214,6 +219,7 @@ if( NOT TARGET swan${VERSION} )
       ${SWAN_METIS_BACKEND_SOURCE}
       ${SWAN_MPI_BACKEND_SOURCE}
       ${SWAN_HUGE_PAGES_SOURCE}
+      ${SWAN_PREFETCH_SOURCE}
       ${SWAN_BLOCK_COLORING_BACKEND_SOURCE}
       ${SWAN_SWEEP_EXCHANGE_BACKEND_SOURCE}
       ${SWAN_FRONT_SCHEDULING_BACKEND_SOURCE}
@@ -230,6 +236,7 @@ if( NOT TARGET swan${VERSION} )
       ${SWAN_METIS_BACKEND_SOURCE}
       ${SWAN_MPI_BACKEND_SOURCE}
       ${SWAN_HUGE_PAGES_SOURCE}
+      ${SWAN_PREFETCH_SOURCE}
       ${SWAN_BLOCK_COLORING_BACKEND_SOURCE}
       ${SWAN_SWEEP_EXCHANGE_BACKEND_SOURCE}
       ${SWAN_FRONT_SCHEDULING_BACKEND_SOURCE}
@@ -242,6 +249,15 @@ if( NOT TARGET swan${VERSION} )
     target_link_libraries( swan${VERSION} PUBLIC NetCDF::NetCDF_Fortran )
   endif()
   target_link_libraries( swan${VERSION} PUBLIC swan_build_options FFTW3::fftw3 )
+  # The C routine of swan_prefetch_c.f90 gets a library of its own, so that
+  # the Fortran options of swan_build_options do not reach the C compiler,
+  # and without LTO, so that a C compiler of another version than the
+  # Fortran compiler does no harm.
+  if( CMAKE_C_COMPILER )
+    add_library( swan_prefetch_c STATIC ${SRC}/swan_prefetch.c )
+    set_target_properties( swan_prefetch_c PROPERTIES INTERPROCEDURAL_OPTIMIZATION OFF )
+    target_link_libraries( swan${VERSION} PUBLIC swan_prefetch_c )
+  endif()
   # No automatic non-GNU selection. DEC-SHARED and the mpif.h wrapper
   # only with a proven capability (explicit option), not because of "non-GNU".
   if( SWAN_DEC_SHARED_IO )

@@ -1008,6 +1008,8 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
    !$ INTEGER, ALLOCATABLE :: TILE_DEPS(:,:), READY_TX(:), READY_TY(:)
    LOGICAL :: UNDERFLOW_WAS_GRADUAL, OBST_DIRTY
    INTEGER :: IGP_SWEEP
+   INTEGER :: IX_NEXT, IY_NEXT
+   LOGICAL :: NEXT_ACTIVE
 
    INTEGER, ALLOCATABLE :: ISLMIN(:), NFLIM(:), NRSCAL(:)
 
@@ -1517,7 +1519,7 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
       !$OMP PRIVATE(ITER, SWPDIR, ISWP, IX, IY, II, IJ, IK, THREAD_INDEX) &
       !$OMP PRIVATE(IDCMIN, IDCMAX, ISCMIN, ISCMAX, MASKLO, MASKHI, SPECTRAL_WINDOW, ITERATION_CACHE) &
       !$OMP PRIVATE(OBST_DIRTY, INOCNT, NCALM_T, CALM_PT, FBD) &
-      !$OMP PRIVATE(IP,IDC,ISC,IGP_SWEEP) &
+      !$OMP PRIVATE(IP,IDC,ISC,IGP_SWEEP,IX_NEXT,IY_NEXT,NEXT_ACTIVE) &
       !$OMP PRIVATE(I1GRD,I2GRD,I1MYC,I2MYC) &
       !$OMP PRIVATE(JDUM,ROW_ACTIVE,STOP_REQUESTED,SWEEP_LAYOUT) &
       !$OMP PRIVATE(QTL1,QTL2) &
@@ -2264,6 +2266,16 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
                   !$ IY = IY1 - (V_TILE - 1) * KSY
                   !$ DO U_TILE = (TX - 1) * TX_BLK + 1, MIN(TX * TX_BLK, NX_SWP)
                      !$ IX = IX1 - (U_TILE - 1) * KSX
+!                    fetch the data of the next point of the tile ahead of use;
+!                    the arguments 6 and 7 are its place in the tile, counted
+!                    from 1, so that only neighbours in other tiles are fetched
+                     !$ IF (U_TILE.LT.MIN(TX * TX_BLK, NX_SWP)) THEN
+                        !$ CALL PREFETCH_SWEEP_POINT(IX - KSX, IY, KSX, KSY, SWPDIR, U_TILE - (TX - 1) * TX_BLK + 1, &
+                           !$ V_TILE - (TY - 1) * TY_BLK, KGRPNT, AC2, AC1, NSTATC.GT.0)
+                     !$ ELSE IF (V_TILE.LT.MIN(TY * TY_BLK, NY_SWP)) THEN
+                        !$ CALL PREFETCH_SWEEP_POINT(IX1 - (TX - 1) * TX_BLK * KSX, IY - KSY, KSX, KSY, SWPDIR, 1, &
+                           !$ V_TILE - (TY - 1) * TY_BLK + 1, KGRPNT, AC2, AC1, NSTATC.GT.0)
+                     !$ END IF
                      !$ IGP_SWEEP = KGRPNT(IX, IY)
                      !$ IF (IGP_SWEEP .LE. 1) CYCLE
                      !$ IF (COMPDA(IGP_SWEEP, JDP2) .LE. DEPMIN) CYCLE
@@ -2391,6 +2403,14 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
                      !$ U_POS = U_POS + 1
                      CALL map_sweep_point(SWEEP_LAYOUT, JDUM, II, &
                         ROW_ACTIVE, IX, IY)
+!                    fetch the data of the next point of the row ahead of use
+                     IF ((II + SWEEP_LAYOUT%inner_step - SWEEP_LAYOUT%inner_last) * &
+                        SWEEP_LAYOUT%inner_step.LE.0) THEN
+                        CALL map_sweep_point(SWEEP_LAYOUT, JDUM, II + SWEEP_LAYOUT%inner_step, &
+                           NEXT_ACTIVE, IX_NEXT, IY_NEXT)
+                        IF (NEXT_ACTIVE) CALL PREFETCH_SWEEP_POINT(IX_NEXT, IY_NEXT, KSX, KSY, SWPDIR, 3, 3, &
+                           KGRPNT, AC2, AC1, NSTATC.GT.0)
+                     END IF
                      IGP_SWEEP = KGRPNT(IX,IY)
                      IF (NPTST.EQ.0) THEN
                         IF (IGP_SWEEP.LE.1 .OR. COMPDA(IGP_SWEEP,JDP2).LE.DEPMIN .OR. FROZEN(IGP_SWEEP)) THEN
@@ -3011,6 +3031,88 @@ end subroutine SWCOMP
 
 !************************************************************************
 
+!     Asks the processor to fetch the data that the sweep will read first
+!     when it visits grid point (IX,IY): the spectrum of the point (AC2,
+!     and AC1 in a nonstationary run), its entries in the caches of the
+!     sweep and of the propagation, and the spectra of those upwind
+!     neighbours that the calling thread did not just compute itself. All
+!     spectra together are much larger than the caches, so without this
+!     the visit begins by waiting for main memory. The sweep calls this for
+!     the next point while it computes the present one. Nothing is
+!     changed; a point outside the grid or on land is left alone.
+!
+!     KX_FIRST and KY_FIRST: the neighbours K points back in x (in y) are
+!     fetched for K from KX_FIRST (KY_FIRST) up to the reach of the scheme,
+!     one point for first-order schemes and two for second-order ones. A
+!     neighbour that the thread computed a moment ago is still in its
+!     cache, and asking for it again only takes the slots of the processor
+!     for outstanding fetches, which then hold up the work: in a row of the
+!     sweep on one thread that cost 11% of the run time of the so-rp deck
+!     (VTune, 3 December 2026). So a row of the sweep passes 3 for both,
+!     and a tile only asks for the neighbours that lie in another tile.
+SUBROUTINE PREFETCH_SWEEP_POINT(IX, IY, KSX, KSY, SWPDIR, KX_FIRST, KY_FIRST, KGRPNT, AC2, AC1, HAS_AC1)
+
+   USE, INTRINSIC :: ISO_C_BINDING, ONLY: C_SIZE_T
+   USE swan_prefetch, ONLY: prefetch_range
+   USE m_propcache, ONLY: swp_cache_valid, swp_kc, swp_r, swp_win, swp_refr, prop_kwave, &
+      prop_cgo, prop_sinh2
+   USE swan_computational_grid, ONLY: MXC, MYC, MCGRD
+   USE swan_spectral_grid, ONLY: MDC, MSC
+   USE swan_propagation_scheme, ONLY: PROPSC
+
+   IMPLICIT NONE(TYPE, EXTERNAL)
+
+   INTEGER, INTENT(IN) :: IX, IY, KSX, KSY, SWPDIR, KX_FIRST, KY_FIRST
+   INTEGER, INTENT(IN) :: KGRPNT(MXC,MYC)
+   REAL, INTENT(IN) :: AC2(MDC,MSC,MCGRD), AC1(MDC,MSC,MCGRD)
+   LOGICAL, INTENT(IN) :: HAS_AC1
+
+   INTEGER :: IP, IPU, K, NBACK, IXU, IYU
+   INTEGER(C_SIZE_T) :: SPEC_BYTES, FREQ_BYTES
+
+   IF (IX.LT.1 .OR. IX.GT.MXC .OR. IY.LT.1 .OR. IY.GT.MYC) RETURN
+   IP = KGRPNT(IX,IY)
+   IF (IP.LE.1) RETURN
+   SPEC_BYTES = 4_C_SIZE_T * INT(MDC, C_SIZE_T) * INT(MSC, C_SIZE_T)
+   FREQ_BYTES = 4_C_SIZE_T * INT(MSC, C_SIZE_T)
+
+   CALL prefetch_range(AC2(1,1,IP), SPEC_BYTES)
+   IF (HAS_AC1) CALL prefetch_range(AC1(1,1,IP), SPEC_BYTES)
+
+!  upwind neighbours; second-order schemes reach two points back
+   NBACK = 1
+   IF (PROPSC.GE.2) NBACK = 2
+   DO K = MAX(1, KX_FIRST), NBACK
+      IXU = IX + K*KSX
+      IF (IXU.GE.1 .AND. IXU.LE.MXC) THEN
+         IPU = KGRPNT(IXU,IY)
+         IF (IPU.GT.1) CALL prefetch_range(AC2(1,1,IPU), SPEC_BYTES)
+      END IF
+   END DO
+   DO K = MAX(1, KY_FIRST), NBACK
+      IYU = IY + K*KSY
+      IF (IYU.GE.1 .AND. IYU.LE.MYC) THEN
+         IPU = KGRPNT(IX,IYU)
+         IF (IPU.GT.1) CALL prefetch_range(AC2(1,1,IPU), SPEC_BYTES)
+      END IF
+   END DO
+
+   IF (swp_cache_valid) THEN
+      CALL prefetch_range(swp_kc(1,IP,SWPDIR), 4_C_SIZE_T * INT(SIZE(swp_kc,1), C_SIZE_T))
+      CALL prefetch_range(swp_r(1,IP,SWPDIR), 16_C_SIZE_T)
+      CALL prefetch_range(swp_win(1,IP,SWPDIR), 8_C_SIZE_T)
+      IF (ALLOCATED(swp_refr)) CALL prefetch_range(swp_refr(1,1,IP), 3_C_SIZE_T * FREQ_BYTES)
+   END IF
+   IF (ALLOCATED(prop_kwave)) THEN
+      CALL prefetch_range(prop_kwave(1,IP), FREQ_BYTES)
+      CALL prefetch_range(prop_cgo(1,IP), FREQ_BYTES)
+   END IF
+   IF (ALLOCATED(prop_sinh2)) CALL prefetch_range(prop_sinh2(1,IP), FREQ_BYTES)
+
+END SUBROUTINE PREFETCH_SWEEP_POINT
+
+!************************************************************************
+
 SUBROUTINE SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, DT, XIS, SWTSDA, INOCNV, AC2, COMPDA, SPCDIR, &
       SPCSIG, XYTST, ITER, CGO, CGO1, CAX, CAY, CAS, CAD, SWMATR, LSWMAT, KWAVE, DMW, ALIMW, GROWW, &
       ITERATION_CACHE, QTL1, QTL2, WINDOW, ANYWND, AC1, IT, XCGRID, YCGRID, KGRPNT, CROSS, OBREDF, &
@@ -3345,6 +3447,7 @@ SUBROUTINE SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, DT, XIS, SWTSDA, INOCNV, 
 !     Since the real piece of LSWMAT was removed, the dimensions of       40.22
 !     LSWMAT are now MLSWMAT not MSWMAT.                                  40.22
    LOGICAL :: LSWMAT(MDC,MSC,MLSWMAT)
+   LOGICAL :: SOLVED_NEGATIVE
 
 !  7. Common blocks used
 !
@@ -4679,6 +4782,7 @@ SUBROUTINE SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, DT, XIS, SWTSDA, INOCNV, 
                INT(PNUMS(PNUMS_SCHEMEFR)).EQ.1))
          IF (timing_enabled) CALL SWTSTO(119)
 
+         SOLVED_NEGATIVE = .TRUE.
          IF ( IREFR.EQ.0 .AND. ITFRE.EQ.0 ) THEN
 
 !          *** No refraction and no frequency shift   ***
@@ -4717,7 +4821,8 @@ SUBROUTINE SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, DT, XIS, SWTSDA, INOCNV, 
 !
                IF (timing_enabled) CALL SWTSTA(120)
                CALL SWSIP (AC2, SYSTEM_MATRIX, SWMATR(1,1,JAOLD), PNUMS(PNUMS_EPS2), &
-                     NINT(PNUMS(PNUMS_SIPMAX)), NINT(PNUMS(PNUMS_SIPPRN)), INOCNV, WINDOW, st_kc(1), st_ix(1), st_iy(1), TESTFL)
+                     NINT(PNUMS(PNUMS_SIPMAX)), NINT(PNUMS(PNUMS_SIPPRN)), INOCNV, WINDOW, st_kc(1), st_ix(1), st_iy(1), &
+                     TESTFL, HAS_NEGATIVE=SOLVED_NEGATIVE)
                IF (timing_enabled) CALL SWTSTO(120)
 
             ELSE IF (INT(PNUMS(PNUMS_SCHEMEFR)).EQ.2 .OR. INT(PNUMS(PNUMS_SCHEMEFR)).EQ.3) THEN
@@ -4738,7 +4843,8 @@ SUBROUTINE SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, DT, XIS, SWTSDA, INOCNV, 
 !         *** Solve the tri-diagonal matrix with Thomas algorithm    ***
 !
             IF (timing_enabled) CALL SWTSTA(120)
-            CALL SOLMAT (WINDOW, AC2, SYSTEM_MATRIX, st_kc(1), TESTFL, IS_REFR_MAX=IS_REFR_MAX_PT)
+            CALL SOLMAT (WINDOW, AC2, SYSTEM_MATRIX, st_kc(1), TESTFL, IS_REFR_MAX=IS_REFR_MAX_PT, &
+               HAS_NEGATIVE=SOLVED_NEGATIVE)
             IF (timing_enabled) CALL SWTSTO(120)
 
          END IF
@@ -4761,7 +4867,10 @@ SUBROUTINE SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, DT, XIS, SWTSDA, INOCNV, 
 !       *** only the sector computed is rescaled !!                ***
 !
          IF (timing_enabled) CALL SWTSTA(121)
-         IF (BRESCL) CALL RESCALE(AC2, WINDOW, NRSCAL, st_kc(1), TESTFL)
+!       SOLMAT and SWSIP say whether they wrote a negative value in the
+!       sector; when they did not, RESCALE would find nothing to do. The
+!       other solvers leave SOLVED_NEGATIVE true.
+         IF (BRESCL .AND. SOLVED_NEGATIVE) CALL RESCALE(AC2, WINDOW, NRSCAL, st_kc(1), TESTFL)
          IF (timing_enabled) CALL SWTSTO(121)
 !
 !       calculate propagation, generation, dissipation, redistribution
@@ -7467,7 +7576,7 @@ end subroutine SOLPRE
 
 !****************************************************************
 
-SUBROUTINE SOLMAT (WINDOW, AC2, SYSTEM_MATRIX, IGP, TESTFL, IS_REFR_MAX)
+SUBROUTINE SOLMAT (WINDOW, AC2, SYSTEM_MATRIX, IGP, TESTFL, IS_REFR_MAX, HAS_NEGATIVE)
 
 !****************************************************************
 
@@ -7576,6 +7685,8 @@ SUBROUTINE SOLMAT (WINDOW, AC2, SYSTEM_MATRIX, IGP, TESTFL, IS_REFR_MAX)
    TYPE(spectral_window_t) :: WINDOW
    INTEGER, INTENT(IN) :: IGP
    INTEGER, INTENT(IN), OPTIONAL :: IS_REFR_MAX
+!     HAS_NEGATIVE: whether the solve wrote a negative action density
+   LOGICAL, INTENT(OUT), OPTIONAL :: HAS_NEGATIVE
 !
 !
 !  7. Common blocks used
@@ -7623,12 +7734,13 @@ SUBROUTINE SOLMAT (WINDOW, AC2, SYSTEM_MATRIX, IGP, TESTFL, IS_REFR_MAX)
 !     arrays. Through the pointer components of SYSTEM_MATRIX the elimination
 !     took twice the instructions it did before the arguments were bundled.
    CALL SOLMAT_KERNEL (WINDOW, AC2, IGP, SYSTEM_MATRIX%imatla, SYSTEM_MATRIX%imatda, &
-         SYSTEM_MATRIX%imatua, SYSTEM_MATRIX%imatra, TESTFL, IS_REFR_MAX=IS_REFR_MAX)
+         SYSTEM_MATRIX%imatua, SYSTEM_MATRIX%imatra, TESTFL, IS_REFR_MAX=IS_REFR_MAX, &
+         HAS_NEGATIVE=HAS_NEGATIVE)
 
    RETURN
 end subroutine SOLMAT
 
-SUBROUTINE SOLMAT_KERNEL (WINDOW, AC2, IGP, IMATLA, IMATDA, IMATUA, IMATRA, TESTFL, IS_REFR_MAX)
+SUBROUTINE SOLMAT_KERNEL (WINDOW, AC2, IGP, IMATLA, IMATDA, IMATUA, IMATRA, TESTFL, IS_REFR_MAX, HAS_NEGATIVE)
    USE swan_computational_grid
    USE swan_spectral_grid
    USE swan_diagnostics_level
@@ -7638,12 +7750,14 @@ SUBROUTINE SOLMAT_KERNEL (WINDOW, AC2, IGP, IMATLA, IMATDA, IMATUA, IMATRA, TEST
    TYPE(spectral_window_t), INTENT(IN) :: WINDOW
    INTEGER, INTENT(IN) :: IGP
    INTEGER, INTENT(IN), OPTIONAL :: IS_REFR_MAX
+!     HAS_NEGATIVE: whether the solve wrote a negative action density
+   LOGICAL, INTENT(OUT), OPTIONAL :: HAS_NEGATIVE
    REAL :: AC2(MDC,MSC,MCGRD)
    REAL :: IMATLA(MDC,MSC), IMATDA(MDC,MSC), IMATUA(MDC,MSC), IMATRA(MDC,MSC)
    INTEGER  IS, ID, J, ID_MIN, ID_MAX, IDDUM, IDM1, IDP1, IS_TRI
    INTEGER  NSEG, ISEG, IDFIRST(2), IDLAST(2)
    REAL     SP, TEMP
-   LOGICAL  SAME_RANGE
+   LOGICAL  SAME_RANGE, NEG
 
 !     **** 17/JAN   IN MOD (  , ) ;   + MDC WAS ADDED ****
 
@@ -7656,6 +7770,7 @@ SUBROUTINE SOLMAT_KERNEL (WINDOW, AC2, IGP, IMATLA, IMATDA, IMATUA, IMATRA, TEST
 !     IS_REFR_MAX have zero Ctheta (and thus zero IMATLA/IMATUA), those
 !     frequencies decouple into a pure SIMD diagonal division.
 
+   NEG = .FALSE.
    IS_TRI = MSC
    IF (PRESENT(IS_REFR_MAX)) IS_TRI = MIN(MAX(IS_REFR_MAX, 0), MSC)
 
@@ -7685,11 +7800,7 @@ SUBROUTINE SOLMAT_KERNEL (WINDOW, AC2, IGP, IMATLA, IMATDA, IMATUA, IMATRA, TEST
             IF (ID.GT.MDC) ID = 1
             do IS = 1, IS_TRI
                SP   = IMATDA(IDM1,IS)
-               IF ( ABS(SP) .LE. 1.E-20 ) THEN
-                  TEMP = IMATLA(ID,IS) / SIGN( 1.E-20 , SP)
-               ELSE
-                  TEMP = IMATLA(ID,IS) / SP
-               END IF
+               TEMP = IMATLA(ID,IS) / MERGE(SIGN(1.E-20, SP), SP, ABS(SP).LE.1.E-20)
                IMATDA(ID,IS) = IMATDA(ID,IS) - TEMP * IMATUA(IDM1,IS)
                IMATRA(ID,IS) = IMATRA(ID,IS) - TEMP * IMATRA(IDM1,IS)
             end do
@@ -7700,12 +7811,8 @@ SUBROUTINE SOLMAT_KERNEL (WINDOW, AC2, IGP, IMATLA, IMATDA, IMATUA, IMATRA, TEST
          ID   = MOD(ID_MAX-1+MDC, MDC) + 1
          do IS = 1, IS_TRI
             SP = IMATDA(ID,IS)
-            IF ( ABS(SP) .LE. 1.E-20 ) THEN
-               TEMP = SIGN (1.E-20 , SP)
-            ELSE
-               TEMP = SP
-            END IF
-            AC2(ID,IS,IGP) = IMATRA(ID,IS) / TEMP
+            AC2(ID,IS,IGP) = IMATRA(ID,IS) / MERGE(SIGN(1.E-20, SP), SP, ABS(SP).LE.1.E-20)
+            NEG = NEG .OR. AC2(ID,IS,IGP).LT.0.
          end do
 
          do J = 1, (ID_MAX-ID_MIN)
@@ -7714,13 +7821,9 @@ SUBROUTINE SOLMAT_KERNEL (WINDOW, AC2, IGP, IMATLA, IMATDA, IMATUA, IMATRA, TEST
             IF (ID.LT.1) ID = MDC
             do IS = 1, IS_TRI
                SP = IMATDA(ID,IS)
-               IF ( ABS(SP) .LE. 1.E-20 ) THEN
-                  TEMP = SIGN (1.E-20 , SP)
-               ELSE
-                  TEMP = SP
-               END IF
                AC2(ID,IS,IGP) = ( IMATRA(ID,IS) - IMATUA(ID,IS) * &
-                  AC2(IDP1,IS,IGP) ) / TEMP
+                  AC2(IDP1,IS,IGP) ) / MERGE(SIGN(1.E-20, SP), SP, ABS(SP).LE.1.E-20)
+               NEG = NEG .OR. AC2(ID,IS,IGP).LT.0.
             end do
          end do
       END IF
@@ -7738,11 +7841,12 @@ SUBROUTINE SOLMAT_KERNEL (WINDOW, AC2, IGP, IMATLA, IMATDA, IMATUA, IMATRA, TEST
          END IF
          DO IS = IS_TRI + 1, MSC
             DO ISEG = 1, NSEG
-               !$OMP SIMD PRIVATE(SP, TEMP)
+               !$OMP SIMD PRIVATE(SP, TEMP) REDUCTION(.OR.:NEG)
                DO ID = IDFIRST(ISEG), IDLAST(ISEG)
                   SP = IMATDA(ID,IS)
                   TEMP = MERGE(SIGN(1.E-20, SP), SP, ABS(SP).LE.1.E-20)
                   AC2(ID,IS,IGP) = IMATRA(ID,IS) / TEMP
+                  NEG = NEG .OR. AC2(ID,IS,IGP).LT.0.
                END DO
             END DO
          END DO
@@ -7766,11 +7870,7 @@ SUBROUTINE SOLMAT_KERNEL (WINDOW, AC2, IGP, IMATLA, IMATDA, IMATUA, IMATRA, TEST
             ID   = ID + 1
             IF (ID.GT.MDC) ID = 1
             SP   = IMATDA(IDM1,IS)
-            IF ( ABS(SP) .LE. 1.E-20 ) THEN
-               TEMP = IMATLA(ID,IS) / SIGN( 1.E-20 , SP)
-            ELSE
-               TEMP = IMATLA(ID,IS) / SP
-            END IF
+            TEMP = IMATLA(ID,IS) / MERGE(SIGN(1.E-20, SP), SP, ABS(SP).LE.1.E-20)
             IMATDA(ID,IS) = IMATDA(ID,IS) - TEMP * IMATUA(IDM1,IS)
             IMATRA(ID,IS) = IMATRA(ID,IS) - TEMP * IMATRA(IDM1,IS)
          end do
@@ -7781,28 +7881,20 @@ SUBROUTINE SOLMAT_KERNEL (WINDOW, AC2, IGP, IMATLA, IMATDA, IMATUA, IMATRA, TEST
 
          ID   = MOD(ID_MAX-1+MDC, MDC) + 1
          SP = IMATDA(ID,IS)
-         IF ( ABS(SP) .LE. 1.E-20 ) THEN
-            TEMP = SIGN (1.E-20 , SP)
-         ELSE
-            TEMP = SP
-         END IF
 
 !       *** wave action for ID_MAX ***
 
-         AC2(ID,IS,IGP) = IMATRA(ID,IS) / TEMP
+         AC2(ID,IS,IGP) = IMATRA(ID,IS) / MERGE(SIGN(1.E-20, SP), SP, ABS(SP).LE.1.E-20)
+         NEG = NEG .OR. AC2(ID,IS,IGP).LT.0.
 
          do J = 1, (ID_MAX-ID_MIN)
             IDP1 = ID
             ID   = ID - 1
             IF (ID.LT.1) ID = MDC
             SP = IMATDA(ID,IS)
-            IF ( ABS(SP) .LE. 1.E-20 ) THEN
-               TEMP = SIGN (1.E-20 , SP)
-            ELSE
-               TEMP = SP
-            END IF
             AC2(ID,IS,IGP) = ( IMATRA(ID,IS) - IMATUA(ID,IS) * &
-               AC2(IDP1,IS,IGP) ) / TEMP
+               AC2(IDP1,IS,IGP) ) / MERGE(SIGN(1.E-20, SP), SP, ABS(SP).LE.1.E-20)
+            NEG = NEG .OR. AC2(ID,IS,IGP).LT.0.
 
          end do
 
@@ -7821,6 +7913,8 @@ SUBROUTINE SOLMAT_KERNEL (WINDOW, AC2, IGP, IMATLA, IMATDA, IMATUA, IMATRA, TEST
 !     IMATRA and IMATDA are cleared at the start of the next point by
 !     SOURCE, QCSOURCE or SwanTranspAc, so clearing them again here is
 !     redundant.
+
+   IF (PRESENT(HAS_NEGATIVE)) HAS_NEGATIVE = NEG
 
    IF ( TESTFL .AND. ITEST.GE. 40 ) THEN
       WRITE (PRINTF,"(' SOLMAT: grid point:',I8)") IGP
@@ -10122,7 +10216,8 @@ end function SWSIP_WORKSPACE_IS_CLEAR
 
 !************************************************************************
 
-SUBROUTINE SWSIP (AC2, SYSTEM_MATRIX, AC2OLD, REPS, MAXIT, IAMOUT, INOCNV, WINDOW, IGP, st_ix1, st_iy1, TESTFL)
+SUBROUTINE SWSIP (AC2, SYSTEM_MATRIX, AC2OLD, REPS, MAXIT, IAMOUT, INOCNV, WINDOW, IGP, st_ix1, st_iy1, &
+      TESTFL, HAS_NEGATIVE)
 
 !  Hands SWSIP_SOLVE, the SIP solver, explicit-shape views of the six
 !  matrix arrays (avoiding pointer-descriptor aliasing and reloads, as in
@@ -10134,6 +10229,7 @@ SUBROUTINE SWSIP (AC2, SYSTEM_MATRIX, AC2OLD, REPS, MAXIT, IAMOUT, INOCNV, WINDO
    IMPLICIT NONE(TYPE, EXTERNAL)
 
    LOGICAL, INTENT(IN) :: TESTFL
+   LOGICAL, INTENT(OUT), OPTIONAL :: HAS_NEGATIVE
    TYPE(system_matrix_t) :: SYSTEM_MATRIX
    TYPE(spectral_window_t) :: WINDOW
    INTEGER, INTENT(IN) :: IGP
@@ -10153,7 +10249,7 @@ SUBROUTINE SWSIP (AC2, SYSTEM_MATRIX, AC2OLD, REPS, MAXIT, IAMOUT, INOCNV, WINDO
             SYSTEM_MATRIX%imat6u, AC2OLD, REPS, MAXIT, IAMOUT, INOCNV, WINDOW, IGP, &
             st_ix1, st_iy1, TESTFL, SIP_WORK(:,:,1,T), SIP_WORK(:,:,2,T), &
             SIP_WORK(:,:,3,T), SIP_WORK(:,:,4,T), SIP_ROWS(:,1,T), SIP_ROWS(:,2,T), &
-            SIP_BOUNDS(:,1,T), SIP_BOUNDS(:,2,T), SIP_PACK(:,T))
+            SIP_BOUNDS(:,1,T), SIP_BOUNDS(:,2,T), SIP_PACK(:,T), HAS_NEGATIVE=HAS_NEGATIVE)
          RETURN
       END IF
    END IF
@@ -10164,7 +10260,7 @@ SUBROUTINE SWSIP (AC2, SYSTEM_MATRIX, AC2OLD, REPS, MAXIT, IAMOUT, INOCNV, WINDO
          SYSTEM_MATRIX%imatua, SYSTEM_MATRIX%imatra, SYSTEM_MATRIX%imat5l, &
          SYSTEM_MATRIX%imat6u, AC2OLD, REPS, MAXIT, IAMOUT, INOCNV, WINDOW, IGP, &
          st_ix1, st_iy1, TESTFL, W(:,:,1), W(:,:,2), W(:,:,3), W(:,:,4), &
-         R(:,1), R(:,2), B(:,1), B(:,2), P)
+         R(:,1), R(:,2), B(:,1), B(:,2), P, HAS_NEGATIVE=HAS_NEGATIVE)
    END BLOCK
 
 end subroutine SWSIP
@@ -10173,7 +10269,7 @@ end subroutine SWSIP
 
 SUBROUTINE SWSIP_SAME_RANGE (ND, NS, ID_MIN, ID_MAX, KLO, KHI, AC2, IMATLA, IMATDA, IMATUA, &
       IMATRA, IMAT5L, IMAT6U, REPS, MAXIT, INOCNV, IGP, &
-      DA, LA, UA, L5, U6, RA, X, CD, CU, C6, R, UNIFORM_RANGE, FREQ_1D)
+      DA, LA, UA, L5, U6, RA, X, CD, CU, C6, R, UNIFORM_RANGE, FREQ_1D, HAS_NEGATIVE)
 
 !  Fast path of SWSIP for a non-periodic spectral window. ID_MIN..ID_MAX
 !  covers the directions of all frequencies 1..NS; frequency S has its own
@@ -10210,13 +10306,14 @@ SUBROUTINE SWSIP_SAME_RANGE (ND, NS, ID_MIN, ID_MAX, KLO, KHI, AC2, IMATLA, IMAT
       X(0:NS+1,0:ND+1), CD(0:NS+1,0:ND+1), CU(0:NS+1,0:ND+1), &
       C6(0:NS+1,0:ND+1), R(0:NS+1,0:ND+1)
    LOGICAL, INTENT(IN) :: UNIFORM_RANGE, FREQ_1D
+   LOGICAL, INTENT(OUT), OPTIONAL :: HAS_NEGATIVE
 
    REAL, PARAMETER :: SMALL = 1.E-15, UNDFLW = 1.E-15
    INTEGER :: NSEG, ISEG, IDFIRST(2), IDLAST(2), OFF(2), SEG_LEN(2)
    INTEGER :: S, K, K1, K2, W, IT, ICONV, ID, KK
    REAL :: BNORM, EPSLIN, UEPS, RNORM, RNORM_PREV, P3, CD_VAL, RV, SIG_MAX, CD_MAX, DX_MAX, DX_SUM
    REAL :: L5_1D(NS), U6_1D(NS)
-   LOGICAL :: LINE_OK, ABORTED, CONVERGED, VERIFIED_RES
+   LOGICAL :: LINE_OK, ABORTED, CONVERGED, VERIFIED_RES, NEG
 
    IF (ID_MIN.GE.1 .AND. ID_MAX.LE.MDC) THEN
       NSEG = 1
@@ -10804,8 +10901,10 @@ SUBROUTINE SWSIP_SAME_RANGE (ND, NS, ID_MIN, ID_MAX, KLO, KHI, AC2, IMATLA, IMAT
       END IF
    END IF
 
+   NEG = .FALSE.
    IF (ICONV.EQ.0) THEN
       INOCNV = INOCNV + 1
+      NEG = .TRUE.
    ELSE IF (UNIFORM_RANGE) THEN
       IF (NSEG.EQ.1) THEN
          ID = IDFIRST(1) - 1
@@ -10815,9 +10914,12 @@ SUBROUTINE SWSIP_SAME_RANGE (ND, NS, ID_MIN, ID_MAX, KLO, KHI, AC2, IMATLA, IMAT
                AC2(ID+K+1,S,IGP) = X(S,K+1)
                AC2(ID+K+2,S,IGP) = X(S,K+2)
                AC2(ID+K+3,S,IGP) = X(S,K+3)
+               NEG = NEG .OR. X(S,K).LT.0. .OR. X(S,K+1).LT.0. .OR. &
+                  X(S,K+2).LT.0. .OR. X(S,K+3).LT.0.
             END DO
             DO K = 4 * (ND / 4) + 1, ND
                AC2(ID+K,S,IGP) = X(S,K)
+               NEG = NEG .OR. X(S,K).LT.0.
             END DO
          END DO
       ELSE
@@ -10826,6 +10928,7 @@ SUBROUTINE SWSIP_SAME_RANGE (ND, NS, ID_MIN, ID_MAX, KLO, KHI, AC2, IMATLA, IMAT
                ID = IDFIRST(ISEG) - 1
                DO K = 1, SEG_LEN(ISEG)
                   AC2(ID+K,S,IGP) = X(S,OFF(ISEG)+K)
+                  NEG = NEG .OR. X(S,OFF(ISEG)+K).LT.0.
                END DO
             END DO
          END DO
@@ -10835,6 +10938,7 @@ SUBROUTINE SWSIP_SAME_RANGE (ND, NS, ID_MIN, ID_MAX, KLO, KHI, AC2, IMATLA, IMAT
       DO S = 1, NS
          DO K = KLO(S), KHI(S)
             AC2(ID+K,S,IGP) = X(S,K)
+            NEG = NEG .OR. X(S,K).LT.0.
          END DO
       END DO
    ELSE
@@ -10843,10 +10947,12 @@ SUBROUTINE SWSIP_SAME_RANGE (ND, NS, ID_MIN, ID_MAX, KLO, KHI, AC2, IMATLA, IMAT
             ID = IDFIRST(ISEG) - 1
             DO K = MAX(1, KLO(S) - OFF(ISEG)), MIN(SEG_LEN(ISEG), KHI(S) - OFF(ISEG))
                AC2(ID+K,S,IGP) = X(S,OFF(ISEG)+K)
+               NEG = NEG .OR. X(S,OFF(ISEG)+K).LT.0.
             END DO
          END DO
       END DO
    END IF
+   IF (PRESENT(HAS_NEGATIVE)) HAS_NEGATIVE = NEG
 
 contains
 
@@ -10891,7 +10997,7 @@ end subroutine SWSIP_SAME_RANGE
 
 SUBROUTINE SWSIP_SOLVE (AC2, IMATLA, IMATDA, IMATUA, IMATRA, IMAT5L, IMAT6U, AC2OLD, REPS, MAXIT, &
       IAMOUT, INOCNV, WINDOW, IGP, st_ix1, st_iy1, TESTFL, RES, CMATDA, CMAT6U, CMATUA, LOPERI, &
-      UPPERI, IDMIN, IDMAX, PACK_BUF)
+      UPPERI, IDMIN, IDMAX, PACK_BUF, HAS_NEGATIVE)
 
 !****************************************************************
 
@@ -10988,6 +11094,7 @@ SUBROUTINE SWSIP_SOLVE (AC2, IMATLA, IMATDA, IMATUA, IMATRA, IMAT5L, IMAT6U, AC2
 
 !     TESTFL : whether the grid point is a test point
    LOGICAL, INTENT(IN) :: TESTFL
+   LOGICAL, INTENT(OUT), OPTIONAL :: HAS_NEGATIVE
    REAL, INTENT(IN) :: IMATLA(MDC,MSC), IMATDA(MDC,MSC), IMATUA(MDC,MSC), &
       IMATRA(MDC,MSC), IMAT5L(MDC,MSC), IMAT6U(MDC,MSC)
    TYPE(spectral_window_t) :: WINDOW
@@ -11086,6 +11193,8 @@ SUBROUTINE SWSIP_SOLVE (AC2, IMATLA, IMATDA, IMATUA, IMATRA, IMAT5L, IMAT6U, AC2
 
    IF (LTRACE) CALL STRACE (IENT,'SWSIP')
 
+   IF (PRESENT(HAS_NEGATIVE)) HAS_NEGATIVE = .TRUE.
+
    NS = WINDOW%ISSTOP
 !     Fast path when every frequency shares the same non-periodic direction
 !     range (always true without a current, and common with one): avoid the
@@ -11121,7 +11230,7 @@ SUBROUTINE SWSIP_SOLVE (AC2, IMATLA, IMATDA, IMATUA, IMATRA, IMAT5L, IMAT6U, AC2
          PACK_BUF(8*STRIDE+1  :9*STRIDE), &
          PACK_BUF(9*STRIDE+1  :10*STRIDE), &
          PACK_BUF(10*STRIDE+1 :11*STRIDE), &
-         .TRUE., FREQ_1D)
+         .TRUE., FREQ_1D, HAS_NEGATIVE=HAS_NEGATIVE)
       RETURN
    END IF
 
@@ -11202,7 +11311,7 @@ SUBROUTINE SWSIP_SOLVE (AC2, IMATLA, IMATDA, IMATUA, IMATRA, IMAT5L, IMAT6U, AC2
          PACK_BUF(8*STRIDE+1  :9*STRIDE), &
          PACK_BUF(9*STRIDE+1  :10*STRIDE), &
          PACK_BUF(10*STRIDE+1 :11*STRIDE), &
-         .FALSE., .FALSE.)
+         .FALSE., .FALSE., HAS_NEGATIVE=HAS_NEGATIVE)
       RETURN
    END IF
 

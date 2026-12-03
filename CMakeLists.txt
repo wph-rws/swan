@@ -262,6 +262,15 @@ if( SWAN_LTO )
   endif()
 endif()
 
+# src/swan_prefetch.c holds the one routine in C: a software prefetch for
+# the sweep (see that file). It is built when a C compiler is found; without
+# one the build takes src/swan_prefetch_none.f90, which does nothing.
+include( CheckLanguage )
+check_language( C )
+if( CMAKE_C_COMPILER )
+  enable_language( C )
+endif()
+
 # define bin/lib//mod/src directories
 set( BIN ${CMAKE_BINARY_DIR}/bin )
 set( LIB ${CMAKE_BINARY_DIR}/lib )

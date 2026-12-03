@@ -132,8 +132,12 @@ pure subroutine direction_segments(id_low, id_high, nseg, first, last)
       first(1) = 1
       last(1) = MDC
    else
-      lo = modulo(id_low - 1, MDC) + 1
-      hi = modulo(id_high - 1, MDC) + 1
+!     the sweep calls this for every frequency of every point; a bound that
+!     is already on the circle needs no integer division
+      lo = id_low
+      if ( lo < 1 .or. lo > MDC ) lo = modulo(id_low - 1, MDC) + 1
+      hi = id_high
+      if ( hi < 1 .or. hi > MDC ) hi = modulo(id_high - 1, MDC) + 1
       if ( lo <= hi ) then
          nseg = 1
          first(1) = lo
