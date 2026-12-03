@@ -59,6 +59,14 @@ program test_sweep_bin_mask
       call fill_sweep_bin_mask(WINDOW, anybin)
       call require(all(anybin .eqv. mask_of(-4, 6)), 'a change of the upper end was missed')
 
+!     a range beyond the running counters of SWPSEL, and back
+      call set_range(76, 80)
+      call fill_sweep_bin_mask(WINDOW, anybin)
+      call require(all(anybin .eqv. mask_of(76, 80)), 'a range beyond twice the circle')
+      call set_range(-4, 6)
+      call fill_sweep_bin_mask(WINDOW, anybin)
+      call require(all(anybin .eqv. mask_of(-4, 6)), 'back from a range beyond twice the circle')
+
 !     the same range again: nothing to do, the mask is left as it is
       anybin(20,2) = .true.
       call fill_sweep_bin_mask(WINDOW, anybin)

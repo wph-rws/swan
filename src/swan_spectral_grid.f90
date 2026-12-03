@@ -68,11 +68,13 @@ module swan_spectral_grid
 !     or not yet; the mask is then filled anew. mask_uniform says that all
 !     frequencies have the one range mask_idlo to mask_idhi. mask_lo and
 !     mask_hi, when the owner of the window gives them, hold the range of
-!     every frequency (none when mask_hi is below mask_lo).
+!     every frequency (none when mask_hi is below mask_lo), and mask_isstop
+!     the last frequency that had one.
       logical :: mask_known = .false.
       logical :: mask_uniform = .false.
       integer :: mask_idlo = 0
       integer :: mask_idhi = 0
+      integer :: mask_isstop = 0
       integer, pointer, contiguous :: mask_lo(:) => null()
       integer, pointer, contiguous :: mask_hi(:) => null()
    end type spectral_window_t
@@ -184,6 +186,7 @@ subroutine fill_sweep_bin_mask(WINDOW, ANYBIN)
       if ( rows ) then
          WINDOW%mask_lo(1:MSC) = lo
          WINDOW%mask_hi(1:MSC) = hi
+         WINDOW%mask_isstop = MSC
       end if
       WINDOW%mask_known = .true.
       WINDOW%mask_uniform = .true.
@@ -192,6 +195,14 @@ subroutine fill_sweep_bin_mask(WINDOW, ANYBIN)
    else
 !        without the two arrays nothing is remembered per frequency
       known = WINDOW%mask_known .and. rows
+      if ( known ) then
+         if ( WINDOW%mask_isstop == WINDOW%isstop ) then
+!              most points have the ranges of the point before: one pass over
+!              the two arrays that the compiler can vectorise settles it
+            if ( same_ranges(WINDOW%isstop, WINDOW%mask_lo, WINDOW%mask_hi, &
+               WINDOW%idcmin, WINDOW%idcmax) ) return
+         end if
+      end if
       do is = 1, MSC
          if ( is <= WINDOW%isstop ) then
             lo = WINDOW%idcmin(is)
@@ -215,8 +226,26 @@ subroutine fill_sweep_bin_mask(WINDOW, ANYBIN)
       end do
       WINDOW%mask_known = rows
       WINDOW%mask_uniform = .false.
+      WINDOW%mask_isstop = WINDOW%isstop
    end if
 end subroutine fill_sweep_bin_mask
+
+!  Whether two sets of direction ranges are the same for the first n
+!  frequencies. The arrays come in with their size, so that the compiler
+!  compares them a vector at a time.
+pure logical function same_ranges(n, lo_a, hi_a, lo_b, hi_b) result(same)
+   integer, intent(in) :: n
+   integer, intent(in) :: lo_a(n), hi_a(n), lo_b(n), hi_b(n)
+
+   integer :: k, ndiff
+
+!  the bits in which any pair differs; none when all are the same
+   ndiff = 0
+   do k = 1, n
+      ndiff = ior(ndiff, ior(ieor(lo_a(k), lo_b(k)), ieor(hi_a(k), hi_b(k))))
+   end do
+   same = ndiff == 0
+end function same_ranges
 
 !  Whether every active bin of the sweep lies inside IDCMIN..IDCMAX.
 !
