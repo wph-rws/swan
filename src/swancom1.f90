@@ -3661,6 +3661,7 @@ SUBROUTINE SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, DT, XIS, SWTSDA, INOCNV, 
    LOGICAL  GROWW(MDC,MSC)    , &
       ANYWND(MDC)
    LOGICAL :: HAS_ACTION_SUM, COMPUTE_ACTION_SUM, SWELL_VEC_HIT
+   REAL, POINTER, CONTIGUOUS :: EARLY_AC2OLD(:,:)
 
    INTEGER :: ISLMIN(MCGRD), NFLIM(MCGRD), NRSCAL(MCGRD)
 
@@ -4476,6 +4477,7 @@ SUBROUTINE SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, DT, XIS, SWTSDA, INOCNV, 
       UFRIC = 1.E-15
       POINT_INTEGRALS%fpm   = 1.E-15
       HAS_ACTION_SUM = .FALSE.
+      NULLIFY(EARLY_AC2OLD)
       IF ( IWIND .GE. 1 ) THEN
 
 !         *** compute the wind speed, mean wind direction, the    ***
@@ -4617,10 +4619,16 @@ SUBROUTINE SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, DT, XIS, SWTSDA, INOCNV, 
 !
             IF (timing_enabled) CALL SWTSTA(116)
             IF (.NOT.postpone_prediction) THEN
+!              On the cached Komen path, the source and transport terms
+!              leave the spectrum alone until SOLPRE. Without relaxation
+!              SOLPRE only needs to save it, so do that while summing it.
+               IF (USE_SWEEP_FAST .AND. ACUPDA .AND. IGEN.EQ.3 .AND. IWIND.EQ.3 .AND. IWCAP.EQ.1 .AND. &
+                  IQUAD.LE.2 .AND. IQCM.EQ.0 .AND. &
+                  PNUMS(PNUMS_ALFA).LE.0. .AND. .NOT.HAS_ACTION_SUM) EARLY_AC2OLD => SWMATR(:,:,JAOLD)
                CALL SINTGRL  (SPCDIR, KWAVE, AC2, COMPDA(1,JDP2), POINT_INTEGRALS, RDX, RDY, AC2TOT, &
                      COMPDA(1,JQB), COMPDA(1,JPBOT), COMPDA(1,JBOTLV), COMPDA(1,JGAMMA), SWPDIR, &
                      URMSTOP, WINDOW, TRIADS, SPECTRAL_POWERS%value, WCAP_WORKSPACE, st_kc(1), &
-                     st_kc(2), st_kc(3), st_ix(1), st_iy(1), TESTFL, HAS_ACTION_SUM=HAS_ACTION_SUM)
+                     st_kc(2), st_kc(3), st_ix(1), st_iy(1), TESTFL, HAS_ACTION_SUM=HAS_ACTION_SUM, OLD_SPECTRUM=EARLY_AC2OLD)
                HAS_ACTION_SUM = .FALSE.
                IF (timing_enabled) CALL SWTSTO(116)
 
@@ -4779,7 +4787,7 @@ SUBROUTINE SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, DT, XIS, SWTSDA, INOCNV, 
                SPCSIG, st_kc(1), TESTFL, &
                SECTOR_ONLY=(WINDOW%exact_sector .AND. FULCIR), &
                SIP_NEXT=(.NOT.(IREFR.EQ.0 .AND. ITFRE.EQ.0) .AND. (DYNDEP .OR. ICUR.EQ.1) .AND. &
-               INT(PNUMS(PNUMS_SCHEMEFR)).EQ.1))
+               INT(PNUMS(PNUMS_SCHEMEFR)).EQ.1), AC2OLD_READY=ASSOCIATED(EARLY_AC2OLD))
          IF (timing_enabled) CALL SWTSTO(119)
 
          NEG_MASK = -1_INT64
@@ -6651,7 +6659,7 @@ end subroutine ACTION
 
 SUBROUTINE SINTGRL(SPCDIR, KWAVE, AC2, DEP2, POINT_INTEGRALS, RDX, RDY, AC2TOT, QB, TMBOT, BOTLV, &
       GAMBR, SWPDIR, URMSTOP, WINDOW, TRIADS, SIGPOW, WCAP_WORKSPACE, IGP, KGRD2, KGRD3, IXCG, IYCG, &
-      TESTFL, HAS_ACTION_SUM)
+      TESTFL, HAS_ACTION_SUM, OLD_SPECTRUM)
 
 !****************************************************************
 
@@ -6856,6 +6864,8 @@ SUBROUTINE SINTGRL(SPCDIR, KWAVE, AC2, DEP2, POINT_INTEGRALS, RDX, RDY, AC2TOT, 
    REAL, INTENT(IN)     :: SPCDIR(MDC,6)
 
    REAL, INTENT(IN OUT) :: AC2(MDC,MSC,MCGRD)
+!     When requested, save the point's spectrum after any breaking cap.
+   REAL, INTENT(OUT), OPTIONAL :: OLD_SPECTRUM(MDC,MSC)
    REAL, INTENT(IN OUT) :: QB(MCGRD)
    REAL, INTENT(IN OUT) :: URMSTOP(MCGRD)
    REAL, INTENT(IN OUT) :: TMBOT(MCGRD)
@@ -6994,12 +7004,32 @@ SUBROUTINE SINTGRL(SPCDIR, KWAVE, AC2, DEP2, POINT_INTEGRALS, RDX, RDY, AC2TOT, 
 !     directly instead of scanning AC2 a second time.
       BLOCK
          INTEGER :: IS, ID, ID8
-         REAL :: ACTION_SUM, PART(8)
+         REAL :: ACTION_SUM, PART(8), BINS(8)
 
          IF (REUSE_ACTION_SUM) THEN
+            IF (PRESENT(OLD_SPECTRUM)) OLD_SPECTRUM = AC2(:,:,IGP)
             !$OMP SIMD
             DO IS = 1, MSC
                ETOT_DSIG(IS) = ACTOT_DSIG(IS) * SIGPOW(IS,2) * FRINTF_X_DDIR
+            END DO
+         ELSE IF (PRESENT(OLD_SPECTRUM)) THEN
+!           Use the same eight partial sums while saving each group of bins.
+            ID8 = 8 * (MDC / 8)
+            DO IS = 1, MSC
+               PART = 0.
+               DO ID = 1, ID8, 8
+                  BINS = AC2(ID:ID+7,IS,IGP)
+                  OLD_SPECTRUM(ID:ID+7,IS) = BINS
+                  PART = PART + BINS
+               END DO
+               DO ID = ID8 + 1, MDC
+                  OLD_SPECTRUM(ID,IS) = AC2(ID,IS,IGP)
+                  PART(ID-ID8) = PART(ID-ID8) + OLD_SPECTRUM(ID,IS)
+               END DO
+               ACTION_SUM = ((PART(1) + PART(5)) + (PART(2) + PART(6))) + &
+                  ((PART(3) + PART(7)) + (PART(4) + PART(8)))
+               ACTOT_DSIG(IS) = ACTION_SUM
+               ETOT_DSIG(IS) = ACTION_SUM * SIGPOW(IS,2) * FRINTF_X_DDIR
             END DO
          ELSE
 !           One sum over the directions per frequency, in eight partial sums:
@@ -7038,6 +7068,7 @@ SUBROUTINE SINTGRL(SPCDIR, KWAVE, AC2, DEP2, POINT_INTEGRALS, RDX, RDY, AC2TOT, 
       IF (ACUPDA .AND. POINT_INTEGRALS%etot .GT. EMAX .AND. ISURF .GE. 1 &
          .AND. IQCM .EQ. 0) THEN
          AC2(:,:,IGP) = MAX(0.,(EMAX/POINT_INTEGRALS%etot)*AC2(:,:,IGP))
+         IF (PRESENT(OLD_SPECTRUM)) OLD_SPECTRUM = AC2(:,:,IGP)
          ACTOT_DSIG(:) = SUM(AC2(:,:,IGP),DIM=1)
 
          IF (TESTFL.AND.ITEST.GE.80) &
@@ -7361,7 +7392,7 @@ end subroutine SINTGRL
 !****************************************************************
 
 SUBROUTINE SOLPRE (AC2, AC2OLD, SYSTEM_MATRIX, WINDOW, ANYBIN, IDTOT, ISTOT, SPCSIG, IGP, TESTFL, &
-      SECTOR_ONLY, SIP_NEXT)
+      SECTOR_ONLY, SIP_NEXT, AC2OLD_READY)
 
 !****************************************************************
 
@@ -7456,6 +7487,8 @@ SUBROUTINE SOLPRE (AC2, AC2OLD, SYSTEM_MATRIX, WINDOW, ANYBIN, IDTOT, ISTOT, SPC
    LOGICAL, INTENT(IN), OPTIONAL :: SECTOR_ONLY
 !     SIP_NEXT : SWSIP solves the system next
    LOGICAL, INTENT(IN), OPTIONAL :: SIP_NEXT
+!     AC2OLD_READY : SINTGRL has already saved the spectrum at this point
+   LOGICAL, INTENT(IN), OPTIONAL :: AC2OLD_READY
    TYPE(system_matrix_t) :: SYSTEM_MATRIX
    TYPE(spectral_window_t) :: WINDOW
    INTEGER, INTENT(IN) :: IGP
@@ -7495,7 +7528,7 @@ SUBROUTINE SOLPRE (AC2, AC2OLD, SYSTEM_MATRIX, WINDOW, ANYBIN, IDTOT, ISTOT, SPC
 
    INTEGER, SAVE :: IENT = 0
    INTEGER :: IS, ID, IDDUM, ID_MIN, ID_MAX, IDTOT, ISTOT
-   LOGICAL :: COPY_SECTOR, NEED_OUTSIDE, DO_ALFA
+   LOGICAL :: COPY_SECTOR, NEED_OUTSIDE, DO_ALFA, SAVED
    REAL     ALFA
 
    IF (LTRACE) CALL STRACE (IENT,'SOLPRE')
@@ -7541,7 +7574,9 @@ SUBROUTINE SOLPRE (AC2, AC2OLD, SYSTEM_MATRIX, WINDOW, ANYBIN, IDTOT, ISTOT, SPC
 
 !     Apply under-relaxation and copy AC2OLD through explicit-shape views so
 !     the inner direction loops vectorise without derived-type pointer overhead.
-   CALL SOLPRE_ALFA_COPY(WINDOW, AC2(1,1,IGP), AC2OLD, SPCSIG, &
+   SAVED = .FALSE.
+   IF (PRESENT(AC2OLD_READY)) SAVED = AC2OLD_READY .AND. .NOT.DO_ALFA
+   IF (.NOT.SAVED) CALL SOLPRE_ALFA_COPY(WINDOW, AC2(1,1,IGP), AC2OLD, SPCSIG, &
       SYSTEM_MATRIX%imatda, SYSTEM_MATRIX%imatra, ALFA, DO_ALFA, COPY_SECTOR)
 
    IF (NEED_OUTSIDE) THEN
@@ -9375,9 +9410,9 @@ SUBROUTINE SOLPRE_ALFA_COPY(WINDOW, AC2, AC2OLD, SPCSIG, IMATDA, IMATRA, ALFA, D
          IDFIRST = WINDOW%seg_first
          IDLAST = WINDOW%seg_last
          IF (DO_ALFA) THEN
-            DO IS = 1, MSC
-               ASIG = ALFA * SPCSIG(IS)
-               DO ISEG = 1, NSEG
+            DO ISEG = 1, NSEG
+               DO IS = 1, MSC
+                  ASIG = ALFA * SPCSIG(IS)
                   !$OMP SIMD PRIVATE(AVAL)
                   DO ID = IDFIRST(ISEG), IDLAST(ISEG)
                      AVAL = AC2(ID, IS)
@@ -9388,8 +9423,8 @@ SUBROUTINE SOLPRE_ALFA_COPY(WINDOW, AC2, AC2OLD, SPCSIG, IMATDA, IMATRA, ALFA, D
                END DO
             END DO
          ELSE
-            DO IS = 1, MSC
-               DO ISEG = 1, NSEG
+            DO ISEG = 1, NSEG
+               DO IS = 1, MSC
                   !$OMP SIMD
                   DO ID = IDFIRST(ISEG), IDLAST(ISEG)
                      AC2OLD(ID, IS) = AC2(ID, IS)
@@ -9627,9 +9662,9 @@ SUBROUTINE PHILIM(AC2,AC2OLD,CGO,KWAVE,SPCSIG,ANYBIN,ISLMIN,NFLIM, &
          IDFIRST = WINDOW%seg_first
          IDLAST = WINDOW%seg_last
          IF (QB_LOC.LT.PNUMS(PNUMS_QBCOEF)) THEN
-            DO IS = 1, MSC
-               DAC2MX = DAC2_V(IS)
-               DO ISEG = 1, NSEG
+            DO ISEG = 1, NSEG
+               DO IS = 1, MSC
+                  DAC2MX = DAC2_V(IS)
                   !$OMP SIMD
                   DO ID = IDFIRST(ISEG), IDLAST(ISEG)
                      AC2(ID,IS,IGP) = MIN(MAX(AC2(ID,IS,IGP), AC2OLD(ID,IS) - DAC2MX), &
@@ -9638,9 +9673,9 @@ SUBROUTINE PHILIM(AC2,AC2OLD,CGO,KWAVE,SPCSIG,ANYBIN,ISLMIN,NFLIM, &
                END DO
             END DO
          ELSE
-            DO IS = 1, MSC
-               DAC2MX = DAC2_V(IS)
-               DO ISEG = 1, NSEG
+            DO ISEG = 1, NSEG
+               DO IS = 1, MSC
+                  DAC2MX = DAC2_V(IS)
                   !$OMP SIMD
                   DO ID = IDFIRST(ISEG), IDLAST(ISEG)
                      AC2(ID,IS,IGP) = MIN(AC2(ID,IS,IGP), AC2OLD(ID,IS) + DAC2MX)
