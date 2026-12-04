@@ -551,6 +551,8 @@ See
 1. the [SWAN settings](https://swanmodel.sourceforge.io/settings/settings.htm) page for an overview of the source term packages
 1. the [RWS bugfix inventory](doc/bug-fixes-vs-tu-delft-41.51.md) for the
    repairs in this fork relative to the latest fetched TU Delft 41.51 source
+1. the [SWAN development tools](doc/tools.md) for the local compiler, profiler
+   and test tool paths under WSL and Windows
 
 ## bugs and questions
 

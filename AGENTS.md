@@ -250,6 +250,9 @@ avoid crashing at start-up.
 
 ## Analysis tools
 
+[doc/tools.md](doc/tools.md) lists the tools used to build, test and profile
+SWAN, with their local paths under WSL and Windows and commands to get started.
+
 Use these before reading large parts of the source by hand; their output
 goes to `build-*` directories, which git ignores.
 [doc/analysis-tools.md](doc/analysis-tools.md) has the commands and what each
