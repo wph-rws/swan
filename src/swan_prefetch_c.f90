@@ -12,7 +12,9 @@ module swan_prefetch
    use, intrinsic :: iso_c_binding, only: c_size_t
    implicit none
    private
-   public :: prefetch_range
+   public :: prefetch_range, copy_bytes, has_fast_copy
+
+   logical, parameter :: has_fast_copy = .true.
 
    interface
 !     ADDR: the first element of the range; NBYTES: its length in bytes.
@@ -21,6 +23,13 @@ module swan_prefetch
          type(*), intent(in) :: addr
          integer(c_size_t), value :: nbytes
       end subroutine prefetch_range
+
+      subroutine copy_bytes(dst, src, nbytes) bind(c, name='swan_copy_bytes')
+         import :: c_size_t
+         type(*), intent(inout) :: dst
+         type(*), intent(in) :: src
+         integer(c_size_t), value :: nbytes
+      end subroutine copy_bytes
    end interface
 
 end module swan_prefetch

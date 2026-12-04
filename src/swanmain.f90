@@ -5909,6 +5909,8 @@ SUBROUTINE SNEXTI (BSPECS, BGRIDP, COMPDA, AC1   , AC2   , &
 !                                                                    *
 !*********************************************************************
 
+   USE, INTRINSIC :: ISO_C_BINDING, ONLY: C_SIZE_T
+   USE swan_prefetch, ONLY: copy_bytes, has_fast_copy
    USE swan_field_file_update, ONLY: FLFILE
    USE swan_spectrum_transform, ONLY: SSHAPE, SINTRP, CHGBAS, GAMMAF
    USE swan_service_interfaces, ONLY: STPNOW, STRACE
@@ -6103,15 +6105,30 @@ SUBROUTINE SNEXTI (BSPECS, BGRIDP, COMPDA, AC1   , AC2   , &
       IF (ITERMX.GT.1 &
          .OR. PROPSC.EQ.3 &
          ) THEN
-         !$OMP PARALLEL DO DEFAULT(SHARED) PRIVATE(IXY, ISS, IDD) SCHEDULE(STATIC) IF(MCGRD.GE.256)
-         do IXY = 1, MCGRD
-            do ISS = 1, MSC
-               do IDD = 1, MDC
-                  AC1(IDD,ISS,IXY) = AC2(IDD,ISS,IXY)
+         IF (has_fast_copy) THEN
+            BLOCK
+               INTEGER(C_SIZE_T) :: PT_BYTES, N_BYTES
+               INTEGER :: N_PTS
+               PT_BYTES = 4_C_SIZE_T * INT(MDC, C_SIZE_T) * INT(MSC, C_SIZE_T)
+               !$OMP PARALLEL DO DEFAULT(SHARED) PRIVATE(IXY, N_PTS, N_BYTES) SCHEDULE(STATIC) IF(MCGRD.GE.256)
+               DO IXY = 1, MCGRD, 64
+                  N_PTS = MIN(64, MCGRD - IXY + 1)
+                  N_BYTES = INT(N_PTS, C_SIZE_T) * PT_BYTES
+                  CALL copy_bytes(AC1(1,1,IXY), AC2(1,1,IXY), N_BYTES)
+               END DO
+               !$OMP END PARALLEL DO
+            END BLOCK
+         ELSE
+            !$OMP PARALLEL DO DEFAULT(SHARED) PRIVATE(IXY, ISS, IDD) SCHEDULE(STATIC) IF(MCGRD.GE.256)
+            do IXY = 1, MCGRD
+               do ISS = 1, MSC
+                  do IDD = 1, MDC
+                     AC1(IDD,ISS,IXY) = AC2(IDD,ISS,IXY)
+                  end do
                end do
             end do
-         end do
-         !$OMP END PARALLEL DO
+            !$OMP END PARALLEL DO
+         END IF
       ENDIF
    ENDIF
 

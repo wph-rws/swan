@@ -16,6 +16,7 @@
  */
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 void swan_prefetch_range(const void *addr, size_t nbytes)
 {
@@ -28,5 +29,20 @@ void swan_prefetch_range(const void *addr, size_t nbytes)
 #else
     (void)addr;
     (void)nbytes;
+#endif
+}
+
+void swan_copy_bytes(void *dst, const void *src, size_t nbytes)
+{
+    memcpy(dst, src, nbytes);
+}
+
+int swan_cpu_has_avx2(void)
+{
+#if (defined(__x86_64__) || defined(_M_X64)) && (defined(__GNUC__) || defined(__clang__))
+    __builtin_cpu_init();
+    return __builtin_cpu_supports("avx2") ? 1 : 0;
+#else
+    return 0;
 #endif
 }
