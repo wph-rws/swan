@@ -43,6 +43,7 @@ module swan_source_workspaces
 !     stack locals they replace were).
       real, dimension(:,:), allocatable :: ue, sa1, sa2, sfnl, dsnl
       real, dimension(:,:), allocatable :: da1c, da1p, da1m, da2c, da2p, da2m
+      real :: up(64, 64), um(64, 64)
       integer :: wwint(24)
       real :: wwawg(8), wwswg(8)
       real :: snlc1, dal1, dal2, dal3

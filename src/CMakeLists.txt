@@ -258,6 +258,19 @@ if( NOT TARGET swan${VERSION} )
     set_target_properties( swan_prefetch_c PROPERTIES INTERPROCEDURAL_OPTIMIZATION OFF )
     target_link_libraries( swan${VERSION} PUBLIC swan_prefetch_c )
   endif()
+  if( CMAKE_Fortran_COMPILER_ID STREQUAL "GNU" AND
+      (CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$") AND
+      CMAKE_C_COMPILER )
+    add_library( swan_avx2_kernels STATIC ${SRC}/swan_avx2_kernels.f90 )
+    target_link_libraries( swan_avx2_kernels PRIVATE swan_build_options swan_prefetch_c )
+    target_compile_options( swan_avx2_kernels PRIVATE -mavx2 -mno-fma -ffp-contract=off -fopenmp-simd )
+    set_target_properties( swan_avx2_kernels PROPERTIES INTERPROCEDURAL_OPTIMIZATION OFF )
+    target_link_libraries( swan${VERSION} PUBLIC swan_avx2_kernels )
+  else()
+    add_library( swan_avx2_kernels STATIC ${SRC}/swan_avx2_kernels_none.f90 )
+    target_link_libraries( swan_avx2_kernels PRIVATE swan_build_options )
+    target_link_libraries( swan${VERSION} PUBLIC swan_avx2_kernels )
+  endif()
   # No automatic non-GNU selection. DEC-SHARED and the mpif.h wrapper
   # only with a proven capability (explicit option), not because of "non-GNU".
   if( SWAN_DEC_SHARED_IO )

@@ -145,6 +145,7 @@ subroutine SwanCompUnstruc ( ac2, ac1, compda, spcsig, spcdir, xytst, cross, it,
    use swan_test_output
    use swan_propagation_scheme
    use swan_spherical_geometry
+   use swan_avx2_kernels, only: init_avx2_kernels
    use SwanGriddata
    use SwanGridobjects
    use SwanCompdata
@@ -657,6 +658,8 @@ subroutine SwanCompUnstruc ( ac2, ac1, compda, spcsig, spcdir, xytst, cross, it,
    else
       allocate(vert_rx(0,0), vert_ry(0,0), vert_is_refr_max(0))
    endif
+
+   call init_avx2_kernels()
 
    ! spawn a parallel region
    !

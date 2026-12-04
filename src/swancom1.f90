@@ -114,6 +114,7 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
 !******************************************************************
 
    USE swan_number_formatting, ONLY: INTSTR, NUMSTR
+   USE swan_avx2_kernels, ONLY: init_avx2_kernels
    USE swan_mpi_backend, ONLY: mpi_backend_enabled
    !$ USE swan_mpi_backend, ONLY: mpi_backend_thread_multiple
    USE swan_parallel, ONLY: SWCOLLECT
@@ -1056,6 +1057,7 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
 !-----------------------------------------------------------------------
 
    IF (LTRACE) CALL STRACE (IENT,'SWCOMP')
+   CALL init_avx2_kernels()
 
    KWIND  = 0
    KWCAP  = 0
@@ -9101,7 +9103,7 @@ SUBROUTINE SOURCE (ITER, IX, IY, SWPDIR, KWAVE, SPCSIG, ECOS, ESIN, AC2, DEP2, I
                DIA_WORKSPACE%DAL2, DIA_WORKSPACE%DAL3, DIA_WORKSPACE%SFNL, DEP2, AC2, &
                POINT_INTEGRALS%kmespc, SOURCE_BUDGET%redc0, SOURCE_BUDGET%redc1, IMATDA, IMATRA, &
                FACHFR, TEST_OUTPUT%plnl4s, SNL4%frequency_power_11, IGP, TESTFL, IPTST, &
-               STORE_REDS=WANT_REDS)
+               STORE_REDS=WANT_REDS, UP_BUF=DIA_WORKSPACE%up, UM_BUF=DIA_WORKSPACE%um)
 
       ELSE IF ( IQUAD .EQ. 3) THEN
 
@@ -10433,6 +10435,7 @@ SUBROUTINE SWSIP_SAME_RANGE (ND, NS, ID_MIN, ID_MAX, KLO, KHI, AC2, IMATLA, IMAT
 !  back to exact ALFA=0 ILU(0) SIP on the same packed buffers.
 
    USE, INTRINSIC :: ISO_FORTRAN_ENV, ONLY: INT64
+   USE swan_avx2_kernels, ONLY: avx2_enabled, swsip_same_range_avx2
    USE swan_computational_grid, ONLY: MCGRD
    USE swan_spectral_grid, ONLY: MDC, MSC, direction_segments
 
@@ -10474,6 +10477,15 @@ SUBROUTINE SWSIP_SAME_RANGE (ND, NS, ID_MIN, ID_MAX, KLO, KHI, AC2, IMATLA, IMAT
          OFF(2) = SEG_LEN(1)
          SEG_LEN(2) = IDLAST(2) - IDFIRST(2) + 1
       END IF
+   END IF
+
+   IF (avx2_enabled .AND. NS.LE.64) THEN
+      CALL swsip_same_range_avx2(MDC, MSC, MCGRD, ND, NS, NSEG, IDFIRST, IDLAST, OFF, SEG_LEN, &
+         KLO, KHI, AC2, IMATLA, IMATDA, IMATUA, IMATRA, IMAT5L, IMAT6U, &
+         REPS, MAXIT, INOCNV, IGP, UNIFORM_RANGE, FREQ_1D, &
+         X, R, DA, LA, UA, L5, U6, RA, CD, CU, C6, PRESENT(NEG_MASK), MASK_L)
+      IF (PRESENT(NEG_MASK)) NEG_MASK = MASK_L
+      RETURN
    END IF
 
 !     Zero only the one-element boundary halos that stencils read.
