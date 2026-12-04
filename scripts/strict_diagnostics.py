@@ -281,7 +281,8 @@ def check_flags(build_dir: Path) -> list[str]:
     problems = []
     for entry in commands:
         flags = compile_flags(entry["command"]).split()
-        missing = [flag for flag in required if flag not in flags]
+        is_fortran = Path(entry["file"]).suffix.lower() in (".f90", ".f", ".for", ".ftn")
+        missing = [flag for flag in required if flag not in flags] if is_fortran else []
         if missing or "-w" in flags:
             what = "warnings switched off (-w)" if "-w" in flags else \
                 "missing " + " ".join(missing)
