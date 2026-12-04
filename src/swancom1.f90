@@ -127,7 +127,7 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
       propagation_stencil_length, receive_sweep_row, send_sweep_row, &
       sweep_layout_t
    !$ USE swan_sweep_exchange_backend, ONLY: sweep_exchange_is_jacobi
-   USE swan_nonlinear_interactions, ONLY: FAC3WW, FAC4WW, SWBIPM, SWPRE4W
+   USE swan_nonlinear_interactions, ONLY: FAC3WW, FAC4WW, SWBIPM, SWINTFXNL, SWPRE4W
    USE swan_dissipation, ONLY: PLTSRC
    USE swan_wave_setup, ONLY: SETUPP, cleanup_setup_workspace
    USE swan_service_interfaces, ONLY: MSGERR, STRACE, TXPBLA, STPNOW
@@ -1380,9 +1380,15 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
 !     *** Padded per-row progress counter and tile wavefront buffers      40.22
    CALL SWSIP_WORKSPACE
    !$ ALLOCATE(ROW_DONE(16, MAX(1, MAX(MXC, MYC))))
-   !$ ALLOCATE(TILE_DEPS(MAX(1,(MXC+3)/4), MAX(1,(MYC+3)/4)))
-   !$ ALLOCATE(READY_TX(MAX(1,(MXC+3)/4)*MAX(1,(MYC+3)/4)))
-   !$ ALLOCATE(READY_TY(MAX(1,(MXC+3)/4)*MAX(1,(MYC+3)/4)))
+   !$ IF (IQCM.GT.0 .OR. IQUAD.EQ.51 .OR. IQUAD.EQ.52 .OR. IQUAD.EQ.53) THEN
+      !$ ALLOCATE(TILE_DEPS(MAX(1,MXC), MAX(1,MYC)))
+      !$ ALLOCATE(READY_TX(MAX(1,MXC)*MAX(1,MYC)))
+      !$ ALLOCATE(READY_TY(MAX(1,MXC)*MAX(1,MYC)))
+   !$ ELSE
+      !$ ALLOCATE(TILE_DEPS(MAX(1,(MXC+3)/4), MAX(1,(MYC+3)/4)))
+      !$ ALLOCATE(READY_TX(MAX(1,(MXC+3)/4)*MAX(1,(MYC+3)/4)))
+      !$ ALLOCATE(READY_TY(MAX(1,(MXC+3)/4)*MAX(1,(MYC+3)/4)))
+   !$ END IF
 !
 
 !     A residual threshold the solver cannot honour must stop the run: an
@@ -1560,6 +1566,7 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
    ITERATION_CACHE%wind_valid = .FALSE.
    ITERATION_CACHE%wind_vec_valid = .FALSE.
    ITERATION_CACHE%sw_ns_valid = .FALSE.
+   ITERATION_CACHE%xnl_s1_done = .FALSE.
 !
 !----------------------------------------------------------------------   40.22
 !     Begin allocate private arrays.                                      40.22
@@ -2082,6 +2089,50 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
          !$OMP BARRIER
       END IF
 !
+!       --- precompute XNL quadruplets for sweep 1 across all threads.
+!           Each point reads only its own pre-sweep AC2(:,:,IGP) and
+!           writes only MEMNL4(:,:,IGP), so 1D and 2D XNL grids scale
+!           across all cores with no wavefront wait and identical results.
+      ITERATION_CACHE%xnl_s1_done = .FALSE.
+      IF ( (IQUAD.EQ.51 .OR. IQUAD.EQ.52 .OR. IQUAD.EQ.53) .AND. ITER.GE.1 .AND. &
+         configured_sweep_direction(0, IBCOL).EQ.1 .AND. .NOT.CALM_ON .AND. &
+         ITEST.LT.30 .AND. xnl_is_parallel_safe() ) THEN
+         BLOCK
+            INTEGER :: IX1_X, IX2_X, IY1_X, IY2_X, IQERR_X, XNL_KC_DUM(1)
+            IF (KREPTX.EQ.0) THEN
+               IX1_X = 2
+               IF (.NOT.LMXF) IX1_X = IX1_X - 1 + IHALOX
+            ELSE
+               IX1_X = 1
+            END IF
+            IX2_X = MXC
+            IF (.NOT.LMXL) IX2_X = IX2_X - IHALOX
+            IF (ONED) THEN
+               IY1_X = 1
+               IY2_X = 1
+            ELSE
+               IY1_X = 2
+               IF (.NOT.LMYF) IY1_X = IY1_X - 1 + IHALOY
+               IY2_X = MYC
+               IF (.NOT.LMYL) IY2_X = IY2_X - IHALOY
+            END IF
+            !$OMP DO SCHEDULE(DYNAMIC, 1) COLLAPSE(2)
+            DO IY = IY1_X, IY2_X
+               DO IX = IX1_X, IX2_X
+                  IGP_SWEEP = KGRPNT(IX, IY)
+                  IF (IGP_SWEEP.LE.1) CYCLE
+                  IF (COMPDA(IGP_SWEEP, JDP2).LE.DEPMIN) CYCLE
+                  IF (FROZEN(IGP_SWEEP)) CYCLE
+                  XNL_KC_DUM(1) = IGP_SWEEP
+                  CALL SWINTFXNL(AC2, SPCSIG, SPCDIR, MDC, MSC, MCGRD, &
+                     COMPDA(1, JDP2), IQUAD, MEMNL4, XNL_KC_DUM, 1, IQERR_X, IGP_SWEEP)
+               END DO
+            END DO
+            !$OMP END DO
+         END BLOCK
+         ITERATION_CACHE%xnl_s1_done = .TRUE.
+      END IF
+!
 !               *** START ITERATION PROCESS WITH 4 SWEEPS ***
 !
 !       *** loop over sweep directions ***
@@ -2205,8 +2256,16 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
 !           from the grid size and the number of threads, were 5 to 10%
 !           slower on the Voordelta grid on four and six threads and no
 !           faster on the operational so-rp grid (3 December 2026).
-            !$ TX_BLK = 4
-            !$ TY_BLK = 4
+!           Heavy per-point routes (QCM, XNL) spend milliseconds per grid
+!           point, so 1x1 tiles eliminate wavefront spin on small grids
+!           with negligible queue overhead.
+            !$ IF (IQCM.GT.0 .OR. IQUAD.EQ.51 .OR. IQUAD.EQ.52 .OR. IQUAD.EQ.53) THEN
+               !$ TX_BLK = 1
+               !$ TY_BLK = 1
+            !$ ELSE
+               !$ TX_BLK = 4
+               !$ TY_BLK = 4
+            !$ END IF
             !$ NTX = (NX_SWP + TX_BLK - 1) / TX_BLK
             !$ NTY = (NY_SWP + TY_BLK - 1) / TY_BLK
             !$ N_TILES_TOTAL = NTX * NTY
@@ -4714,7 +4773,7 @@ SUBROUTINE SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, DT, XIS, SWTSDA, INOCNV, 
                COMPDA(1,JFRC2), IT, COMPDA(1,JNPLA2), COMPDA(1,JTURB2), COMPDA(1,JMUDL2), COMPDA(1, &
                JAICE2), COMPDA(1,JHICE2), LSWMAT(1,1,JABIN), REFLSO, URMSTOP, TRIADS, SNL4, &
                SPECTRAL_POWERS, WCAP_WORKSPACE, st_kc(1), st_kc, st_nm, TESTFL, IPTST, RDFSIN, &
-               HAS_REFL=OBST_DIRTY)
+               HAS_REFL=OBST_DIRTY, XNL_S1_DONE=ITERATION_CACHE%xnl_s1_done)
       ENDIF
       IF ( IQCM.GT.0 .OR. IGEN.EQ.4 ) THEN
          CALL QCSOURCE (SWMATR(1,1,JMATR), SWMATR(1,1,JMATD), ITER, AC2, COMPDA(1,JDP2), COMPDA(1, &
@@ -8330,7 +8389,7 @@ SUBROUTINE SOURCE (ITER, IX, IY, SWPDIR, KWAVE, SPCSIG, ECOS, ESIN, AC2, DEP2, I
       MEMNL4, CGO, SPCDIR, ANYWND, DMW, FBD, MEMBRG, CAS, QTL1, QTL2, MEMSINA, MEMSINB, &
       SOURCE_BUDGET, XIS, FRCOEF, IT, NPLA2, TURBV2, MUDL2, AICE2, HICE2, ANYBIN, REFLSO, URMSTOP, &
       TRIADS, SNL4, SPECTRAL_POWERS, WCAP_WORKSPACE, IGP, st_kc, st_n, TESTFL, IPTST, RDFSIN, &
-      HAS_REFL)
+      HAS_REFL, XNL_S1_DONE)
 
 !****************************************************************
 
@@ -8492,7 +8551,7 @@ SUBROUTINE SOURCE (ITER, IX, IY, SWPDIR, KWAVE, SPCSIG, ECOS, ESIN, AC2, DEP2, I
 !     RDFSIN : reduction factor per frequency for the ST6 wind input of
 !              the thread that calls; SWIND_DBYB computes it
    LOGICAL, INTENT(IN) :: TESTFL
-   LOGICAL, INTENT(IN), OPTIONAL :: HAS_REFL
+   LOGICAL, INTENT(IN), OPTIONAL :: HAS_REFL, XNL_S1_DONE
    INTEGER, INTENT(IN) :: IPTST
    REAL, INTENT(INOUT) :: RDFSIN(MSC+100)
    TYPE(point_integrals_t) :: POINT_INTEGRALS
@@ -9218,22 +9277,27 @@ SUBROUTINE SOURCE (ITER, IX, IY, SWPDIR, KWAVE, SPCSIG, ECOS, ESIN, AC2, DEP2, I
 !
 !         Avoid calculation of the quadruplets in more than one sweep     40.41
 
-         IF ((ITER .GE. 1) .AND. &
-            ( (SWPDIR.EQ.1)                                 .OR. &
-            ((SWPDIR.EQ.2).AND.(IX.EQ.1)                  ).OR. &
-            ((SWPDIR.EQ.3).AND.(IY.EQ.1)  .AND.(.NOT.ONED)).OR. &
-            ((SWPDIR.EQ.4).AND.(IX.EQ.MXC).AND.(IY.EQ.1) &
-            .AND.(.NOT.ONED)) ) &
-            ) THEN
+         BLOCK
+            LOGICAL :: SKIP_XNL_S1
+            SKIP_XNL_S1 = .FALSE.
+            IF (PRESENT(XNL_S1_DONE)) SKIP_XNL_S1 = XNL_S1_DONE
+            IF ((ITER .GE. 1) .AND. &
+               ( ((SWPDIR.EQ.1) .AND. .NOT.SKIP_XNL_S1)      .OR. &
+               ((SWPDIR.EQ.2).AND.(IX.EQ.1)                  ).OR. &
+               ((SWPDIR.EQ.3).AND.(IY.EQ.1)  .AND.(.NOT.ONED)).OR. &
+               ((SWPDIR.EQ.4).AND.(IX.EQ.MXC).AND.(IY.EQ.1) &
+               .AND.(.NOT.ONED)) ) &
+               ) THEN
 
-            IF (ITEST.GE.30) WRITE(PRINTF,'(A,4I6,F12.2)') &
-               'SOURCE XNL: iter, swpdir, kcgrd(1), iquad, depth:', &
-               ITER, SWPDIR, IGP, IQUAD, DEP2(IGP)
+               IF (ITEST.GE.30) WRITE(PRINTF,'(A,4I6,F12.2)') &
+                  'SOURCE XNL: iter, swpdir, kcgrd(1), iquad, depth:', &
+                  ITER, SWPDIR, IGP, IQUAD, DEP2(IGP)
 
-            CALL SWINTFXNL(AC2,SPCSIG,SPCDIR,MDC,MSC,MCGRD, &
-               DEP2,IQUAD,MEMNL4,st_kc,st_n,IQERR,IGP)
+               CALL SWINTFXNL(AC2,SPCSIG,SPCDIR,MDC,MSC,MCGRD, &
+                  DEP2,IQUAD,MEMNL4,st_kc,st_n,IQERR,IGP)
 
-         ENDIF
+            ENDIF
+         END BLOCK
 
          IF (ITEST.GE.30) THEN
             WRITE (PRTEST,*) '+SOURCE: IX, IY, SWPDIR: ', &
@@ -10098,9 +10162,9 @@ SUBROUTINE RESCALE (AC2, WINDOW, NRSCAL, IGP, TESTFL, NEG_MASK)
 
    INTEGER, SAVE :: IENT = 0
    INTEGER  IS      ,ID      ,IDDUM
-   INTEGER :: FIRST, LAST, ISEG, NSEG, IDFIRST(2), IDLAST(2), NNEG
+   INTEGER :: FIRST, LAST, PREV_FIRST, PREV_LAST, ISEG, NSEG, IDFIRST(2), IDLAST(2), NNEG
    INTEGER(INT64) :: MASK_L
-   LOGICAL :: USE_MASK
+   LOGICAL :: USE_MASK, SEG_OK
 
 !         ATOT       integral of action density for one frequency
 !         ATOTP      integral of positive action density for one frequency
@@ -10236,63 +10300,237 @@ SUBROUTINE RESCALE (AC2, WINDOW, NRSCAL, IGP, TESTFL, NEG_MASK)
       RETURN
    END IF
 
-   do IS = 1 , WINDOW%ISSTOP
-      IF (USE_MASK) THEN
-         IF (.NOT.BTEST(MASK_L, IS - 1)) CYCLE
-      END IF
-      FIRST = WINDOW%IDCMIN(IS)
-      LAST = WINDOW%IDCMAX(IS)
-      IF (FIRST.GT.LAST) CYCLE
-
-!     The sums are only used when there is a negative bin. Check the sign
-!     on each contiguous part of the sector first. If rescaling is needed,
-!     sum in the original sweep order.
-      IF (.NOT.USE_MASK) THEN
-         IF (.NOT.ANY(AC2(MAX(1,FIRST):LAST,IS,IGP).LT.0.)) THEN
-            IF (FIRST.GE.1) CYCLE
-            IF (.NOT.ANY(AC2(FIRST+MDC:MDC,IS,IGP).LT.0.)) CYCLE
-         END IF
-      END IF
-
-      ATOT   = 0.
-      ATOTP  = 0.
-      FACTOR = 0.
-      NEGVAL = .FALSE.
-      do IDDUM = WINDOW%IDCMIN(IS), WINDOW%IDCMAX(IS)
-         ID = IDDUM
-         IF (ID.LT.1) ID = ID + MDC
-         IF (ID.GT.MDC) ID = ID - MDC
-         ATOT = ATOT + AC2(ID,IS,IGP)
-         IF ( AC2(ID,IS,IGP) .LT. 0. ) THEN
-            NRSCAL(IGP) = NRSCAL(IGP) + 1
-            NEGVAL = .TRUE.
-         ELSE
-            ATOTP = ATOTP + AC2(ID,IS,IGP)
-         END IF
-      end do
-      IF (NEGVAL) THEN
-         IF ( ATOTP .LT. 1.E-15 ) ATOTP = 1.E-15
-         FACTOR = ATOT / ATOTP
-
-!         *** rescale ***
-
-         do IDDUM = WINDOW%IDCMIN(IS), WINDOW%IDCMAX(IS)
-            ID = IDDUM
-            IF (ID.LT.1) ID = ID + MDC
-            IF (ID.GT.MDC) ID = ID - MDC
-            IF ( AC2(ID,IS,IGP) .LT. 0.) THEN
-               AC2(ID,IS,IGP) = 0.
+   NNEG = 0
+   PREV_FIRST = 99999
+   PREV_LAST = -99999
+   SEG_OK = .FALSE.
+   NSEG = 0
+   IF (USE_MASK) THEN
+      DO WHILE (MASK_L.NE.0_INT64)
+         IS = TRAILZ(MASK_L) + 1
+         MASK_L = IAND(MASK_L, MASK_L - 1_INT64)
+         IF (IS.GT.WINDOW%ISSTOP) EXIT
+         FIRST = WINDOW%IDCMIN(IS)
+         LAST = WINDOW%IDCMAX(IS)
+         IF (FIRST.GT.LAST) CYCLE
+         IF (FIRST.NE.PREV_FIRST .OR. LAST.NE.PREV_LAST) THEN
+            PREV_FIRST = FIRST
+            PREV_LAST = LAST
+            IF (FIRST.GE.1 .AND. LAST.LE.MDC) THEN
+               NSEG = 1
+               IDFIRST(1) = FIRST
+               IDLAST(1) = LAST
+               SEG_OK = .TRUE.
+            ELSE IF (FIRST.LT.1 .AND. LAST.GE.1 .AND. LAST.LT.MDC .AND. FIRST + MDC.GT.LAST) THEN
+               NSEG = 2
+               IDFIRST(1) = FIRST + MDC
+               IDLAST(1) = MDC
+               IDFIRST(2) = 1
+               IDLAST(2) = LAST
+               SEG_OK = .TRUE.
+            ELSE IF (FIRST.LT.1 .AND. LAST.LE.0 .AND. FIRST + MDC.GE.1) THEN
+               NSEG = 1
+               IDFIRST(1) = FIRST + MDC
+               IDLAST(1) = LAST + MDC
+               SEG_OK = .TRUE.
+            ELSE IF (FIRST.GE.1 .AND. FIRST.LE.MDC .AND. LAST.GT.MDC .AND. LAST - MDC.LT.FIRST) THEN
+               NSEG = 2
+               IDFIRST(1) = FIRST
+               IDLAST(1) = MDC
+               IDFIRST(2) = 1
+               IDLAST(2) = LAST - MDC
+               SEG_OK = .TRUE.
+            ELSE
+               SEG_OK = .FALSE.
             END IF
-            IF ( FACTOR .GE. 0. ) THEN
-               AC2(ID,IS,IGP) = FACTOR * AC2(ID,IS,IGP)
-            ENDIF
-         end do
+         END IF
 
-         IF ( ITEST .GE. 120 .AND. TESTFL ) &
-            WRITE (PRINTF, "(' Rescale at point, Isig, Factor, ATOT, ATOTP:', 2I8, 3(1X,E11.4))") IGP, IS, &
-            FACTOR , ATOT, ATOTP
-      ENDIF
-   end do
+         ATOT   = 0.
+         ATOTP  = 0.
+         NEGVAL = .FALSE.
+         IF (SEG_OK) THEN
+            DO ISEG = 1, NSEG
+               DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                  AVAL = AC2(ID,IS,IGP)
+                  ATOT = ATOT + AVAL
+                  IF (AVAL.LT.0.) THEN
+                     NNEG = NNEG + 1
+                     NEGVAL = .TRUE.
+                  ELSE
+                     ATOTP = ATOTP + AVAL
+                  END IF
+               END DO
+            END DO
+            IF (NEGVAL) THEN
+               IF (ATOTP.LT.1.E-15) ATOTP = 1.E-15
+               FACTOR = ATOT / ATOTP
+               IF (FACTOR.GE.0.) THEN
+                  DO ISEG = 1, NSEG
+                     !$OMP SIMD
+                     DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                        AC2(ID,IS,IGP) = FACTOR * MAX(0., AC2(ID,IS,IGP))
+                     END DO
+                  END DO
+               ELSE
+                  DO ISEG = 1, NSEG
+                     !$OMP SIMD
+                     DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                        AC2(ID,IS,IGP) = MAX(0., AC2(ID,IS,IGP))
+                     END DO
+                  END DO
+               END IF
+               IF (ITEST.GE.120 .AND. TESTFL) &
+                  WRITE (PRINTF, "(' Rescale at point, Isig, Factor, ATOT, ATOTP:', 2I8, 3(1X,E11.4))") IGP, IS, &
+                  FACTOR, ATOT, ATOTP
+            END IF
+         ELSE
+            DO IDDUM = FIRST, LAST
+               ID = IDDUM
+               IF (ID.LT.1) ID = ID + MDC
+               IF (ID.GT.MDC) ID = ID - MDC
+               AVAL = AC2(ID,IS,IGP)
+               ATOT = ATOT + AVAL
+               IF (AVAL.LT.0.) THEN
+                  NNEG = NNEG + 1
+                  NEGVAL = .TRUE.
+               ELSE
+                  ATOTP = ATOTP + AVAL
+               END IF
+            END DO
+            IF (NEGVAL) THEN
+               IF (ATOTP.LT.1.E-15) ATOTP = 1.E-15
+               FACTOR = ATOT / ATOTP
+               DO IDDUM = FIRST, LAST
+                  ID = IDDUM
+                  IF (ID.LT.1) ID = ID + MDC
+                  IF (ID.GT.MDC) ID = ID - MDC
+                  IF (AC2(ID,IS,IGP).LT.0.) AC2(ID,IS,IGP) = 0.
+                  IF (FACTOR.GE.0.) AC2(ID,IS,IGP) = FACTOR * AC2(ID,IS,IGP)
+               END DO
+               IF (ITEST.GE.120 .AND. TESTFL) &
+                  WRITE (PRINTF, "(' Rescale at point, Isig, Factor, ATOT, ATOTP:', 2I8, 3(1X,E11.4))") IGP, IS, &
+                  FACTOR, ATOT, ATOTP
+            END IF
+         END IF
+      END DO
+   ELSE
+      DO IS = 1, WINDOW%ISSTOP
+         FIRST = WINDOW%IDCMIN(IS)
+         LAST = WINDOW%IDCMAX(IS)
+         IF (FIRST.GT.LAST) CYCLE
+         IF (FIRST.NE.PREV_FIRST .OR. LAST.NE.PREV_LAST) THEN
+            PREV_FIRST = FIRST
+            PREV_LAST = LAST
+            IF (FIRST.GE.1 .AND. LAST.LE.MDC) THEN
+               NSEG = 1
+               IDFIRST(1) = FIRST
+               IDLAST(1) = LAST
+               SEG_OK = .TRUE.
+            ELSE IF (FIRST.LT.1 .AND. LAST.GE.1 .AND. LAST.LT.MDC .AND. FIRST + MDC.GT.LAST) THEN
+               NSEG = 2
+               IDFIRST(1) = FIRST + MDC
+               IDLAST(1) = MDC
+               IDFIRST(2) = 1
+               IDLAST(2) = LAST
+               SEG_OK = .TRUE.
+            ELSE IF (FIRST.LT.1 .AND. LAST.LE.0 .AND. FIRST + MDC.GE.1) THEN
+               NSEG = 1
+               IDFIRST(1) = FIRST + MDC
+               IDLAST(1) = LAST + MDC
+               SEG_OK = .TRUE.
+            ELSE IF (FIRST.GE.1 .AND. FIRST.LE.MDC .AND. LAST.GT.MDC .AND. LAST - MDC.LT.FIRST) THEN
+               NSEG = 2
+               IDFIRST(1) = FIRST
+               IDLAST(1) = MDC
+               IDFIRST(2) = 1
+               IDLAST(2) = LAST - MDC
+               SEG_OK = .TRUE.
+            ELSE
+               SEG_OK = .FALSE.
+            END IF
+         END IF
+
+         IF (SEG_OK) THEN
+            IF (.NOT.ANY(AC2(IDFIRST(1):IDLAST(1),IS,IGP).LT.0.)) THEN
+               IF (NSEG.EQ.1) CYCLE
+               IF (.NOT.ANY(AC2(IDFIRST(2):IDLAST(2),IS,IGP).LT.0.)) CYCLE
+            END IF
+            ATOT   = 0.
+            ATOTP  = 0.
+            NEGVAL = .FALSE.
+            DO ISEG = 1, NSEG
+               DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                  AVAL = AC2(ID,IS,IGP)
+                  ATOT = ATOT + AVAL
+                  IF (AVAL.LT.0.) THEN
+                     NNEG = NNEG + 1
+                     NEGVAL = .TRUE.
+                  ELSE
+                     ATOTP = ATOTP + AVAL
+                  END IF
+               END DO
+            END DO
+            IF (NEGVAL) THEN
+               IF (ATOTP.LT.1.E-15) ATOTP = 1.E-15
+               FACTOR = ATOT / ATOTP
+               IF (FACTOR.GE.0.) THEN
+                  DO ISEG = 1, NSEG
+                     !$OMP SIMD
+                     DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                        AC2(ID,IS,IGP) = FACTOR * MAX(0., AC2(ID,IS,IGP))
+                     END DO
+                  END DO
+               ELSE
+                  DO ISEG = 1, NSEG
+                     !$OMP SIMD
+                     DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                        AC2(ID,IS,IGP) = MAX(0., AC2(ID,IS,IGP))
+                     END DO
+                  END DO
+               END IF
+               IF (ITEST.GE.120 .AND. TESTFL) &
+                  WRITE (PRINTF, "(' Rescale at point, Isig, Factor, ATOT, ATOTP:', 2I8, 3(1X,E11.4))") IGP, IS, &
+                  FACTOR, ATOT, ATOTP
+            END IF
+         ELSE
+            IF (.NOT.ANY(AC2(MAX(1,FIRST):MIN(MDC,LAST),IS,IGP).LT.0.)) THEN
+               IF (FIRST.GE.1 .AND. LAST.LE.MDC) CYCLE
+               IF (FIRST.LT.1 .AND. .NOT.ANY(AC2(MAX(1,FIRST+MDC):MDC,IS,IGP).LT.0.)) CYCLE
+            END IF
+            ATOT   = 0.
+            ATOTP  = 0.
+            NEGVAL = .FALSE.
+            DO IDDUM = FIRST, LAST
+               ID = IDDUM
+               IF (ID.LT.1) ID = ID + MDC
+               IF (ID.GT.MDC) ID = ID - MDC
+               AVAL = AC2(ID,IS,IGP)
+               ATOT = ATOT + AVAL
+               IF (AVAL.LT.0.) THEN
+                  NNEG = NNEG + 1
+                  NEGVAL = .TRUE.
+               ELSE
+                  ATOTP = ATOTP + AVAL
+               END IF
+            END DO
+            IF (NEGVAL) THEN
+               IF (ATOTP.LT.1.E-15) ATOTP = 1.E-15
+               FACTOR = ATOT / ATOTP
+               DO IDDUM = FIRST, LAST
+                  ID = IDDUM
+                  IF (ID.LT.1) ID = ID + MDC
+                  IF (ID.GT.MDC) ID = ID - MDC
+                  IF (AC2(ID,IS,IGP).LT.0.) AC2(ID,IS,IGP) = 0.
+                  IF (FACTOR.GE.0.) AC2(ID,IS,IGP) = FACTOR * AC2(ID,IS,IGP)
+               END DO
+               IF (ITEST.GE.120 .AND. TESTFL) &
+                  WRITE (PRINTF, "(' Rescale at point, Isig, Factor, ATOT, ATOTP:', 2I8, 3(1X,E11.4))") IGP, IS, &
+                  FACTOR, ATOT, ATOTP
+            END IF
+         END IF
+      END DO
+   END IF
+   IF (NNEG.GT.0) NRSCAL(IGP) = NRSCAL(IGP) + NNEG
    RETURN
 end subroutine RESCALE
 !****************************************************************

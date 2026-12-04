@@ -1840,7 +1840,7 @@ SUBROUTINE SWSNL2 (WINDOW, WWINT, WWAWG, UE, SA1, SA2, SPCSIG, SNLC1, DAL1, DAL2
                J1_LO, J1_HI, J2_LO, J2_HI, J_BOTH_LO, J_BOTH_HI, &
                JP_LO, JP_HI, JM_LO, JM_HI, DP_MAX, DM_MAX, &
                ISP, ISP1, ISM, ISM1, IDP, IDP1, IDM, IDM1, &
-               WINDOW%nseg, WINDOW%seg_first, WINDOW%seg_last, &
+               WINDOW%nseg, WINDOW%seg_first, WINDOW%seg_last, WINDOW%IDCMIN, WINDOW%IDCMAX, &
                CONS_PQ, DAL1, DAL2, DAL3, JACOBI, FACHFR, &
                AWG1, AWG2, AWG3, AWG4, AWG5, AWG6, AWG7, AWG8, &
                AF11, SPCSIG, AC2, UE, SA1, SA2, SFNL, IMATRA, IMATDA, UP_BUF, UM_BUF)
@@ -1853,12 +1853,12 @@ SUBROUTINE SWSNL2 (WINDOW, WWINT, WWAWG, UE, SA1, SA2, SPCSIG, SNLC1, DAL1, DAL2
                J1_LO, J1_HI, J2_LO, J2_HI, J_BOTH_LO, J_BOTH_HI, &
                JP_LO, JP_HI, JM_LO, JM_HI, DP_MAX, DM_MAX, &
                ISP, ISP1, ISM, ISM1, IDP, IDP1, IDM, IDM1, &
-               WINDOW%nseg, WINDOW%seg_first, WINDOW%seg_last, &
+               WINDOW%nseg, WINDOW%seg_first, WINDOW%seg_last, WINDOW%IDCMIN, WINDOW%IDCMAX, &
                CONS_PQ, DAL1, DAL2, DAL3, JACOBI, FACHFR, &
                AWG1, AWG2, AWG3, AWG4, AWG5, AWG6, AWG7, AWG8, &
                AF11, SPCSIG, AC2, UE, SA1, SA2, SFNL, IMATRA, IMATDA, UP_BUF, UM_BUF)
          END IF
-         IF (DO_PAT_L .AND. WINDOW%same_range .AND. WINDOW%ISSTOP.LE.64) RETURN
+         IF (DO_PAT_L .AND. WINDOW%ISSTOP.LE.64) RETURN
          FAST_DONE_SFNL = .TRUE.
          EXIT dia_calc
       END IF
@@ -3955,7 +3955,7 @@ SUBROUTINE SWINTFXNL ( ASWAN,SIGMA,DIR,NDIR,NSIG,NGRID,DEPTH, &
    INTEGER, INTENT(IN) :: ICMAX ! number of points of the computational stencil
    INTEGER, INTENT(IN) :: KCGRD(ICMAX) ! grid addresses for points of computational stencil
    INTEGER, INTENT(IN) :: IGP ! current grid address
-   REAL   , INTENT(OUT):: SNL(NDIR,NSIG,NGRID) ! nonlinear quadruplet interaction computed with
+   REAL   , INTENT(INOUT):: SNL(NDIR,NSIG,NGRID) ! nonlinear quadruplet interaction computed with
 !                                                    ! a certain exact method (sigma,dir)
    INTEGER, INTENT(OUT):: IERROR ! Error indicator. If no errors are detected IERR=0
 !--------------------------------------------------------------------------------------------------

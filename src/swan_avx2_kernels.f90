@@ -41,7 +41,7 @@ subroutine swsnl2_fast_avx2( &
    j1_lo, j1_hi, j2_lo, j2_hi, j_both_lo, j_both_hi, &
    jp_lo, jp_hi, jm_lo, jm_hi, dp_max, dm_max, &
    isp, isp1, ism, ism1, idp, idp1, idm, idm1, &
-   nseg, idfirst, idlast, &
+   nseg, idfirst, idlast, idcmin, idcmax, &
    cons_pq, dal1, dal2, dal3, jacobi, fachfr, &
    awg1, awg2, awg3, awg4, awg5, awg6, awg7, awg8, &
    af11, spcsig, ac2, ue, sa1, sa2, sfnl, imatra, imatda, up, um)

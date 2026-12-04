@@ -9,7 +9,7 @@
    integer, intent(in) :: j1_lo, j1_hi, j2_lo, j2_hi, j_both_lo, j_both_hi
    integer, intent(in) :: jp_lo, jp_hi, jm_lo, jm_hi, dp_max, dm_max
    integer, intent(in) :: isp, isp1, ism, ism1, idp, idp1, idm, idm1
-   integer, intent(in) :: nseg, idfirst(2), idlast(2)
+   integer, intent(in) :: nseg, idfirst(2), idlast(2), idcmin(msc), idcmax(msc)
    real, intent(in) :: cons_pq, dal1, dal2, dal3, jacobi, fachfr
    real, intent(in) :: awg1, awg2, awg3, awg4, awg5, awg6, awg7, awg8
    real, intent(in) :: af11(msc4mi:msc4ma), spcsig(msc), ac2(mdc, msc, mcgrd)
@@ -21,7 +21,7 @@
    real, intent(inout) :: up(64, 64), um(64, 64)
 
    integer :: j, is, id, id0, i, k, k_off, id_shift, ntail, first_id, last_j
-   integer :: jp_l, jp_h, jm_l, jm_h, iseg
+   integer :: jp_l, jp_h, jm_l, jm_h, iseg, dlo, dhi, prev_dlo, prev_dhi, nseg_i, lo_i(2), hi_i(2), lo_m, hi_m
    real :: tail_fac(64), fac_is(64), sigpi_a(64), inv_sigpi_a(64)
    real :: wisp, wisp1, widp, widp1, wism, wism1, widm, widm1, u_top
    real :: e00, ep1, em1, ep2, em2, factor, sa1a, sa1b, sa2a, sa2b
@@ -252,24 +252,76 @@
       end do
    end do
 
-   if (do_patankar .and. same_range .and. isstop .le. 64) then
+   if (do_patankar .and. isstop .le. 64) then
       !$omp simd
       do i = 1, isstop
          sigpi_a(i) = spcsig(i) * jacobi
          inv_sigpi_a(i) = 1. / sigpi_a(i)
       end do
-      do iseg = 1, nseg
-         do i = 1, isstop
-            sigpi = sigpi_a(i)
-            inv_sigpi = inv_sigpi_a(i)
-            !$omp simd private(sf_v, gain, loss)
-            do id = idfirst(iseg), idlast(iseg)
-               sf_v = sfnl(i, id)
-               gain = imatra(id, i) + sf_v * inv_sigpi
-               loss = imatda(id, i) - sf_v / max(1.e-18, ac2(id, i, igp) * sigpi)
-               imatra(id, i) = merge(gain, imatra(id, i), sf_v .gt. 0.)
-               imatda(id, i) = merge(imatda(id, i), loss, sf_v .gt. 0.)
+      if (same_range) then
+         do iseg = 1, nseg
+            do i = 1, isstop
+               sigpi = sigpi_a(i)
+               inv_sigpi = inv_sigpi_a(i)
+               !$omp simd private(sf_v, gain, loss)
+               do id = idfirst(iseg), idlast(iseg)
+                  sf_v = sfnl(i, id)
+                  gain = imatra(id, i) + sf_v * inv_sigpi
+                  loss = imatda(id, i) - sf_v / max(1.e-18, ac2(id, i, igp) * sigpi)
+                  imatra(id, i) = merge(gain, imatra(id, i), sf_v .gt. 0.)
+                  imatda(id, i) = merge(imatda(id, i), loss, sf_v .gt. 0.)
+               end do
             end do
          end do
-      end do
+      else
+         prev_dlo = 99999
+         prev_dhi = -99999
+         nseg_i = 0
+         lo_i = 1
+         hi_i = 0
+         do i = 1, isstop
+            dlo = idcmin(i)
+            dhi = idcmax(i)
+            if (dhi .lt. dlo) cycle
+            if (dlo .ne. prev_dlo .or. dhi .ne. prev_dhi) then
+               prev_dlo = dlo
+               prev_dhi = dhi
+               if (dhi - dlo + 1 .ge. mdc) then
+                  nseg_i = 1
+                  lo_i(1) = 1
+                  hi_i(1) = mdc
+               else if (dlo .ge. 1 .and. dhi .le. mdc) then
+                  nseg_i = 1
+                  lo_i(1) = dlo
+                  hi_i(1) = dhi
+               else
+                  lo_m = modulo(dlo - 1, mdc) + 1
+                  hi_m = modulo(dhi - 1, mdc) + 1
+                  if (lo_m .le. hi_m) then
+                     nseg_i = 1
+                     lo_i(1) = lo_m
+                     hi_i(1) = hi_m
+                  else
+                     nseg_i = 2
+                     lo_i(1) = lo_m
+                     hi_i(1) = mdc
+                     lo_i(2) = 1
+                     hi_i(2) = hi_m
+                  end if
+               end if
+            end if
+            sigpi = sigpi_a(i)
+            inv_sigpi = inv_sigpi_a(i)
+            do iseg = 1, nseg_i
+               !$omp simd private(sf_v, gain, loss)
+               do id = lo_i(iseg), hi_i(iseg)
+                  sf_v = sfnl(i, id)
+                  gain = imatra(id, i) + sf_v * inv_sigpi
+                  loss = imatda(id, i) - sf_v / max(1.e-18, ac2(id, i, igp) * sigpi)
+                  imatra(id, i) = merge(gain, imatra(id, i), sf_v .gt. 0.)
+                  imatda(id, i) = merge(imatda(id, i), loss, sf_v .gt. 0.)
+               end do
+            end do
+         end do
+      end if
    end if

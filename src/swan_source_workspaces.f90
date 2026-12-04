@@ -136,6 +136,7 @@ module swan_source_workspaces
 !     (IWIND, IDRAG) it was worked out with: the first iteration of a
 !     stationary run uses second-generation wind (see SWCOMP).
       logical :: wind_valid = .false., wind_vec_valid = .false., sw_ns_valid = .false.
+      logical :: xnl_s1_done = .false.
       real :: wind10 = 0., thetaw = 0., fpm = 0., ufric = 0.
       real :: sw_ufric_ns = 0., sw_log_utl1 = 0., sw_log_utl2 = 0.
       real :: wx = 0., wy = 0., ux = 0., uy = 0.

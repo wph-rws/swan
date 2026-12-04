@@ -21,7 +21,7 @@
     "speed round 2": "Commits 5dfae33 through 0aecdca speed up runs with a current (sweep cache, factored Cartesian SANDL and SWSIP), wave-induced set-up (SoA red-black Schur PCG and fused BiCGSTAB in SETUP2D), spectral output and partitioning (reusable workspace, shared output integrals, parallel SBLKPT formatting), SPB/FTIM triads and SWSNL3/SWSNL4/FILNL3 quadruplets, parallel DIFPAR with cached diffraction propagation/refraction, Van der Westhuysen whitecapping (single-power algebraic fold and inactive-bin skip), swell drag (single-pass WINDP1/SINTGRL fusion) and SWIND3/SWIND5 threshold skipping. The formulas are unchanged, but the order of additions and vectorised evaluations shifts the last bits. Measured on 2 December 2026 with gfortran 16.2 at -O3 against db2ba1a and upstream 43e9bbb: diffraction/diffraction.swn moves from identical to differs in one digit of Tm01 in diffraction_center.tbl (4.3863 s against 4.3862 s, 0.0001 s; Hsig 0.86147 m, Dir 269.979 deg and diffraction_hs.blk are identical). On the already-differing example decks, every change stays within rounding noise or the convergence error of the deck, and output is byte-identical across thread counts."
   },
   "last_measurement": {
-    "date": "2026-12-02",
+    "date": "2026-12-04",
     "compiler": "GNU Fortran 16.2.0",
     "decks": "all except the skipped ones"
   },
@@ -521,7 +521,7 @@
       "measured": "differs in: qcm_scatter.mat",
       "note": "The deck that lets this gate see the FFT path: on the flat bottom of qcm.swn the QC scattering is zero. The fork transforms with FFTW, upstream with FFTPACK; their rounding differs only in the last bits of double precision, which the single-precision fields almost never show. Measured on 11 November 2026 (commit 20bfacb, a test build that multiplies every transform output by 1 + eps, doc/measurements/fftpert.patch): eps = 1e-9 changes 357 of the 3234 output values, eps = 1e-12 none (an earlier trial, which changed part of the transform output by 1e-9, changed 350). A larger deck (40 x 20 meshes, 36 directions, 30 frequencies) did show it once: Tm01 one unit in the last place at 1 of 861 points. Should this deck ever differ by such a single last-place value, the cause is that rounding, not a defect.",
       "fork_output": {
-        "qcm_scatter.mat": "77956fdf48c0f95781d361f9ddfdbd1fadf85134bea5771928a3e86bf6bfb204"
+        "qcm_scatter.mat": "4572180fe108ee588c2eed6e1cf956ae9d6aaeeaa500808e21ba05130aec072e"
       },
       "deliberate": "fused advection, dispersion cache and DIA factors"
     },

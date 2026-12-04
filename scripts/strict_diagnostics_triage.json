@@ -114,7 +114,7 @@
    "file": "SwanQCM.f90",
    "routine": "swqcdft",
    "message": "Possible change of value in conversion from REAL(8) to REAL(4) at (1)",
-   "count": 2,
+   "count": 1,
    "verdict": "harmless",
    "reason": "Fourier coefficients and intermediate results in double precision that go to the REAL/COMPLEX result; intended rounding to single precision."
   },
@@ -132,15 +132,6 @@
    "file": "SwanQCM.f90",
    "routine": "swqcuft",
    "message": "Conversion from REAL(8) to default-kind COMPLEX(4) at (1) might lose precision, consider using the KIND argument",
-   "count": 2,
-   "verdict": "harmless",
-   "reason": "Fourier coefficients and intermediate results in double precision that go to the REAL/COMPLEX result; intended rounding to single precision."
-  },
-  {
-   "category": "conversion",
-   "file": "SwanQCM.f90",
-   "routine": "swqcuft",
-   "message": "Possible change of value in conversion from COMPLEX(8) to COMPLEX(4) at (1)",
    "count": 2,
    "verdict": "harmless",
    "reason": "Fourier coefficients and intermediate results in double precision that go to the REAL/COMPLEX result; intended rounding to single precision."

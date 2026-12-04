@@ -458,8 +458,31 @@ module m_xnldata
 
    integer mk_a,mk_b ! indices of k1&k3     when test output is needed
    integer ma_a,ma_b ! indices of dir1&dir3 when test output is needed
+
+!  Read-only state summary set after Q_CTRGRID / XNL_INIT for the
+!  thread-safe zero-copy fast path in Q_XNL4V4.
+   real, save :: xnl_loaded_depth = -1.
+   logical, save :: xnl_uniform_depth = .false.
+   logical, save :: xnl_pad_ok = .false.
+   ! Precomputed 1D spectrum offsets and tail-scaled bilinear weights for
+   ! the fused zero-copy fast path in Q_XNL4V4 (built once per BQF load).
+   integer, allocatable :: quad_off2_p(:,:,:), quad_off2_m(:,:,:)
+   integer, allocatable :: quad_off4_p(:,:,:), quad_off4_m(:,:,:)
+   integer, allocatable :: quad_off24_m(:,:,:), quad_off42_m(:,:,:)
+   real, allocatable :: quad_wt1k2(:,:,:), quad_wt2k2(:,:,:), quad_wt3k2(:,:,:), quad_wt4k2(:,:,:)
+   real, allocatable :: quad_wt1k4(:,:,:), quad_wt2k4(:,:,:), quad_wt3k4(:,:,:), quad_wt4k4(:,:,:)
 contains
 !----------------------------------------------------------------------------------
+logical function xnl_is_parallel_safe()
+   implicit none(type, external)
+   xnl_is_parallel_safe = iq_trace == 0 .and. iq_test == 0 .and. iq_prt == 0 .and. &
+      iq_log == 0 .and. iq_integ == 0 .and. iq_trf == 0 .and. iq_t13 == 0 .and. &
+      iq_screen == 0 .and. iq_make == 1 .and. iq_grid == 3 .and. iq_interp == 1 .and. &
+      iq_geom == 0 .and. xnl_pad_ok .and. &
+      ((iq_disp == 1 .and. lastquadfile == 'quad99999.bqf') .or. &
+       (iq_disp == 2 .and. xnl_uniform_depth .and. lastquadfile(1:4) == 'quad' .and. &
+        lastquadfile(5:5) /= '?'))
+end function xnl_is_parallel_safe
 !------------------------------------------------------------------------------
 subroutine xnl_init(sigma,dird,nsigma,ndir,pftail,x_grav,depth,ndepth, &
    iquad,iqgrid,iproc,ierror)
@@ -620,6 +643,23 @@ subroutine xnl_init(sigma,dird,nsigma,ndir,pftail,x_grav,depth,ndepth, &
       qbase      = 'xnl4v5' ! Base name for quadruplet files
       qf_error   = 'xnl5_errors.txt' ! Text file with error messages
       lastquadfile = 'quad?????.bqf' ! Initialize name of last retrieved quad file
+      xnl_loaded_depth = -1.
+      xnl_pad_ok = .false.
+      xnl_uniform_depth = .true.
+      block
+         real :: d_ref
+         d_ref = -1.
+         do idepth = 1, ndepth
+            if (depth(idepth) >= q_mindepth) then
+               if (d_ref < 0.) then
+                  d_ref = depth(idepth)
+               else if (abs(depth(idepth) - d_ref) > 1.e-6) then
+                  xnl_uniform_depth = .false.
+                  exit
+               end if
+            end if
+         end do
+      end block
 
 !  set values of physical quantities
 !  and store them in quad data area
@@ -955,6 +995,9 @@ subroutine xnl_main(aspec,sigma,angle,nsig,ndir,depth,iquad,xnl,diag, &
    integer, save :: i_qmain = 0 ! counter number of calls of XNL_MAIN
 
    real q_dfac ! depth scale factor for nonlinear transfer
+   real loc_depth ! thread-local water depth for this call
+   integer loc_err ! thread-local error code
+   logical need_fd_lock ! true when varying finite-depth grids may reload BQF files
 
    real sum_e ! sum of energy
    real sum_a ! sum of action
@@ -963,12 +1006,13 @@ subroutine xnl_main(aspec,sigma,angle,nsig,ndir,depth,iquad,xnl,diag, &
 
 !--------------------------------------------------------------------------------
 
-   iq_stack =0 ! initialize stack order every time qmain is called
-
-   call q_stack('+xnl_main')
+   if (iq_trace /= 0) then
+      iq_stack = 0 ! initialize stack order every time qmain is called
+      call q_stack('+xnl_main')
+   end if
    xnl_main_flow: do
 
-      i_qmain = i_qmain + 1
+      if (iq_prt >= 1 .or. iq_trace /= 0) i_qmain = i_qmain + 1
 
       if(iq_prt>=1) then
          write(luq_prt,*)
@@ -978,37 +1022,51 @@ subroutine xnl_main(aspec,sigma,angle,nsig,ndir,depth,iquad,xnl,diag, &
 
 ! initialisations for error handling
 
-      iq_err  = 0 ! No errors detected at start
-      q_depth = depth ! water depth to be used in computation
+      loc_err = 0
+      if (iq_trace /= 0 .or. iq_prt >= 1 .or. iq_log >= 1 .or. iq_test >= 1) iq_err = 0
+      loc_depth = depth ! water depth to be used in computation
 
-      if(iquad==1 .or. iquad==2) q_depth=q_maxdepth
-!     !
+      if(iquad==1 .or. iquad==2) loc_depth = q_maxdepth
+!
 !  check water depth to be used in computation
 
-      if(q_depth < q_mindepth) then
+      if(loc_depth < q_mindepth) then
          xnl = 0.
+         !$OMP CRITICAL(XNL_ERROR_LOCK)
+         q_depth = loc_depth
          call q_error('w','DEPTH','Zero transfer returned')
+         loc_err = iq_err
+         !$OMP END CRITICAL(XNL_ERROR_LOCK)
          exit xnl_main_flow
       end if
 
-!  check if iquad has changed since last call, this is no more allowed
-!
-!!if (iquad /= i_qlast .and. i_qmain/=1) then
-!!  call q_error('e','IQUAD','Value of IQUAD differs from initial value')
-!!  ierror = 1
-!!  exit xnl_main_flow
-!!end if
 !-----------------------------------------------------------------------------+
 !  main choice between various options                                        |
 !-----------------------------------------------------------------------------+
 
       if(iquad>=1 .and. iquad <=3) then
 
-         a = aspec
-         call q_xnl4v4(aspec,sigma,angle,nsig,ndir,depth,xnl,diag,ierror)
+         need_fd_lock = (iquad == 3 .and. iq_disp > 1 .and. .not.xnl_uniform_depth) .or. &
+            (iq_trace /= 0 .or. iq_test >= 1 .or. iq_prt >= 1 .or. iq_log >= 1 .or. &
+             iq_integ /= 0 .or. iq_trf /= 0 .or. iq_t13 /= 0 .or. iq_screen /= 0 .or. &
+             iq_grid /= 3 .or. iq_interp /= 1 .or. iq_geom /= 0 .or. .not.xnl_pad_ok)
 
-         if(ierror/=0) then
+         if (need_fd_lock) then
+            !$OMP CRITICAL(XNL_SERIAL_LOCK)
+            iq_err = 0
+            q_depth = loc_depth
+            call q_xnl4v4(aspec,sigma,angle,nsig,ndir,depth,xnl,diag,loc_err)
+            if (loc_err == 0) loc_err = iq_err
+            !$OMP END CRITICAL(XNL_SERIAL_LOCK)
+         else
+            call q_xnl4v4(aspec,sigma,angle,nsig,ndir,depth,xnl,diag,loc_err)
+         end if
+
+         if(loc_err/=0) then
+            !$OMP CRITICAL(XNL_ERROR_LOCK)
             call q_error('e','wrtvv','Problem in Q_XNL4V4')
+            loc_err = iq_err
+            !$OMP END CRITICAL(XNL_ERROR_LOCK)
             exit xnl_main_flow
          end if
 !------------------------------------------------------------------------------
@@ -1030,11 +1088,10 @@ subroutine xnl_main(aspec,sigma,angle,nsig,ndir,depth,iquad,xnl,diag, &
          end if
       end if
 
-!  check conservation laws
-
-      call q_chkcons(xnl,nsig,ndir,sum_e,sum_a,sum_mx,sum_my)
+!  check conservation laws (only needed when printed)
 
       if(iq_prt >= 1) then
+         call q_chkcons(xnl,nsig,ndir,sum_e,sum_a,sum_mx,sum_my)
          write(luq_prt,'(a)')        'XNL_MAIN: Conservation checks'
          write(luq_prt,'(a,4e13.5)') 'XNL_MAIN: E/A/MOMX/MOMY:',sum_e,sum_a,sum_mx,sum_my
       end if
@@ -1042,7 +1099,7 @@ subroutine xnl_main(aspec,sigma,angle,nsig,ndir,depth,iquad,xnl,diag, &
       exit xnl_main_flow
    end do xnl_main_flow
 
-   ierror = iq_err
+   ierror = loc_err
 
    if(iq_log >= 1) then
       write(luq_log,*)
@@ -1052,7 +1109,7 @@ subroutine xnl_main(aspec,sigma,angle,nsig,ndir,depth,iquad,xnl,diag, &
 
 !!i_qlast = iquad
 
-   call q_stack('-xnl_main')
+   if (iq_trace /= 0) call q_stack('-xnl_main')
 
    return
 end subroutine
@@ -2606,6 +2663,7 @@ subroutine q_ctrgrid(itask,igrid)
          end if
 
          igrid = 0
+         lastquadfile = bqname
 
          close(luq_bqf)
 
@@ -2665,6 +2723,77 @@ subroutine q_ctrgrid(itask,igrid)
 
       exit q_ctrgrid_flow
    end do q_ctrgrid_flow
+
+   if (itask == 2 .and. igrid == 0 .and. iq_err == 0 .and. allocated(quad_nloc)) then
+      xnl_loaded_depth = q_depth
+      block
+         integer :: km_c, am_c, nl_c, il_c, v_ik2, v_ik4, v_ia2, v_ia4, ld_c
+         integer :: d1_c, d2_c, d3_c
+         real :: t2_c, t4_c
+         logical :: pad_ok_c
+         pad_ok_c = .true.
+         d1_c = size(quad_ik2, 1)
+         d2_c = size(quad_ik2, 2)
+         d3_c = size(quad_ik2, 3)
+         ld_c = nkq + 1
+         do am_c = 1, d3_c
+            do km_c = 1, d2_c
+               nl_c = quad_nloc(km_c, am_c)
+               do il_c = 1, nl_c
+                  v_ik2 = quad_ik2(il_c, km_c, am_c)
+                  if (v_ik2 < 1 .or. v_ik2 > nkq) pad_ok_c = .false.
+                  v_ik4 = quad_ik4(il_c, km_c, am_c)
+                  if (v_ik4 < 1 .or. v_ik4 > nkq) pad_ok_c = .false.
+                  v_ia2 = quad_ia2(il_c, km_c, am_c)
+                  if (v_ia2 < 1 - naq .or. v_ia2 > 2 * naq) pad_ok_c = .false.
+                  v_ia4 = quad_ia4(il_c, km_c, am_c)
+                  if (v_ia4 < 1 - naq .or. v_ia4 > 2 * naq) pad_ok_c = .false.
+               end do
+            end do
+         end do
+         xnl_pad_ok = pad_ok_c
+         if (pad_ok_c) then
+            if (allocated(quad_off2_p)) deallocate(quad_off2_p, quad_off2_m, quad_off4_p, &
+               quad_off4_m, quad_off24_m, quad_off42_m, quad_wt1k2, quad_wt2k2, quad_wt3k2, &
+               quad_wt4k2, quad_wt1k4, quad_wt2k4, quad_wt3k4, quad_wt4k4)
+            allocate(quad_off2_p(d1_c, d2_c, d3_c), quad_off2_m(d1_c, d2_c, d3_c), &
+               quad_off4_p(d1_c, d2_c, d3_c), quad_off4_m(d1_c, d2_c, d3_c), &
+               quad_off24_m(d1_c, d2_c, d3_c), quad_off42_m(d1_c, d2_c, d3_c), &
+               quad_wt1k2(d1_c, d2_c, d3_c), quad_wt2k2(d1_c, d2_c, d3_c), &
+               quad_wt3k2(d1_c, d2_c, d3_c), quad_wt4k2(d1_c, d2_c, d3_c), &
+               quad_wt1k4(d1_c, d2_c, d3_c), quad_wt2k4(d1_c, d2_c, d3_c), &
+               quad_wt3k4(d1_c, d2_c, d3_c), quad_wt4k4(d1_c, d2_c, d3_c))
+            do am_c = 1, d3_c
+               do km_c = 1, d2_c
+                  nl_c = quad_nloc(km_c, am_c)
+                  do il_c = 1, nl_c
+                     v_ik2 = quad_ik2(il_c, km_c, am_c)
+                     v_ia2 = quad_ia2(il_c, km_c, am_c)
+                     v_ik4 = quad_ik4(il_c, km_c, am_c)
+                     v_ia4 = quad_ia4(il_c, km_c, am_c)
+                     quad_off2_p(il_c, km_c, am_c)  = v_ik2 + v_ia2 * ld_c
+                     quad_off2_m(il_c, km_c, am_c)  = v_ik2 - v_ia2 * ld_c
+                     quad_off4_p(il_c, km_c, am_c)  = v_ik4 + v_ia4 * ld_c
+                     quad_off4_m(il_c, km_c, am_c)  = v_ik4 - v_ia4 * ld_c
+                     quad_off24_m(il_c, km_c, am_c) = v_ik4 - v_ia2 * ld_c
+                     quad_off42_m(il_c, km_c, am_c) = v_ik2 - v_ia4 * ld_c
+                     t2_c = quad_t2(il_c, km_c, am_c)
+                     t4_c = quad_t4(il_c, km_c, am_c)
+                     quad_wt1k2(il_c, km_c, am_c) = quad_w1k2(il_c, km_c, am_c) * t2_c
+                     quad_wt2k2(il_c, km_c, am_c) = quad_w2k2(il_c, km_c, am_c) * t2_c
+                     quad_wt3k2(il_c, km_c, am_c) = quad_w3k2(il_c, km_c, am_c) * t2_c
+                     quad_wt4k2(il_c, km_c, am_c) = quad_w4k2(il_c, km_c, am_c) * t2_c
+                     quad_wt1k4(il_c, km_c, am_c) = quad_w1k4(il_c, km_c, am_c) * t4_c
+                     quad_wt2k4(il_c, km_c, am_c) = quad_w2k4(il_c, km_c, am_c) * t4_c
+                     quad_wt3k4(il_c, km_c, am_c) = quad_w3k4(il_c, km_c, am_c) * t4_c
+                     quad_wt4k4(il_c, km_c, am_c) = quad_w4k4(il_c, km_c, am_c) * t4_c
+                  end do
+               end do
+            end do
+         end if
+      end block
+   end if
+
    if(iq_prt>=1) write(luq_prt,'(a,i4,f10.2)') &
       'Q_CTRGRID: on exit igrid & q_depth:',igrid,q_depth
 
@@ -3154,9 +3283,9 @@ subroutine q_getlocus(ik1,ia1,ik3,ia3,ifnd)
    real c_lambda ! scale factor for coupling coefficient
    real zz_lambda ! combined scale factor
 
-   real xr2(nlocus),yr2(nlocus) ! xy-components of reference k2-locus
-   real xt2(nlocus),yt2(nlocus) ! xy-components of test k2-locus
-   real xt4(nlocus),yt4(nlocus) ! xy-components of test k4-locus
+   real, allocatable :: xr2(:),yr2(:) ! xy-components of reference k2-locus (only for iq_trf >= 2)
+   real, allocatable :: xt2(:),yt2(:) ! xy-components of test k2-locus
+   real, allocatable :: xt4(:),yt4(:) ! xy-components of test k4-locus
    real wk,wa,vk,va
 !! \A
 !! real x_kfunc                 ! real function to compute wave number
@@ -3276,10 +3405,12 @@ subroutine q_getlocus(ik1,ia1,ik3,ia3,ifnd)
       r_tail2(1:nloc) = quad_t2(1:nloc,kmem,amem)
       r_tail4(1:nloc) = quad_t4(1:nloc,kmem,amem)
 
-      r_jac(1:nloc)  = quad_jac(1:nloc,kmem,amem)
-      r_cple(1:nloc) = quad_cple(1:nloc,kmem,amem)
-      r_sym(1:nloc)  = quad_sym(1:nloc,kmem,amem)
-      r_ws(1:nloc)   = quad_ws(1:nloc,kmem,amem)
+      if (iq_integ == 2 .or. iq_trf >= 2) then
+         r_jac(1:nloc)  = quad_jac(1:nloc,kmem,amem)
+         r_cple(1:nloc) = quad_cple(1:nloc,kmem,amem)
+         r_sym(1:nloc)  = quad_sym(1:nloc,kmem,amem)
+         r_ws(1:nloc)   = quad_ws(1:nloc,kmem,amem)
+      end if
 
 !------------------------------------------------------------------------------
       kdif = ikmin - 1
@@ -3416,10 +3547,12 @@ subroutine q_getlocus(ik1,ia1,ik3,ia3,ifnd)
       t_tail2(1:nloc)   = r_tail2(1:nloc)
       t_tail4(1:nloc)   = r_tail4(1:nloc)
 
-      t_ws(1:nloc)   = r_ws(1:nloc)
-      t_jac(1:nloc)  = r_jac(1:nloc)*j_lambda
-      t_cple(1:nloc) = r_cple(1:nloc)*c_lambda
-      t_sym(1:nloc)  = r_sym(1:nloc)
+      if (iq_integ == 2 .or. iq_trf >= 2) then
+         t_ws(1:nloc)   = r_ws(1:nloc)
+         t_jac(1:nloc)  = r_jac(1:nloc)*j_lambda
+         t_cple(1:nloc) = r_cple(1:nloc)*c_lambda
+         t_sym(1:nloc)  = r_sym(1:nloc)
+      end if
 
       ifnd = 1
 
@@ -3456,6 +3589,7 @@ subroutine q_getlocus(ik1,ia1,ik3,ia3,ifnd)
             t_ia4 = t_ia4 - ncirc
          end where
          if(iq_trf>=2) then
+            allocate(xr2(nlocus), yr2(nlocus))
             write(luq_trf,'(a)') '#TRF1#'
             write(luq_trf,'(2i5)') nlocusx,10
             do iloc=1,nlocusx
@@ -3479,6 +3613,7 @@ subroutine q_getlocus(ik1,ia1,ik3,ia3,ifnd)
          end if
 
          if(iq_trf>=3) then
+            allocate(xt2(nlocus), yt2(nlocus), xt4(nlocus), yt4(nlocus))
             write(luq_trf,'(a)') '#TRF3#'
             write(luq_trf,'(2i5)') nlocusx,9
             do iloc=1,nlocus
@@ -6181,6 +6316,8 @@ subroutine q_stack(mod_name)
    character(len=1) mod_task ! task to do
    integer mod_len ! length of mod_name
 
+   if (iq_trace == 0) return
+
 !!\A
    if(iq_trace > 0) then
       if(iq_prt>0)  write(luq_prt,'(2a)') 'TRACE -> ',trim(mod_name)
@@ -7435,6 +7572,8 @@ subroutine q_xnl4v4(aspec,sigma,angle,nsig,nang,depth,xnl,diag,ierror)
 
    integer icx1,icx3 ! test output for T13 test
    real xt13 ! modified contribution of T13
+   real loc_depth, loc_scale
+   logical grid_ready, use_fast_xnl
 
 !------------------------------------------------------------------------------
    call q_stack('+q_xnl4v4')
@@ -7446,64 +7585,331 @@ subroutine q_xnl4v4(aspec,sigma,angle,nsig,nang,depth,xnl,diag,ierror)
       diag = 0 ! initialize output diagonal term
 
       if(iq_type==3) then
-         q_depth = depth ! water depth to be used in computation
+         loc_depth = depth ! water depth to be used in computation
       else
-         q_depth = q_maxdepth
+         loc_depth = q_maxdepth
       end if
+
+      grid_ready = (iq_search == 0 .or. iq_type /= 3) .and. iq_make == 1 .and. &
+         ((iq_disp == 1 .and. lastquadfile == 'quad99999.bqf') .or. &
+          (iq_disp == 2 .and. abs(loc_depth - xnl_loaded_depth) <= 1.e-6 .and. &
+           lastquadfile(1:4) == 'quad' .and. lastquadfile(5:5) /= '?'))
+
+      if (grid_ready) then
+         loc_scale = 1.
+      else
+         q_depth = loc_depth
 !--------------------------------------------------------------------------
 !  generate basic grid of loci and store loci in memory and to datafile
 !--------------------------------------------------------------------------
-      if(iq_screen >= 1) write(iscreen,'(a)') 'Q_XNL4V4: Checking interaction grid '
-      if(iq_screen >= 1) write(iscreen,'(a,2i4)') 'Q_XNL4V4: iq_search iq_type:',iq_search,iq_type
+         if(iq_screen >= 1) write(iscreen,'(a)') 'Q_XNL4V4: Checking interaction grid '
+         if(iq_screen >= 1) write(iscreen,'(a,2i4)') 'Q_XNL4V4: iq_search iq_type:',iq_search,iq_type
 
-      if(iq_search==0 .or. iq_type/=3) then
-         call q_init
-         call q_ctrgrid(2,igrid)
-         if(iq_err /= 0) then
-            ierror = 1
-            exit q_xnl4v4_flow
-         end if
+         if(iq_search==0 .or. iq_type/=3) then
+            call q_init
+            call q_ctrgrid(2,igrid)
+            if(iq_err /= 0) then
+               ierror = 1
+               exit q_xnl4v4_flow
+            end if
 
-         if(igrid/=0) then
-            call q_error('e','NOGRID','No proper grid exists')
-            ierror = 2
-            exit q_xnl4v4_flow
-         end if
+            if(igrid/=0) then
+               call q_error('e','NOGRID','No proper grid exists')
+               ierror = 2
+               exit q_xnl4v4_flow
+            end if
 
-         if(iq_make ==3) then
-            call q_error('e','MAKEGRID','Only computation of grid')
-            exit q_xnl4v4_flow
-         end if
+            if(iq_make ==3) then
+               call q_error('e','MAKEGRID','Only computation of grid')
+               exit q_xnl4v4_flow
+            end if
 !------------------------------------------------------------------------------
 !  set overall scale factor resulting from optional SEARCH for nearest grid
 !------------------------------------------------------------------------------
 
-         q_scale = 1.
+            q_scale = 1.
+            loc_scale = 1.
 !------------------------------------------------------------------------
-      else
+         else
 
 !  search nearest valid grid and compute additional WAM scale factor
 !  only active when IQ_SEARCH==1 .AND. IQ_TYPE==3
 
-         if(iq_screen>0) write(iscreen,'(a,f12.2)') 'Q_XNL4V4: Q_SEARCHGRID called with q_depth: ',q_depth
-         call q_searchgrid(depth,igrid)
+            if(iq_screen>0) write(iscreen,'(a,f12.2)') 'Q_XNL4V4: Q_SEARCHGRID called with q_depth: ',q_depth
+            call q_searchgrid(depth,igrid)
 
-         if(iq_screen>0) write(iscreen,'(a,f12.2)') 'Q_XNL4V4: Q_SEARCHGRID exited with q_depth: ',q_depth
+            if(iq_screen>0) write(iscreen,'(a,f12.2)') 'Q_XNL4V4: Q_SEARCHGRID exited with q_depth: ',q_depth
 
-         if(igrid/=0) then
-            call q_error('e','NOGRID','No proper grid exists')
-            ierror = 3
-            exit q_xnl4v4_flow
+            if(igrid/=0) then
+               call q_error('e','NOGRID','No proper grid exists')
+               ierror = 3
+               exit q_xnl4v4_flow
+            end if
+
+            if(iq_err /=0) exit q_xnl4v4_flow
+            loc_depth = q_depth
+            loc_scale = q_scale
          end if
+      end if
 
-         if(iq_err /=0) exit q_xnl4v4_flow
+      use_fast_xnl = iq_test == 0 .and. iq_integ == 0 .and. iq_trf == 0 .and. &
+         iq_t13 == 0 .and. iq_screen == 0 .and. iq_grid == 3 .and. &
+         iq_interp == 1 .and. iq_geom == 0 .and. xnl_pad_ok
+
+      if (use_fast_xnl) then
+!     Thread-safe, zero-allocation, zero-copy WRT integration path.
+!     Uses precomputed 1D spectrum offsets and tail-scaled bilinear weights
+!     on a periodically padded 1D stack spectrum (11 memory streams instead
+!     of 15, zero integer mod/multiply in the inner loop) and factors the
+!     linear action-density terms (sum_d, sum_p) out of the inner SIMD loop.
+         block
+            real :: nspec_1d((nkq + 1) * 7 * naq)
+            real :: qn_min_k(nkq), k_fac(nkq)
+            integer :: ia_beta(naq), n_ia3(naq), ia3_list(naq, naq)
+            integer :: jk1_m, jk3_m, kmem, amem, nloc, nhalf, ld, ia_bias
+            integer :: it1, it3, itmin, iadif, ibdif, ia_off, imirror_f
+            integer :: idx3, iloc, idx2, idx4, base_off, col_off, col_src
+            real :: qn13p, qn13d, qn2, qn4, rterm, sum_d, sum_p
+            real :: sym_scale, fac_k1, fac_k3, inv_k
+
+            ld = nkq + 1
+            ia_bias = 3 * naq - 1
+            qn_max = 0.
+            do ikq = 1, nkq
+               call z_cmpcg(sigma(ikq), loc_depth, q_grav, cg(ikq))
+               inv_k = cg(ikq) / q_k(ikq)
+               do iaq = 1, naq
+                  col_off = (iaq + ia_bias) * ld
+                  nspec_1d(ikq + col_off) = aspec(ikq, iaq) * inv_k
+                  if (nspec_1d(ikq + col_off) > qn_max) qn_max = nspec_1d(ikq + col_off)
+               end do
+            end do
+            do iaq = 1, naq
+               col_off = (iaq + ia_bias) * ld
+               nspec_1d(ld + col_off) = nspec_1d(nkq + col_off)
+            end do
+            do iaq = 1 - 3 * naq, 0
+               jaq = modulo(iaq - 1, naq) + 1
+               col_off = (iaq + ia_bias) * ld
+               col_src = (jaq + ia_bias) * ld
+               nspec_1d(col_off + 1:col_off + ld) = nspec_1d(col_src + 1:col_src + ld)
+            end do
+            do iaq = naq + 1, 4 * naq
+               jaq = modulo(iaq - 1, naq) + 1
+               col_off = (iaq + ia_bias) * ld
+               col_src = (jaq + ia_bias) * ld
+               nspec_1d(col_off + 1:col_off + ld) = nspec_1d(col_src + 1:col_src + ld)
+            end do
+
+            sym_scale = loc_scale
+            if (iq_sym == 1) sym_scale = 2. * sym_scale
+            do ikq = 1, nkq
+               qn_min_k(ikq) = qf_frac * qn_max * q_kpow(ikq)
+               k_fac(ikq) = sym_scale * q_k(ikq) * q_delta * q_dk(ikq)
+            end do
+            do ia1 = 1, naq
+               ia_beta(ia1) = int(q_ad(ia1) / q_deltad + 0.01)
+               idx3 = 0
+               do ia3 = 1, naq
+                  a_dif = 180. - abs(180. - abs(q_ad(ia1) - q_ad(ia3)))
+                  if (iq_filt == 0 .or. a_dif <= qf_dmax) then
+                     idx3 = idx3 + 1
+                     ia3_list(idx3, ia1) = ia3
+                  end if
+               end do
+               n_ia3(ia1) = idx3
+            end do
+
+            xnl = 0.
+            nhalf = naq / 2
+            imirror_f = 1 ! 2 - iq_interp with iq_interp == 1
+
+            do ik1 = 1, nkq
+               jk3 = ik1
+               if (iq_sym == 0) jk3 = 1
+               fac_k1 = k_fac(ik1)
+
+               do ik3 = jk3, nkq
+                  if (iq_filt /= 0) then
+                     k_rat = max(q_k(ik1) / q_k(ik3), q_k(ik3) / q_k(ik1))
+                     if (k_rat > qf_krat) cycle
+                  end if
+                  jk1_m = min(ik1, ik3)
+                  jk3_m = max(ik1, ik3)
+                  kmem = (jk3_m - jk1_m + 1) - (jk1_m - 2 * nkq - 2) * (jk1_m - 1) / 2
+                  qn_min = qn_min_k(ik3)
+                  fac_k3 = k_fac(ik3)
+
+                  do ia1 = iaq1, iaq2
+                     qn1 = nspec_1d(ik1 + (ia1 + ia_bias) * ld)
+
+                     do idx3 = 1, n_ia3(ia1)
+                        ia3 = ia3_list(idx3, ia1)
+                        if (ik1 == ik3 .and. ia1 == ia3) cycle
+                        qn3 = nspec_1d(ik3 + (ia3 + ia_bias) * ld)
+                        if (iq_filt /= 0 .and. qn1 < qn_min .and. qn3 < qn_min) cycle
+
+                        it1 = ia1
+                        it3 = ia3
+                        iadif = abs(it1 - it3)
+                        if (iadif > nhalf) then
+                           if (it1 > nhalf) it1 = it1 - naq
+                           if (it3 > nhalf) it3 = it3 - naq
+                        end if
+                        itmin = min(it1, it3)
+                        ibdif = (naq - abs(naq - 2 * abs(it1 - it3))) / 2
+                        amem = ibdif + 1
+                        nloc = quad_nloc(kmem, amem)
+                        if (nloc == 0) cycle
+
+                        sum_d = 0.
+                        sum_p = 0.
+                        if (ik3 > ik1 .and. it3 >= it1) then
+                           ia_off = itmin - iaref
+                           base_off = (ia_off + ia_bias) * ld
+                           !$OMP SIMD PRIVATE(idx2, idx4, qn2, qn4, rterm) REDUCTION(+:sum_d, sum_p)
+                           do iloc = 1, nloc
+                              idx2 = base_off + quad_off2_p(iloc, kmem, amem)
+                              qn2 = quad_wt1k2(iloc, kmem, amem) * nspec_1d(idx2) + &
+                                    quad_wt2k2(iloc, kmem, amem) * nspec_1d(idx2 + 1) + &
+                                    quad_wt3k2(iloc, kmem, amem) * nspec_1d(idx2 + ld) + &
+                                    quad_wt4k2(iloc, kmem, amem) * nspec_1d(idx2 + ld + 1)
+                              idx4 = base_off + quad_off4_p(iloc, kmem, amem)
+                              qn4 = quad_wt1k4(iloc, kmem, amem) * nspec_1d(idx4) + &
+                                    quad_wt2k4(iloc, kmem, amem) * nspec_1d(idx4 + 1) + &
+                                    quad_wt3k4(iloc, kmem, amem) * nspec_1d(idx4 + ld) + &
+                                    quad_wt4k4(iloc, kmem, amem) * nspec_1d(idx4 + ld + 1)
+                              rterm = quad_zz(iloc, kmem, amem)
+                              sum_d = sum_d + rterm * (qn4 - qn2)
+                              sum_p = sum_p + rterm * (qn2 * qn4)
+                           end do
+                        else if (ik3 > ik1 .and. it3 < it1) then
+                           ia_off = ia_beta(ia1) + 2 * iaref - imirror_f
+                           base_off = (ia_off + ia_bias) * ld
+                           !$OMP SIMD PRIVATE(idx2, idx4, qn2, qn4, rterm) REDUCTION(+:sum_d, sum_p)
+                           do iloc = 1, nloc
+                              idx2 = base_off + quad_off2_m(iloc, kmem, amem)
+                              qn2 = quad_wt3k2(iloc, kmem, amem) * nspec_1d(idx2) + &
+                                    quad_wt4k2(iloc, kmem, amem) * nspec_1d(idx2 + 1) + &
+                                    quad_wt1k2(iloc, kmem, amem) * nspec_1d(idx2 + ld) + &
+                                    quad_wt2k2(iloc, kmem, amem) * nspec_1d(idx2 + ld + 1)
+                              idx4 = base_off + quad_off4_m(iloc, kmem, amem)
+                              qn4 = quad_wt3k4(iloc, kmem, amem) * nspec_1d(idx4) + &
+                                    quad_wt4k4(iloc, kmem, amem) * nspec_1d(idx4 + 1) + &
+                                    quad_wt1k4(iloc, kmem, amem) * nspec_1d(idx4 + ld) + &
+                                    quad_wt2k4(iloc, kmem, amem) * nspec_1d(idx4 + ld + 1)
+                              rterm = quad_zz(iloc, kmem, amem)
+                              sum_d = sum_d + rterm * (qn4 - qn2)
+                              sum_p = sum_p + rterm * (qn2 * qn4)
+                           end do
+                        else if (ik1 > ik3 .and. it3 >= it1) then
+                           ia_off = ia_beta(ia3) + 2 * iaref - imirror_f
+                           base_off = (ia_off + ia_bias) * ld
+                           !$OMP SIMD PRIVATE(idx2, idx4, qn2, qn4, rterm) REDUCTION(+:sum_d, sum_p)
+                           do iloc = 1, nloc
+                              idx2 = base_off + quad_off4_m(iloc, kmem, amem)
+                              qn2 = quad_wt3k2(iloc, kmem, amem) * nspec_1d(idx2) + &
+                                    quad_wt4k2(iloc, kmem, amem) * nspec_1d(idx2 + 1) + &
+                                    quad_wt1k2(iloc, kmem, amem) * nspec_1d(idx2 + ld) + &
+                                    quad_wt2k2(iloc, kmem, amem) * nspec_1d(idx2 + ld + 1)
+                              idx4 = base_off + quad_off2_m(iloc, kmem, amem)
+                              qn4 = quad_wt3k4(iloc, kmem, amem) * nspec_1d(idx4) + &
+                                    quad_wt4k4(iloc, kmem, amem) * nspec_1d(idx4 + 1) + &
+                                    quad_wt1k4(iloc, kmem, amem) * nspec_1d(idx4 + ld) + &
+                                    quad_wt2k4(iloc, kmem, amem) * nspec_1d(idx4 + ld + 1)
+                              rterm = quad_zz(iloc, kmem, amem)
+                              sum_d = sum_d + rterm * (qn4 - qn2)
+                              sum_p = sum_p + rterm * (qn2 * qn4)
+                           end do
+                        else if (ik1 > ik3 .and. it1 > it3) then
+                           ia_off = itmin - iaref
+                           base_off = (ia_off + ia_bias) * ld
+                           !$OMP SIMD PRIVATE(idx2, idx4, qn2, qn4, rterm) REDUCTION(+:sum_d, sum_p)
+                           do iloc = 1, nloc
+                              idx2 = base_off + quad_off4_p(iloc, kmem, amem)
+                              qn2 = quad_wt1k2(iloc, kmem, amem) * nspec_1d(idx2) + &
+                                    quad_wt2k2(iloc, kmem, amem) * nspec_1d(idx2 + 1) + &
+                                    quad_wt3k2(iloc, kmem, amem) * nspec_1d(idx2 + ld) + &
+                                    quad_wt4k2(iloc, kmem, amem) * nspec_1d(idx2 + ld + 1)
+                              idx4 = base_off + quad_off2_p(iloc, kmem, amem)
+                              qn4 = quad_wt1k4(iloc, kmem, amem) * nspec_1d(idx4) + &
+                                    quad_wt2k4(iloc, kmem, amem) * nspec_1d(idx4 + 1) + &
+                                    quad_wt3k4(iloc, kmem, amem) * nspec_1d(idx4 + ld) + &
+                                    quad_wt4k4(iloc, kmem, amem) * nspec_1d(idx4 + ld + 1)
+                              rterm = quad_zz(iloc, kmem, amem)
+                              sum_d = sum_d + rterm * (qn4 - qn2)
+                              sum_p = sum_p + rterm * (qn2 * qn4)
+                           end do
+                        else if (ik1 == ik3 .and. it3 > it1) then
+                           ia_off = itmin - iaref
+                           base_off = (ia_off + ia_bias) * ld
+                           !$OMP SIMD PRIVATE(idx2, idx4, qn2, qn4, rterm) REDUCTION(+:sum_d, sum_p)
+                           do iloc = 1, nloc
+                              idx2 = base_off + quad_off2_p(iloc, kmem, amem)
+                              qn2 = quad_wt1k2(iloc, kmem, amem) * nspec_1d(idx2) + &
+                                    quad_wt2k2(iloc, kmem, amem) * nspec_1d(idx2 + 1) + &
+                                    quad_wt3k2(iloc, kmem, amem) * nspec_1d(idx2 + ld) + &
+                                    quad_wt4k2(iloc, kmem, amem) * nspec_1d(idx2 + ld + 1)
+                              idx4 = base_off + quad_off4_p(iloc, kmem, amem)
+                              qn4 = quad_wt1k4(iloc, kmem, amem) * nspec_1d(idx4) + &
+                                    quad_wt2k4(iloc, kmem, amem) * nspec_1d(idx4 + 1) + &
+                                    quad_wt3k4(iloc, kmem, amem) * nspec_1d(idx4 + ld) + &
+                                    quad_wt4k4(iloc, kmem, amem) * nspec_1d(idx4 + ld + 1)
+                              rterm = quad_zz(iloc, kmem, amem)
+                              sum_d = sum_d + rterm * (qn4 - qn2)
+                              sum_p = sum_p + rterm * (qn2 * qn4)
+                           end do
+                        else
+                           ia_off = ia_beta(ia1) + 2 * iaref - imirror_f
+                           base_off = (ia_off + ia_bias) * ld
+                           !$OMP SIMD PRIVATE(idx2, idx4, qn2, qn4, rterm) REDUCTION(+:sum_d, sum_p)
+                           do iloc = 1, nloc
+                              idx2 = base_off + quad_off24_m(iloc, kmem, amem)
+                              qn2 = quad_wt3k2(iloc, kmem, amem) * nspec_1d(idx2) + &
+                                    quad_wt4k2(iloc, kmem, amem) * nspec_1d(idx2 + 1) + &
+                                    quad_wt1k2(iloc, kmem, amem) * nspec_1d(idx2 + ld) + &
+                                    quad_wt2k2(iloc, kmem, amem) * nspec_1d(idx2 + ld + 1)
+                              idx4 = base_off + quad_off42_m(iloc, kmem, amem)
+                              qn4 = quad_wt3k4(iloc, kmem, amem) * nspec_1d(idx4) + &
+                                    quad_wt4k4(iloc, kmem, amem) * nspec_1d(idx4 + 1) + &
+                                    quad_wt1k4(iloc, kmem, amem) * nspec_1d(idx4 + ld) + &
+                                    quad_wt2k4(iloc, kmem, amem) * nspec_1d(idx4 + ld + 1)
+                              rterm = quad_zz(iloc, kmem, amem)
+                              sum_d = sum_d + rterm * (qn4 - qn2)
+                              sum_p = sum_p + rterm * (qn2 * qn4)
+                           end do
+                        end if
+
+                        qn13p = qn1 * qn3
+                        qn13d = qn3 - qn1
+                        t13 = qn13p * sum_d + qn13d * sum_p
+                        diagk1 = qn3 * sum_d - sum_p
+                        diagk3 = qn1 * sum_d + sum_p
+
+                        xnl(ik1, ia1) = xnl(ik1, ia1) + t13 * fac_k3
+                        xnl(ik3, ia3) = xnl(ik3, ia3) - t13 * fac_k1
+                        diag(ik1, ia1) = diag(ik1, ia1) + diagk1 * fac_k3
+                        diag(ik3, ia3) = diag(ik3, ia3) - diagk3 * fac_k1
+                     end do
+                  end do
+               end do
+            end do
+
+            do ikq = 1, nkq
+               jacobian = q_k(ikq) / cg(ikq)
+               do iaq = 1, naq
+                  xnl(ikq, iaq) = xnl(ikq, iaq) * jacobian
+               end do
+            end do
+         end block
+         exit q_xnl4v4_flow
       end if
 
 !------------------------------------------------------------------------------
 !  convert input action density spectrum from A(sigma,theta) -> N(kx,ky)
 
       do ikq=1,nkq
-         call z_cmpcg(sigma(ikq),q_depth,q_grav,cg(ikq))
+         call z_cmpcg(sigma(ikq),loc_depth,q_grav,cg(ikq))
          do iaq=1,naq
             nspec(ikq,iaq) = aspec(ikq,iaq)/q_k(ikq)*cg(ikq)
          end do
@@ -7548,7 +7954,6 @@ subroutine q_xnl4v4(aspec,sigma,angle,nsig,nang,depth,xnl,diag,ierror)
 
                   a_dif = 180. - abs(180. - abs(q_ad(ia1) - q_ad(ia3)))
                   k_rat = max(q_k(ik1)/q_k(ik3), q_k(ik3)/q_k(ik1))
-                  qn_min = qf_frac*qn_max/(q_k(ik3)/q_k(1))**7.5
                   qn_min = qf_frac*qn_max*q_kpow(ik3)
 
                   ifil_dir  = 0

@@ -86,6 +86,22 @@ module SwanQCM
    real, dimension(:), save, allocatable        :: kxd ! x-component of wave number space asocciated with spatial lag grid
    real, dimension(:), save, allocatable        :: kyd ! y-component of wave number space asocciated with spatial lag grid
 
+   ! Precomputed grid-invariant wavenumber and direction interpolation tables
+   ! for scattering (mkyc x mkxc) and surf breaking (myd x mxd), set in SWQCINIT.
+   real   , dimension(:,:), save, allocatable   :: qc_k
+   real   , dimension(:,:), save, allocatable   :: qc_khatx
+   real   , dimension(:,:), save, allocatable   :: qc_khaty
+   logical, dimension(:,:), save, allocatable   :: qc_kpos
+   integer, dimension(:,:), save, allocatable   :: qc_jk
+   real   , dimension(:,:), save, allocatable   :: qc_wj1
+   real   , dimension(:,:), save, allocatable   :: qc_wj2
+   logical, dimension(:,:), save, allocatable   :: qc_dir_ok
+   real   , dimension(:,:), save, allocatable   :: qcd_k
+   integer, dimension(:,:), save, allocatable   :: qcd_jk
+   real   , dimension(:,:), save, allocatable   :: qcd_wj1
+   real   , dimension(:,:), save, allocatable   :: qcd_wj2
+   logical, dimension(:,:), save, allocatable   :: qcd_dir_ok
+
 !   Source text
 
 contains
@@ -512,6 +528,67 @@ subroutine SWQCINIT ( BGRIDP, COMPDA )
       ky(iky) = ky(iky-1) + dky
    enddo
 
+   ! Precompute grid-invariant wavenumber magnitude, unit vector and direction
+   ! interpolation weights for SWQCWIG and SWQCSCAT.
+   if (allocated(qc_k     )) deallocate(qc_k     )
+   if (allocated(qc_khatx )) deallocate(qc_khatx )
+   if (allocated(qc_khaty )) deallocate(qc_khaty )
+   if (allocated(qc_kpos  )) deallocate(qc_kpos  )
+   if (allocated(qc_jk    )) deallocate(qc_jk    )
+   if (allocated(qc_wj1   )) deallocate(qc_wj1   )
+   if (allocated(qc_wj2   )) deallocate(qc_wj2   )
+   if (allocated(qc_dir_ok)) deallocate(qc_dir_ok)
+   allocate(qc_k(mkyc,mkxc), qc_khatx(mkyc,mkxc), qc_khaty(mkyc,mkxc), qc_kpos(mkyc,mkxc), &
+      qc_jk(mkyc,mkxc), qc_wj1(mkyc,mkxc), qc_wj2(mkyc,mkxc), qc_dir_ok(mkyc,mkxc), stat = istat)
+   if ( istat /= 0 ) then
+      write (msgstr, '(a,i6)') 'allocation problem: QCM precomputed tables and return code is ',istat
+      call msgerr ( 4, trim(msgstr) )
+      return
+   endif
+   block
+      real    :: kval, dval, jkb_v
+      integer :: jk_v
+      do ikx = 1, mkxc
+         do iky = 1, mkyc
+            kval = sqrt( kx(ikx)**2 + ky(iky)**2 )
+            if ( kval > 0. ) then
+               qc_kpos(iky,ikx)  = .true.
+               qc_k(iky,ikx)     = kval
+               qc_khatx(iky,ikx) = kx(ikx) / kval
+               qc_khaty(iky,ikx) = ky(iky) / kval
+               dval = atan2( ky(iky), kx(ikx) )
+               jkb_v = ( dval - spcdir(1,1) ) / DDIR
+               if ( jkb_v < 0. .or. jkb_v > real(MDC-1) ) then
+                  qc_dir_ok(iky,ikx) = .false.
+                  qc_jk(iky,ikx)     = 1
+                  qc_wj1(iky,ikx)    = 0.
+                  qc_wj2(iky,ikx)    = 0.
+               else if ( .not. jkb_v /= real(MDC-1) ) then
+                  qc_dir_ok(iky,ikx) = .true.
+                  qc_jk(iky,ikx)     = MDC - 1
+                  qc_wj1(iky,ikx)    = 0.
+                  qc_wj2(iky,ikx)    = 1.
+               else
+                  qc_dir_ok(iky,ikx) = .true.
+                  jk_v = int(jkb_v)
+                  qc_wj2(iky,ikx)    = jkb_v - real(jk_v)
+                  qc_wj1(iky,ikx)    = 1. - qc_wj2(iky,ikx)
+                  qc_jk(iky,ikx)     = jk_v + 1
+               endif
+            else
+               qc_kpos(iky,ikx)   = .false.
+               qc_k(iky,ikx)      = 1.
+               qc_khatx(iky,ikx)  = kx(ikx)
+               qc_khaty(iky,ikx)  = ky(iky)
+               qc_dir_ok(iky,ikx) = .false.
+               qc_jk(iky,ikx)     = 1
+               qc_wj1(iky,ikx)    = 0.
+               qc_wj2(iky,ikx)    = 0.
+            endif
+         enddo
+      enddo
+   end block
+
    ! compute coherent radius
 
    clen = PI2 / max(dkx,dky)
@@ -594,6 +671,58 @@ subroutine SWQCINIT ( BGRIDP, COMPDA )
          kyd(iyd) = ( iyd-1 - myd/2 ) * dky
 
       enddo
+
+      ! Precompute grid-invariant wavenumber magnitude and direction weights
+      ! for SWQCSURF on the (myd+1) x (mxd+1) breaking wavenumber grid.
+      if (allocated(qcd_k     )) deallocate(qcd_k     )
+      if (allocated(qcd_jk    )) deallocate(qcd_jk    )
+      if (allocated(qcd_wj1   )) deallocate(qcd_wj1   )
+      if (allocated(qcd_wj2   )) deallocate(qcd_wj2   )
+      if (allocated(qcd_dir_ok)) deallocate(qcd_dir_ok)
+      allocate(qcd_k(myd+1,mxd+1), qcd_jk(myd+1,mxd+1), qcd_wj1(myd+1,mxd+1), &
+         qcd_wj2(myd+1,mxd+1), qcd_dir_ok(myd+1,mxd+1), stat = istat)
+      if ( istat /= 0 ) then
+         write (msgstr, '(a,i6)') 'allocation problem: QCM surf precomputed tables and return code is ',istat
+         call msgerr ( 4, trim(msgstr) )
+         return
+      endif
+      block
+         real    :: kval, dval, jkb_v
+         integer :: jk_v
+         do ixd = 1, mxd+1
+            do iyd = 1, myd+1
+               kval = sqrt( kxd(ixd)**2 + kyd(iyd)**2 )
+               if ( kval > 0. ) then
+                  qcd_k(iyd,ixd) = kval
+                  dval = atan2( kyd(iyd), kxd(ixd) )
+                  jkb_v = ( dval - spcdir(1,1) ) / DDIR
+                  if ( jkb_v < 0. .or. jkb_v > real(MDC-1) ) then
+                     qcd_dir_ok(iyd,ixd) = .false.
+                     qcd_jk(iyd,ixd)     = 1
+                     qcd_wj1(iyd,ixd)    = 0.
+                     qcd_wj2(iyd,ixd)    = 0.
+                  else if ( .not. jkb_v /= real(MDC-1) ) then
+                     qcd_dir_ok(iyd,ixd) = .true.
+                     qcd_jk(iyd,ixd)     = MDC - 1
+                     qcd_wj1(iyd,ixd)    = 0.
+                     qcd_wj2(iyd,ixd)    = 1.
+                  else
+                     qcd_dir_ok(iyd,ixd) = .true.
+                     jk_v = int(jkb_v)
+                     qcd_wj2(iyd,ixd)    = jkb_v - real(jk_v)
+                     qcd_wj1(iyd,ixd)    = 1. - qcd_wj2(iyd,ixd)
+                     qcd_jk(iyd,ixd)     = jk_v + 1
+                  endif
+               else
+                  qcd_k(iyd,ixd)      = 1.
+                  qcd_dir_ok(iyd,ixd) = .false.
+                  qcd_jk(iyd,ixd)     = 1
+                  qcd_wj1(iyd,ixd)    = 0.
+                  qcd_wj2(iyd,ixd)    = 0.
+               endif
+            enddo
+         enddo
+      end block
 
    else
 
@@ -774,114 +903,118 @@ subroutine SWQCDFT ( sigft, cgft, dep2, kwave, cgo, cft, rft, sft, wft, wsave, &
 
       if ( dp > DEPMIN ) then
 
-         do is = 1, MSC
-
-            k = kwave(is)
-
-            sigp = spcsig(is)
-            cgp  = cgo(is)
+         ! Interpolate local coherent-zone depths once for all frequencies.
+         block
+            real    :: d_zone(ncoz, ncoz)
+            logical :: d_valid(ncoz, ncoz)
+            integer :: ii_s, jj_s
+            real    :: sgn_ij, kd_v
+            real(kind=8) :: e2m
 
             hmin =  99999.
             hmax = -99999.
-
-            ! compute modulation of relative frequency and group velocity in coherent zone
-
-            rft = 0.
-            sft = 0.
-
             do i = 1, ncoz
+               x = xp + xpsc(i)
                do j = 1, ncoz
-
-                  x = xp + xpsc(i)
                   y = yp + xpsc(j)
-
                   d = SVALQI ( x, y, 1, DEPTH, 1, ix, iy )
-
                   if ( d /= EXCFLD(1) ) then
-
                      if ( VARWLV ) then
                         wl = SVALQI ( x, y, 7, WLEVL, 1, ix, iy )
                         d  = d + wl
                      endif
-                     ! add constant water level
                      d = d + WLEV
-
+                     d_zone(i,j)  = d
+                     d_valid(i,j) = .true.
                      hmin = min ( d, hmin )
                      hmax = max ( d, hmax )
-
-                     sig = sqrt( k * GRAV * tanh(k*d) )
-                     cg  = ( sig / k ) * 0.5 * ( 1. + 2.*k*d / ( sinh(2.*k*d) ) )
-
-                     ! note: sigp = sig(ish+1,ish+1) = spcsig; likewise, cgp = cg(ish+1,ish+1) = cgo
-                     rft(i,j) = sig - sigp
-                     sft(i,j) = cg  - cgp
-
+                  else
+                     d_zone(i,j)  = 0.
+                     d_valid(i,j) = .false.
                   endif
-
                enddo
             enddo
 
-            if ( k*hmin > 2.3 ) cycle
+            if ( (hmax-hmin)/(xpsc(ncoz)-xpsc(1)) >= 0.001 ) then
 
-            if ( (hmax-hmin)/(xpsc(ncoz)-xpsc(1)) < 0.001 ) cycle
+               do is = 1, MSC
 
-            ! to avoid discontinuities at boundaries of coherent zone apply Tukey window to relative frequency
+                  k = kwave(is)
+                  if ( k*hmin > 2.3 ) cycle
 
-            call tukeywin ( rft, ncoz )
+                  sigp = spcsig(is)
+                  cgp  = cgo(is)
 
-            ! compute Fourier components
+                  ! compute modulation of relative frequency and group velocity in coherent zone
 
-            cft = cmplx(rft)
+                  rft = 0.
+                  sft = 0.
 
-            call cfft2f ( ncoz, ncoz, ncoz, cft, wsave, lensav, wft, lenwft, ierr )
-            if ( ierr /= 0 ) exit swqcdft_flow
+                  do j = 1, ncoz
+                     do i = 1, ncoz
+                        if ( d_valid(i,j) ) then
+                           kd_v = k * d_zone(i,j)
+                           if ( kd_v >= 10. ) then
+                              sig = sqrt( k * GRAV )
+                              cg  = ( sig / k ) * 0.5
+                           else
+                              e2m = exp( -2.d0 * dble(kd_v) )
+                              sig = sqrt( k * GRAV * real((1.d0 - e2m) / (1.d0 + e2m)) )
+                              cg  = ( sig / k ) * 0.5 * real(1.d0 + 4.d0 * dble(kd_v) * e2m / (1.d0 - e2m * e2m))
+                           endif
+                           ! note: sigp = sig(ish+1,ish+1) = spcsig; likewise, cgp = cg(ish+1,ish+1) = cgo
+                           rft(i,j) = sig - sigp
+                           sft(i,j) = cg  - cgp
+                        endif
+                     enddo
+                  enddo
 
-            ! compute spectrum
+                  ! to avoid discontinuities at boundaries of coherent zone apply Tukey window to relative frequency
 
-            cft = cshift(cft, shift=ish, dim=2 )
-            cft = cshift(cft, shift=ish, dim=1 )
+                  call tukeywin ( rft, ncoz )
 
-            ! the phase of spectrum is altered owing to the shift of coherent zone
+                  ! compute Fourier components
 
-            do i = 1, ncoz
-               do j = 1, ncoz
-                  cft(i,j) = (-1.)**(i+j) * cft(i,j)
+                  cft = cmplx(rft)
+
+                  call cfft2f ( ncoz, ncoz, ncoz, cft, wsave, lensav, wft, lenwft, ierr )
+                  if ( ierr /= 0 ) exit swqcdft_flow
+
+                  ! shift spectrum by (ish, ish), apply (-1)**(i+j) phase shift, and save imaginary part
+                  do j = 1, ncoz
+                     jj_s = mod(j - 1 + ish, ncoz) + 1
+                     do i = 1, ncoz
+                        ii_s = mod(i - 1 + ish, ncoz) + 1
+                        sgn_ij = merge(1., -1., iand(i + j, 1) == 0)
+                        sigft(i,j,is) = sgn_ij * real(aimag(cft(ii_s, jj_s)))
+                     enddo
+                  enddo
+
+                  ! to avoid discontinuities at boundaries of coherent zone apply Tukey window to group velocity
+
+                  call tukeywin ( sft, ncoz )
+
+                  ! compute Fourier components
+
+                  cft = cmplx(sft)
+
+                  call cfft2f ( ncoz, ncoz, ncoz, cft, wsave, lensav, wft, lenwft, ierr )
+                  if ( ierr /= 0 ) exit swqcdft_flow
+
+                  ! shift spectrum by (ish, ish), apply (-1)**(i+j) phase shift, and save real part
+                  do j = 1, ncoz
+                     jj_s = mod(j - 1 + ish, ncoz) + 1
+                     do i = 1, ncoz
+                        ii_s = mod(i - 1 + ish, ncoz) + 1
+                        sgn_ij = merge(1., -1., iand(i + j, 1) == 0)
+                        cgft(i,j,is) = sgn_ij * real(cft(ii_s, jj_s))
+                     enddo
+                  enddo
+
                enddo
-            enddo
 
-            ! save only the imaginary part (to be used in the QC scatterer term)
-
-            sigft(:,:,is) = AIMAG(cft(:,:))
-
-            ! to avoid discontinuities at boundaries of coherent zone apply Tukey window to group velocity
-
-            call tukeywin ( sft, ncoz )
-
-            ! compute Fourier components
-
-            cft = cmplx(sft)
-
-            call cfft2f ( ncoz, ncoz, ncoz, cft, wsave, lensav, wft, lenwft, ierr )
-            if ( ierr /= 0 ) exit swqcdft_flow
-
-            ! compute spectrum
-
-            cft = cshift(cft, shift=ish, dim=2 )
-            cft = cshift(cft, shift=ish, dim=1 )
-
-            ! the phase of spectrum is altered owing to the shift of coherent zone
-
-            do i = 1, ncoz
-               do j = 1, ncoz
-                  cft(i,j) = (-1.)**(i+j) * cft(i,j)
-               enddo
-            enddo
-
-            ! save only the real part (to be used in the QC scatterer term)
-
-            cgft(:,:,is) = real(cft(:,:))
-
-         enddo
+            endif
+         end block
 
       endif
 
@@ -1076,20 +1209,19 @@ subroutine SWQCUFT ( uxft, uyft, dep2, ux2, uy2, cft, rft, sft, wft, wsave, &
          call cfft2f ( ncoz, ncoz, ncoz, cft, wsave, lensav, wft, lenwft, ierr )
          if ( ierr /= 0 ) exit swqcuft_flow
 
-         ! compute spectrum
-
-         cft = cshift(cft, shift=ish, dim=2 )
-         cft = cshift(cft, shift=ish, dim=1 )
-
-         ! the phase of spectrum is altered owing to the shift of coherent zone
-
-         do i = 1, ncoz
+         ! compute spectrum (direct shifted copy with phase sign, avoiding cshift heap temps)
+         block
+            integer :: ii_s, jj_s
+            real(kind=8) :: sgn_ij
             do j = 1, ncoz
-               cft(i,j) = (-1.)**(i+j) * cft(i,j)
+               jj_s = mod(j - 1 + ish, ncoz) + 1
+               do i = 1, ncoz
+                  ii_s = mod(i - 1 + ish, ncoz) + 1
+                  sgn_ij = merge(1.d0, -1.d0, iand(i + j, 1) == 0)
+                  uxft(i,j) = cmplx(sgn_ij * cft(ii_s, jj_s))
+               enddo
             enddo
-         enddo
-
-         uxft = cft
+         end block
 
          ! to avoid discontinuities at boundaries of coherent zone apply Tukey window to v-component
 
@@ -1102,20 +1234,18 @@ subroutine SWQCUFT ( uxft, uyft, dep2, ux2, uy2, cft, rft, sft, wft, wsave, &
          call cfft2f ( ncoz, ncoz, ncoz, cft, wsave, lensav, wft, lenwft, ierr )
          if ( ierr /= 0 ) exit swqcuft_flow
 
-         ! compute spectrum
-
-         cft = cshift(cft, shift=ish, dim=2 )
-         cft = cshift(cft, shift=ish, dim=1 )
-
-         ! the phase of spectrum is altered owing to the shift of coherent zone
-
-         do i = 1, ncoz
+         block
+            integer :: ii_s, jj_s
+            real(kind=8) :: sgn_ij
             do j = 1, ncoz
-               cft(i,j) = (-1.)**(i+j) * cft(i,j)
+               jj_s = mod(j - 1 + ish, ncoz) + 1
+               do i = 1, ncoz
+                  ii_s = mod(i - 1 + ish, ncoz) + 1
+                  sgn_ij = merge(1.d0, -1.d0, iand(i + j, 1) == 0)
+                  uyft(i,j) = cmplx(sgn_ij * cft(ii_s, jj_s))
+               enddo
             enddo
-         enddo
-
-         uyft = cft
+         end block
 
       endif
 
@@ -1260,6 +1390,8 @@ subroutine QCSOURCE (imatra, imatda, iter, ac2, dep2, ux2, uy2, swpdir, ix, iy, 
    real, dimension(mkyc,mkxc)   :: dwdx ! x-derivative of Wigner distribution
    real, dimension(mkyc,mkxc)   :: dwdy ! y-derivative of Wigner distribution
    real, dimension(mkyc,mkxc,5) :: W ! the Wigner distribution in wave number space
+   integer, dimension(mkyc,mkxc) :: ikm_c ! center-point frequency bin index shared with SWQCSCAT
+   real, dimension(mkyc,mkxc)    :: wf2_c ! center-point frequency weight shared with SWQCSCAT
 
 !   Structure
 !
@@ -1360,16 +1492,19 @@ subroutine QCSOURCE (imatra, imatda, iter, ac2, dep2, ux2, uy2, swpdir, ix, iy, 
 
          if ( OPTG /= 5 ) then
             ! structured mesh
-            call SWQCWIG ( W, dwdx, dwdy, ac2, dep2, rdx, rdy, spcdir, spcsig, qc_kc(1:5), PROPSL )
+            call SWQCWIG ( W, dwdx, dwdy, ac2, dep2, rdx, rdy, spcdir, spcsig, qc_kc(1:5), PROPSL, &
+               ikm_c, wf2_c )
+            ! ... and finally, compute the scatterer (reusing center dispersion weights)
+            call SWQCSCAT ( memqcm, W(1,1,1), dwdx, dwdy, fft_workspace%sigft, fft_workspace%cgft, &
+               fft_workspace%uxft, fft_workspace%uyft, dep2, kwave, cgo, spcdir, spcsig , IGP, &
+               ikm_c, wf2_c )
          else
             ! unstructured mesh
             call SwanGradWig ( W, dwdx, dwdy, ac2, dep2, spcdir, spcsig , IGP)
-         endif
-
-         ! ... and finally, compute the scatterer
-
-         call SWQCSCAT ( memqcm, W(1,1,1), dwdx, dwdy, fft_workspace%sigft, fft_workspace%cgft, &
+            ! ... and finally, compute the scatterer
+            call SWQCSCAT ( memqcm, W(1,1,1), dwdx, dwdy, fft_workspace%sigft, fft_workspace%cgft, &
                fft_workspace%uxft, fft_workspace%uyft, dep2, kwave, cgo, spcdir, spcsig , IGP)
+         endif
 
       endif
 
@@ -1382,7 +1517,8 @@ subroutine QCSOURCE (imatra, imatda, iter, ac2, dep2, ux2, uy2, swpdir, ix, iy, 
 
 end subroutine QCSOURCE
 
-subroutine SWQCWIG ( W, dwdx, dwdy, ac2, dep2, rdx, rdy, spcdir, spcsig, kc5, PROPSL )
+subroutine SWQCWIG ( W, dwdx, dwdy, ac2, dep2, rdx, rdy, spcdir, spcsig, kc5, PROPSL, &
+   ikm_out, wf2_out )
 
 !   --|-----------------------------------------------------------|--
 !     | Delft University of Technology                            |
@@ -1458,6 +1594,8 @@ subroutine SWQCWIG ( W, dwdx, dwdy, ac2, dep2, rdx, rdy, spcdir, spcsig, kc5, PR
                                                         ! (*,6): sine^2 of spectral directions
    real, dimension(MSC), intent(in)           :: spcsig ! relative frequency bins
    real, dimension(mkyc,mkxc,5), intent(out)  :: W ! the Wigner distribution in wave number space
+   integer, dimension(mkyc,mkxc), intent(out), optional :: ikm_out ! center frequency index for SWQCSCAT
+   real, dimension(mkyc,mkxc), intent(out), optional    :: wf2_out ! center frequency weight for SWQCSCAT
 
 !   Local variables
 
@@ -1483,6 +1621,14 @@ subroutine SWQCWIG ( W, dwdx, dwdy, ac2, dep2, rdx, rdy, spcdir, spcsig, kc5, PR
    real          :: wj2 ! second weight factor for distance in theta-direction
 
    logical       :: outsid ! indicates if interpolated value is/is not in grid
+   integer       :: nic, ik_v
+   real          :: inv_sig1, inv_frintf, msc_m1, dp_prev
+   real          :: sig_b(2), k_b(2), cg_b(2), k_lo, k_hi, kd_v, cg_fac
+   real(kind=8)  :: e2m
+   logical       :: want_center, same_dp
+   integer, dimension(mkyc,mkxc) :: ik_cache
+   real, dimension(mkyc,mkxc)    :: wi2_cache, jac_cache
+   logical, dimension(mkyc,mkxc) :: in_cache
 
 !   Structure
 !
@@ -1493,8 +1639,17 @@ subroutine SWQCWIG ( W, dwdx, dwdy, ac2, dep2, rdx, rdy, spcdir, spcsig, kc5, PR
    if (ltrace) call strace (ient,'SWQCWIG')
 
    ! first, transform action density to Wigner distribution in wave number space ...
+   ! BSBT (PROPSL == 1) only reads stencil points 1..3; skip unused 4..5.
+   nic = merge(3, 5, PROPSL == 1)
+   want_center = present(ikm_out) .and. present(wf2_out)
+   inv_sig1 = 1. / spcsig(1)
+   inv_frintf = 1. / FRINTF
+   msc_m1 = real(MSC - 1)
+   sig_b(1) = spcsig(1)
+   sig_b(2) = spcsig(MSC)
+   dp_prev = -1.
 
-   do ic = 1, 5 ! central differences with 5-point stencil
+   do ic = 1, nic ! central differences with 5-point stencil (3-point for BSBT)
 
       indx = kc5(ic)
 
@@ -1502,77 +1657,119 @@ subroutine SWQCWIG ( W, dwdx, dwdy, ac2, dep2, rdx, rdy, spcdir, spcsig, kc5, PR
 
       if ( dp > DEPMIN .and. indx > 1 ) then
 
-         do ikx = 1, mkxc
-            do iky = 1, mkyc
+         same_dp = (ic > 1 .and. dp_prev > DEPMIN .and. abs(dp - dp_prev) == 0.)
 
-               outsid = .false.
+         if ( .not. same_dp ) then
+            call KSCIP1 ( 2, sig_b, dp, k_b, cg_b )
+            k_lo = k_b(1) * (1. - 1.e-4)
+            k_hi = k_b(2) * (1. + 1.e-4)
 
-               ! calculate absolute wave number, frequency, direction and group velocity in wave number space
-
-               k   = sqrt( kx(ikx)**2 + ky(iky)**2 )
-               if ( k > 0. ) then
-                  sig = sqrt( k * GRAV * tanh(k*dp) )
-                  dir = atan2 ( ky(iky), kx(ikx) )
-                  cg  = ( sig / k ) * 0.5 * ( 1. + 2.*k*dp / ( sinh(2.*k*dp) ) )
-               else
-                  k   = 1.
-                  sig = spcsig(1)
-                  dir = spcdir(1,1)
-                  cg  = 0.
-                  outsid = .true.
-               endif
-
-               ! interpolate action density to given frequency and direction
-
-               ikb = log( sig/spcsig(1) ) / FRINTF ! frequencies are logarithmically distributed
-
-               if ( ikb < 0. ) then
-                  outsid = .true.
-               else if ( ikb > real(MSC-1) ) then
-                  outsid = .true.
-               else if ( .not. ikb /= real(MSC-1) ) then
-                  ik  = MSC - 1
-                  wi2 = 1.
-               else
-                  ik  = int(ikb)
-                  wi2 = ikb - real(ik)
-                  ik  = ik + 1
-               endif
-
-               jkb = ( dir - spcdir(1,1) ) / DDIR
-
-               if ( jkb < 0. ) then
-                  outsid = .true.
-               else if ( jkb > real(MDC-1) ) then
-                  outsid = .true.
-               else if ( .not. jkb /= real(MDC-1) ) then
-                  jk  = MDC - 1
-                  wj2 = 1.
-               else
-                  jk  = int(jkb)
-                  wj2 = jkb - real(jk)
-                  jk  = jk + 1
-               endif
-
-               if ( outsid ) then
-                  ctb = 0.
-               else
-                  wi1 = 1.- wi2
-                  wj1 = 1.- wj2
-                  ctb = wi1*wj1*ac2(jk,ik,indx) + wi1*wj2*ac2(jk+1,ik,indx) + wi2*wj1*ac2(jk,ik+1, &
-                        indx) + wi2*wj2*ac2(jk+1,ik+1,indx)
-               endif
-
-               ! multiply with the Jacobian
-
-               W(iky,ikx,ic) = ctb * cg / k
-
+            do ikx = 1, mkxc
+               do iky = 1, mkyc
+                  k = qc_k(iky,ikx)
+                  if ( .not. qc_kpos(iky,ikx) ) then
+                     in_cache(iky,ikx) = .false.
+                     if ( ic == 1 .and. want_center ) then
+                        ikm_out(iky,ikx) = 1
+                        wf2_out(iky,ikx) = 0.
+                     endif
+                     W(iky,ikx,ic) = 0.
+                  else if ( k < k_lo ) then
+                     in_cache(iky,ikx) = .false.
+                     if ( ic == 1 .and. want_center ) then
+                        ikm_out(iky,ikx) = 1
+                        wf2_out(iky,ikx) = 0.
+                     endif
+                     W(iky,ikx,ic) = 0.
+                  else if ( k > k_hi ) then
+                     in_cache(iky,ikx) = .false.
+                     if ( ic == 1 .and. want_center ) then
+                        ikm_out(iky,ikx) = MSC - 1
+                        wf2_out(iky,ikx) = 1.
+                     endif
+                     W(iky,ikx,ic) = 0.
+                  else
+                     kd_v = k * dp
+                     if ( kd_v >= 10. ) then
+                        sig = sqrt( k * GRAV )
+                        cg_fac = 0.5
+                     else
+                        e2m = exp( -2.d0 * dble(kd_v) )
+                        sig = sqrt( k * GRAV * real((1.d0 - e2m) / (1.d0 + e2m)) )
+                        cg_fac = 0.5 * real(1.d0 + 4.d0 * dble(kd_v) * e2m / (1.d0 - e2m * e2m))
+                     endif
+                     ikb = log( sig * inv_sig1 ) * inv_frintf
+                     if ( ic == 1 .and. want_center ) then
+                        if ( ikb < 0. ) then
+                           ikm_out(iky,ikx) = 1
+                           wf2_out(iky,ikx) = 0.
+                        else if ( .not. ikb < msc_m1 ) then
+                           ikm_out(iky,ikx) = MSC - 1
+                           wf2_out(iky,ikx) = 1.
+                        else
+                           ik_v = int(ikb)
+                           wf2_out(iky,ikx) = ikb - real(ik_v)
+                           ikm_out(iky,ikx) = ik_v + 1
+                        endif
+                     endif
+                     if ( .not. qc_dir_ok(iky,ikx) .or. ikb < 0. .or. ikb > msc_m1 ) then
+                        in_cache(iky,ikx) = .false.
+                        W(iky,ikx,ic) = 0.
+                     else
+                        if ( .not. ikb /= msc_m1 ) then
+                           ik  = MSC - 1
+                           wi2 = 1.
+                        else
+                           ik  = int(ikb)
+                           wi2 = ikb - real(ik)
+                           ik  = ik + 1
+                        endif
+                        wi1 = 1. - wi2
+                        jk  = qc_jk(iky,ikx)
+                        wj1 = qc_wj1(iky,ikx)
+                        wj2 = qc_wj2(iky,ikx)
+                        ctb = wi1*wj1*ac2(jk,ik,indx) + wi1*wj2*ac2(jk+1,ik,indx) + &
+                              wi2*wj1*ac2(jk,ik+1,indx) + wi2*wj2*ac2(jk+1,ik+1,indx)
+                        cg = ( sig / k ) * cg_fac
+                        in_cache(iky,ikx)  = .true.
+                        ik_cache(iky,ikx)  = ik
+                        wi2_cache(iky,ikx) = wi2
+                        jac_cache(iky,ikx) = cg / k
+                        W(iky,ikx,ic) = ctb * jac_cache(iky,ikx)
+                     endif
+                  endif
+               enddo
             enddo
-         enddo
+            dp_prev = dp
+         else
+            ! Reuse exact dispersion and frequency-interpolation cache from the
+            ! previous stencil point with identical water depth.
+            do ikx = 1, mkxc
+               do iky = 1, mkyc
+                  if ( in_cache(iky,ikx) ) then
+                     ik  = ik_cache(iky,ikx)
+                     wi2 = wi2_cache(iky,ikx)
+                     wi1 = 1. - wi2
+                     jk  = qc_jk(iky,ikx)
+                     wj1 = qc_wj1(iky,ikx)
+                     wj2 = qc_wj2(iky,ikx)
+                     ctb = wi1*wj1*ac2(jk,ik,indx) + wi1*wj2*ac2(jk+1,ik,indx) + &
+                           wi2*wj1*ac2(jk,ik+1,indx) + wi2*wj2*ac2(jk+1,ik+1,indx)
+                     W(iky,ikx,ic) = ctb * jac_cache(iky,ikx)
+                  else
+                     W(iky,ikx,ic) = 0.
+                  endif
+               enddo
+            enddo
+         endif
 
       else
 
          W(:,:,ic) = 0.
+         if ( ic == 1 .and. want_center ) then
+            ikm_out = 1
+            wf2_out = 0.
+         endif
 
       endif
 
@@ -2030,7 +2227,8 @@ subroutine SwanGradWig ( W, dwdx, dwdy, ac2, dep2, spcdir, spcsig ,IGP)
 
 end subroutine SwanGradWig
 
-subroutine SWQCSCAT ( memqcm, W, dwdx, dwdy, sigft, cgft, uxft, uyft, dep2, kwave, cgo, spcdir, spcsig ,IGP)
+subroutine SWQCSCAT ( memqcm, W, dwdx, dwdy, sigft, cgft, uxft, uyft, dep2, kwave, cgo, spcdir, spcsig ,IGP, &
+   ikm_in, wf2_in)
 
 !   --|-----------------------------------------------------------|--
 !     | Delft University of Technology                            |
@@ -2079,6 +2277,7 @@ subroutine SWQCSCAT ( memqcm, W, dwdx, dwdy, sigft, cgft, uxft, uyft, dep2, kwav
 
    use swan_diagnostics_level
    USE swan_stencil, ONLY: MICMAX
+   use swan_physics_selection, only: ICUR
    use swan_physical_settings
    use swan_computational_grid
    use swan_spectral_grid
@@ -2107,6 +2306,8 @@ subroutine SWQCSCAT ( memqcm, W, dwdx, dwdy, sigft, cgft, uxft, uyft, dep2, kwav
    complex, dimension(ncoz,ncoz)    , intent(in) :: uxft ! u-component of Fourier-transformed modulation of ambient current
    complex, dimension(ncoz,ncoz)    , intent(in) :: uyft ! v-component of Fourier-transformed modulation of ambient current
    real   , dimension(mkyc,mkxc)    , intent(in) :: W ! the Wigner distribution in wave number space
+   integer, dimension(mkyc,mkxc), intent(in), optional :: ikm_in ! precomputed frequency bin index from SWQCWIG
+   real, dimension(mkyc,mkxc), intent(in), optional    :: wf2_in ! precomputed frequency weight from SWQCWIG
 
 !   Local variables
 
@@ -2162,197 +2363,312 @@ subroutine SWQCSCAT ( memqcm, W, dwdx, dwdy, sigft, cgft, uxft, uyft, dep2, kwav
 
    ish = ncoz/2
 
-   do ikx = 1, mkxc
-
-      kxl = kx(ikx)
-
-      do iky = 1, mkyc
-
-         kyl = ky(iky)
-
-         k = sqrt( kxl*kxl + kyl*kyl )
-
-         if ( k > 0. ) then
-            sig = sqrt( k * GRAV * tanh(k*dp) )
-         else
-            k   = 1.
-            sig = spcsig(1)
-         endif
-
-         ikb = log( sig/spcsig(1) ) / FRINTF ! frequencies are logarithmically distributed
-
-         if ( ikb < 0. ) then
-            ikm = 1
-            wf2 = 0.
-         else if ( .not. ikb < real(MSC-1) ) then
-            ikm = MSC - 1
-            wf2 = 1.
-         else
-            ikm = int(ikb)
-            wf2 = ikb - real(ikm)
-            ikm = ikm + 1
-         endif
-
-         wf1 = 1. - wf2
-
-         cg = wf1 * cgft(ish+1,ish+1,ikm) + wf2 * cgft(ish+1,ish+1,ikm+1)
-
-         u  = uxft(ish+1,ish+1)
-         v  = uyft(ish+1,ish+1)
-
-         cax = cg * kxl / k + real(u)
-         cay = cg * kyl / k + real(v)
-
-         ctb = cax * dwdx(iky,ikx) + cay * dwdy(iky,ikx)
-
-         ! sum in the negative direction of kx and ky
-
-         do ik = 0, min(ikx-1,ish-1)
-            do jk = 0, min(iky-1,ish-1)
-
-               sig = wf1 * sigft(ish+1+ik,ish+1+jk,ikm) + wf2 * sigft(ish+1+ik,ish+1+jk,ikm+1)
-               cg  = wf1 * cgft (ish+1+ik,ish+1+jk,ikm) + wf2 * cgft (ish+1+ik,ish+1+jk,ikm+1)
-
-               u   = uxft(ish+1+ik,ish+1+jk)
-               v   = uyft(ish+1+ik,ish+1+jk)
-
-               cax = cg * kxl / k + real(u)
-               cay = cg * kyl / k + real(v)
-
-               ctb = ctb + 2. * ( sig + kxl*AIMAG(u) + kyl*AIMAG(v) ) * W(iky-jk, &
-                     ikx-ik) - cax * dwdx(iky-jk,ikx-ik) - cay * dwdy(iky-jk,ikx-ik)
-
-            enddo
-         enddo
-
-         ! sum in the positive direction of kx and ky
-
-         do ik = 0, min(mkxc-ikx,ish-1)
-            do jk = 0, min(mkyc-iky,ish-1)
-
-               sig = wf1 * sigft(ish+1+ik,ish+1+jk,ikm) + wf2 * sigft(ish+1+ik,ish+1+jk,ikm+1)
-               cg  = wf1 * cgft (ish+1+ik,ish+1+jk,ikm) + wf2 * cgft (ish+1+ik,ish+1+jk,ikm+1)
-
-               u   = uxft(ish+1+ik,ish+1+jk)
-               v   = uyft(ish+1+ik,ish+1+jk)
-
-               cax = cg * kxl / k + real(u)
-               cay = cg * kyl / k + real(v)
-
-               ctb = ctb - 2. * ( sig + kxl*AIMAG(u) + kyl*AIMAG(v) ) * W(iky+jk, &
-                     ikx+ik) - cax * dwdx(iky+jk,ikx+ik) - cay * dwdy(iky+jk,ikx+ik)
-
-            enddo
-         enddo
-
-         ! sum in the negative direction of kx and in the positive direction of ky
-
-         do ik = 1, min(ikx-1,ish-1)
-            do jk = 1, min(mkyc-iky,ish-1)
-
-               sig = wf1 * sigft(ish+1+ik,ish+1-jk,ikm) + wf2 * sigft(ish+1+ik,ish+1-jk,ikm+1)
-               cg  = wf1 * cgft (ish+1+ik,ish+1-jk,ikm) + wf2 * cgft (ish+1+ik,ish+1-jk,ikm+1)
-
-               u   = uxft(ish+1+ik,ish+1-jk)
-               v   = uyft(ish+1+ik,ish+1-jk)
-
-               cax = cg * kxl / k + real(u)
-               cay = cg * kyl / k + real(v)
-
-               ctb = ctb + 2. * ( sig + kxl*AIMAG(u) + kyl*AIMAG(v) ) * W(iky+jk, &
-                     ikx-ik) - cax * dwdx(iky+jk,ikx-ik) - cay * dwdy(iky+jk,ikx-ik)
-
-            enddo
-         enddo
-
-         ! sum in the positive direction of kx and in the negative direction of ky
-
-         do ik = 1, min(mkxc-ikx,ish-1)
-            do jk = 1, min(iky-1,ish-1)
-
-               sig = wf1 * sigft(ish+1+ik,ish+1-jk,ikm) + wf2 * sigft(ish+1+ik,ish+1-jk,ikm+1)
-               cg  = wf1 * cgft (ish+1+ik,ish+1-jk,ikm) + wf2 * cgft (ish+1+ik,ish+1-jk,ikm+1)
-
-               u   = uxft(ish+1+ik,ish+1-jk)
-               v   = uyft(ish+1+ik,ish+1-jk)
-
-               cax = cg * kxl / k + real(u)
-               cay = cg * kyl / k + real(v)
-
-               ctb = ctb - 2. * ( sig + kxl*AIMAG(u) + kyl*AIMAG(v) ) * W(iky-jk, &
-                     ikx+ik) - cax * dwdx(iky-jk,ikx+ik) - cay * dwdy(iky-jk,ikx+ik)
-
-            enddo
-         enddo
-
-         ! store the total source term
-
-         arr(iky,ikx) = ctb
-
-      enddo
-
-   enddo
-
-   ! transform the scatterer back to frequency-direction space
-
+   ! Only the <= 4*MSC*MDC wavenumber cells touched by the bilinear
+   ! back-transform below ever contribute to memqcm. Collect those unique
+   ! active cells first and run the combined-quadrant SIMD convolution
+   ! strictly over them (typically <10% of the full mkyc x mkxc grid).
    dkx = ( kx(mkxc) - kx(1) ) / float(mkxc-1)
    dky = ( ky(mkyc) - ky(1) ) / float(mkyc-1)
 
-   do is = 1, MSC
-      do id = 1, MDC
+   block
+      real :: W_pad(1 - ish:mkyc + ish, 1 - ish:mkxc + ish)
+      real :: dx_pad(1 - ish:mkyc + ish, 1 - ish:mkxc + ish)
+      real :: dy_pad(1 - ish:mkyc + ish, 1 - ish:mkxc + ish)
+      real :: s_t(MSC, ncoz, ncoz), c_t(MSC, ncoz, ncoz)
+      logical :: nz_q(ncoz, ncoz)
+      logical :: need_cell(mkyc, mkxc)
+      integer :: bt_ik(MDC, MSC), bt_jk(MDC, MSC)
+      real    :: bt_wi2(MDC, MSC), bt_wj2(MDC, MSC)
+      logical :: bt_out(MDC, MSC)
+      integer :: act_y(min(4 * MSC * MDC, mkyc * mkxc))
+      integer :: act_x(min(4 * MSC * MDC, mkyc * mkxc))
+      integer :: act_im(min(4 * MSC * MDC, mkyc * mkxc))
+      real    :: act_wf1(min(4 * MSC * MDC, mkyc * mkxc))
+      real    :: act_wf2(min(4 * MSC * MDC, mkyc * mkxc))
+      real    :: act_khx(min(4 * MSC * MDC, mkyc * mkxc))
+      real    :: act_khy(min(4 * MSC * MDC, mkyc * mkxc))
+      real    :: act_kx(min(4 * MSC * MDC, mkyc * mkxc))
+      real    :: act_ky(min(4 * MSC * MDC, mkyc * mkxc))
+      real    :: act_arr(min(4 * MSC * MDC, mkyc * mkxc))
+      real :: inv_sig1, inv_frintf, msc_m1, kd_v
+      real :: ur, vr, ui, vi, w_diff, dx_sum, dy_sum, s_val, c_val
+      real :: sig_b(2), k_b(2), cg_b(2), k_lo, k_hi
+      real(kind=8) :: e2m
+      integer :: i1, j1, im_y, n_act, p, ay, ax
+      logical :: has_cur, have_pre
 
-         ! for each frequency and direction compute the corresponding wave number vector ...
+      has_cur  = (ICUR /= 0)
+      have_pre = present(ikm_in) .and. present(wf2_in)
+      need_cell = .false.
 
-         kxl = kwave(is,1) * spcdir(id,2)
-         kyl = kwave(is,1) * spcdir(id,3)
-
-         ! ... and subsequently the corresponding interpolation factors
-
-         ikb = ( kxl - kx(1) ) / dkx
-         jkb = ( kyl - ky(1) ) / dky
-
-         outsid = .false.
-
-         if ( ikb < 0. ) then
-            outsid = .true.
-         else if ( ikb > real(mkxc-1) ) then
-            outsid = .true.
-         else if ( .not. ikb /= real(mkxc-1) ) then
-            ik  = mkxc - 1
-            wi2 = 1.
-         else
-            ik  = int(ikb)
-            wi2 = ikb - real(ik)
-            ik  = ik + 1
-         endif
-
-         if ( jkb < 0. ) then
-            outsid = .true.
-         else if ( jkb > real(mkyc-1) ) then
-            outsid = .true.
-         else if ( .not. jkb /= real(mkyc-1) ) then
-            jk  = mkyc - 1
-            wj2 = 1.
-         else
-            jk  = int(jkb)
-            wj2 = jkb - real(jk)
-            jk  = jk + 1
-         endif
-
-         if ( outsid ) then
-            ctb = 0.
-         else
-            wi1 = 1.- wi2
-            wj1 = 1.- wj2
-            ctb = wi1*wj1*arr(jk,ik) + wi1*wj2*arr(jk+1,ik) + wi2*wj1*arr(jk,ik+1) + wi2*wj2*arr(jk+1,ik+1)
-         endif
-
-         ! multiply with the inverse of Jacobian
-
-         memqcm(id,is,IGP) = ctb * kwave(is,1) / cgo(is,1)
-
+      do is = 1, MSC
+         do id = 1, MDC
+            kxl = kwave(is,1) * spcdir(id,2)
+            kyl = kwave(is,1) * spcdir(id,3)
+            ikb = ( kxl - kx(1) ) / dkx
+            jkb = ( kyl - ky(1) ) / dky
+            outsid = .false.
+            if ( ikb < 0. ) then
+               outsid = .true.
+            else if ( ikb > real(mkxc-1) ) then
+               outsid = .true.
+            else if ( .not. ikb /= real(mkxc-1) ) then
+               ik  = mkxc - 1
+               wi2 = 1.
+            else
+               ik  = int(ikb)
+               wi2 = ikb - real(ik)
+               ik  = ik + 1
+            endif
+            if ( jkb < 0. ) then
+               outsid = .true.
+            else if ( jkb > real(mkyc-1) ) then
+               outsid = .true.
+            else if ( .not. jkb /= real(mkyc-1) ) then
+               jk  = mkyc - 1
+               wj2 = 1.
+            else
+               jk  = int(jkb)
+               wj2 = jkb - real(jk)
+               jk  = jk + 1
+            endif
+            bt_out(id, is) = outsid
+            if ( .not. outsid ) then
+               bt_ik(id, is)  = ik
+               bt_jk(id, is)  = jk
+               bt_wi2(id, is) = wi2
+               bt_wj2(id, is) = wj2
+               need_cell(jk,     ik    ) = .true.
+               need_cell(jk + 1, ik    ) = .true.
+               need_cell(jk,     ik + 1) = .true.
+               need_cell(jk + 1, ik + 1) = .true.
+            endif
+         enddo
       enddo
-   enddo
+
+      n_act = count(need_cell)
+      if ( n_act == 0 ) return
+
+      p = 0
+      do ikx = 1, mkxc
+         do iky = 1, mkyc
+            if ( need_cell(iky, ikx) ) then
+               p = p + 1
+               act_y(p)   = iky
+               act_x(p)   = ikx
+               act_khx(p) = qc_khatx(iky, ikx)
+               act_khy(p) = qc_khaty(iky, ikx)
+               act_kx(p)  = kx(ikx)
+               act_ky(p)  = ky(iky)
+            endif
+         enddo
+      enddo
+
+      if ( have_pre ) then
+         do p = 1, n_act
+            act_im(p)  = ikm_in(act_y(p), act_x(p))
+            act_wf2(p) = wf2_in(act_y(p), act_x(p))
+            act_wf1(p) = 1. - act_wf2(p)
+         enddo
+      else
+         inv_sig1   = 1. / spcsig(1)
+         inv_frintf = 1. / FRINTF
+         msc_m1     = real(MSC - 1)
+         sig_b(1)   = spcsig(1)
+         sig_b(2)   = spcsig(MSC)
+         call KSCIP1 ( 2, sig_b, dp, k_b, cg_b )
+         k_lo = k_b(1) * (1. - 1.e-4)
+         k_hi = k_b(2) * (1. + 1.e-4)
+         do p = 1, n_act
+            ay = act_y(p); ax = act_x(p)
+            k  = qc_k(ay, ax)
+            if ( .not. qc_kpos(ay, ax) .or. k < k_lo ) then
+               act_im(p)  = 1
+               act_wf2(p) = 0.
+            else if ( k > k_hi ) then
+               act_im(p)  = MSC - 1
+               act_wf2(p) = 1.
+            else
+               kd_v = k * dp
+               if ( kd_v >= 10. ) then
+                  sig = sqrt( k * GRAV )
+               else
+                  e2m = exp( -2.d0 * dble(kd_v) )
+                  sig = sqrt( k * GRAV * real((1.d0 - e2m) / (1.d0 + e2m)) )
+               endif
+               ikb = log( sig * inv_sig1 ) * inv_frintf
+               if ( ikb < 0. ) then
+                  act_im(p)  = 1
+                  act_wf2(p) = 0.
+               else if ( .not. ikb < msc_m1 ) then
+                  act_im(p)  = MSC - 1
+                  act_wf2(p) = 1.
+               else
+                  ikm        = int(ikb)
+                  act_wf2(p) = ikb - real(ikm)
+                  act_im(p)  = ikm + 1
+               endif
+            endif
+            act_wf1(p) = 1. - act_wf2(p)
+         enddo
+      endif
+
+      W_pad  = 0.
+      dx_pad = 0.
+      dy_pad = 0.
+      W_pad (1:mkyc, 1:mkxc) = W   (1:mkyc, 1:mkxc)
+      dx_pad(1:mkyc, 1:mkxc) = dwdx(1:mkyc, 1:mkxc)
+      dy_pad(1:mkyc, 1:mkxc) = dwdy(1:mkyc, 1:mkxc)
+
+      do j1 = 1, ncoz
+         do i1 = 1, ncoz
+            s_t(1:MSC, i1, j1) = sigft(i1, j1, 1:MSC)
+            c_t(1:MSC, i1, j1) = cgft (i1, j1, 1:MSC)
+            if ( has_cur ) then
+               nz_q(i1, j1) = any(s_t(:, i1, j1) /= 0.) .or. any(c_t(:, i1, j1) /= 0.) .or. &
+                  uxft(i1, j1) /= (0., 0.) .or. uyft(i1, j1) /= (0., 0.)
+            else
+               nz_q(i1, j1) = any(s_t(:, i1, j1) /= 0.) .or. any(c_t(:, i1, j1) /= 0.)
+            endif
+         enddo
+      enddo
+
+      if ( .not. has_cur ) then
+         if ( nz_q(ish + 1, ish + 1) ) then
+            !$OMP SIMD PRIVATE(im_y, c_val, ay, ax)
+            do p = 1, n_act
+               ay = act_y(p); ax = act_x(p)
+               im_y  = act_im(p)
+               c_val = act_wf1(p) * c_t(im_y, ish + 1, ish + 1) + act_wf2(p) * c_t(im_y + 1, ish + 1, ish + 1)
+               act_arr(p) = -c_val * (act_khx(p) * dwdx(ay, ax) + act_khy(p) * dwdy(ay, ax))
+            enddo
+         else
+            act_arr = 0.
+         endif
+
+         do ik = 0, ish - 1
+            i1 = ish + 1 + ik
+            do jk = 0, ish - 1
+               if ( ik == 0 .and. jk == 0 ) cycle
+               j1 = ish + 1 + jk
+               if ( .not. nz_q(i1, j1) ) cycle
+               !$OMP SIMD PRIVATE(im_y, s_val, c_val, ay, ax, w_diff, dx_sum, dy_sum)
+               do p = 1, n_act
+                  ay = act_y(p); ax = act_x(p)
+                  im_y   = act_im(p)
+                  s_val  = act_wf1(p) * s_t(im_y, i1, j1) + act_wf2(p) * s_t(im_y + 1, i1, j1)
+                  c_val  = act_wf1(p) * c_t(im_y, i1, j1) + act_wf2(p) * c_t(im_y + 1, i1, j1)
+                  w_diff = W_pad (ay - jk, ax - ik) - W_pad (ay + jk, ax + ik)
+                  dx_sum = dx_pad(ay - jk, ax - ik) + dx_pad(ay + jk, ax + ik)
+                  dy_sum = dy_pad(ay - jk, ax - ik) + dy_pad(ay + jk, ax + ik)
+                  act_arr(p) = act_arr(p) + 2. * s_val * w_diff - &
+                     c_val * (act_khx(p) * dx_sum + act_khy(p) * dy_sum)
+               enddo
+            enddo
+         enddo
+
+         do ik = 1, ish - 1
+            i1 = ish + 1 + ik
+            do jk = 1, ish - 1
+               j1 = ish + 1 - jk
+               if ( .not. nz_q(i1, j1) ) cycle
+               !$OMP SIMD PRIVATE(im_y, s_val, c_val, ay, ax, w_diff, dx_sum, dy_sum)
+               do p = 1, n_act
+                  ay = act_y(p); ax = act_x(p)
+                  im_y   = act_im(p)
+                  s_val  = act_wf1(p) * s_t(im_y, i1, j1) + act_wf2(p) * s_t(im_y + 1, i1, j1)
+                  c_val  = act_wf1(p) * c_t(im_y, i1, j1) + act_wf2(p) * c_t(im_y + 1, i1, j1)
+                  w_diff = W_pad (ay + jk, ax - ik) - W_pad (ay - jk, ax + ik)
+                  dx_sum = dx_pad(ay + jk, ax - ik) + dx_pad(ay - jk, ax + ik)
+                  dy_sum = dy_pad(ay + jk, ax - ik) + dy_pad(ay - jk, ax + ik)
+                  act_arr(p) = act_arr(p) + 2. * s_val * w_diff - &
+                     c_val * (act_khx(p) * dx_sum + act_khy(p) * dy_sum)
+               enddo
+            enddo
+         enddo
+      else
+         ur = real(uxft(ish + 1, ish + 1))
+         vr = real(uyft(ish + 1, ish + 1))
+         !$OMP SIMD PRIVATE(im_y, c_val, ay, ax)
+         do p = 1, n_act
+            ay = act_y(p); ax = act_x(p)
+            im_y  = act_im(p)
+            c_val = act_wf1(p) * c_t(im_y, ish + 1, ish + 1) + act_wf2(p) * c_t(im_y + 1, ish + 1, ish + 1)
+            act_arr(p) = -(c_val * act_khx(p) + ur) * dwdx(ay, ax) - &
+               (c_val * act_khy(p) + vr) * dwdy(ay, ax)
+         enddo
+
+         do ik = 0, ish - 1
+            i1 = ish + 1 + ik
+            do jk = 0, ish - 1
+               if ( ik == 0 .and. jk == 0 ) cycle
+               j1 = ish + 1 + jk
+               if ( .not. nz_q(i1, j1) ) cycle
+               ur = real(uxft(i1, j1));  ui = aimag(uxft(i1, j1))
+               vr = real(uyft(i1, j1));  vi = aimag(uyft(i1, j1))
+               !$OMP SIMD PRIVATE(im_y, s_val, c_val, ay, ax, w_diff, dx_sum, dy_sum)
+               do p = 1, n_act
+                  ay = act_y(p); ax = act_x(p)
+                  im_y   = act_im(p)
+                  s_val  = act_wf1(p) * s_t(im_y, i1, j1) + act_wf2(p) * s_t(im_y + 1, i1, j1)
+                  c_val  = act_wf1(p) * c_t(im_y, i1, j1) + act_wf2(p) * c_t(im_y + 1, i1, j1)
+                  w_diff = W_pad (ay - jk, ax - ik) - W_pad (ay + jk, ax + ik)
+                  dx_sum = dx_pad(ay - jk, ax - ik) + dx_pad(ay + jk, ax + ik)
+                  dy_sum = dy_pad(ay - jk, ax - ik) + dy_pad(ay + jk, ax + ik)
+                  act_arr(p) = act_arr(p) + &
+                     2. * (s_val + act_kx(p) * ui + act_ky(p) * vi) * w_diff - &
+                     (c_val * act_khx(p) + ur) * dx_sum - &
+                     (c_val * act_khy(p) + vr) * dy_sum
+               enddo
+            enddo
+         enddo
+
+         do ik = 1, ish - 1
+            i1 = ish + 1 + ik
+            do jk = 1, ish - 1
+               j1 = ish + 1 - jk
+               if ( .not. nz_q(i1, j1) ) cycle
+               ur = real(uxft(i1, j1));  ui = aimag(uxft(i1, j1))
+               vr = real(uyft(i1, j1));  vi = aimag(uyft(i1, j1))
+               !$OMP SIMD PRIVATE(im_y, s_val, c_val, ay, ax, w_diff, dx_sum, dy_sum)
+               do p = 1, n_act
+                  ay = act_y(p); ax = act_x(p)
+                  im_y   = act_im(p)
+                  s_val  = act_wf1(p) * s_t(im_y, i1, j1) + act_wf2(p) * s_t(im_y + 1, i1, j1)
+                  c_val  = act_wf1(p) * c_t(im_y, i1, j1) + act_wf2(p) * c_t(im_y + 1, i1, j1)
+                  w_diff = W_pad (ay + jk, ax - ik) - W_pad (ay - jk, ax + ik)
+                  dx_sum = dx_pad(ay + jk, ax - ik) + dx_pad(ay - jk, ax + ik)
+                  dy_sum = dy_pad(ay + jk, ax - ik) + dy_pad(ay - jk, ax + ik)
+                  act_arr(p) = act_arr(p) + &
+                     2. * (s_val + act_kx(p) * ui + act_ky(p) * vi) * w_diff - &
+                     (c_val * act_khx(p) + ur) * dx_sum - &
+                     (c_val * act_khy(p) + vr) * dy_sum
+               enddo
+            enddo
+         enddo
+      endif
+
+      do p = 1, n_act
+         arr(act_y(p), act_x(p)) = act_arr(p)
+      enddo
+
+      do is = 1, MSC
+         do id = 1, MDC
+            if ( bt_out(id, is) ) then
+               ctb = 0.
+            else
+               ik  = bt_ik(id, is)
+               jk  = bt_jk(id, is)
+               wi2 = bt_wi2(id, is)
+               wj2 = bt_wj2(id, is)
+               wi1 = 1. - wi2
+               wj1 = 1. - wj2
+               ctb = wi1*wj1*arr(jk,ik) + wi1*wj2*arr(jk+1,ik) + wi2*wj1*arr(jk,ik+1) + wi2*wj2*arr(jk+1,ik+1)
+            endif
+            memqcm(id,is,IGP) = ctb * kwave(is,1) / cgo(is,1)
+         enddo
+      enddo
+   end block
 
 end subroutine SWQCSCAT
 
@@ -2501,73 +2817,58 @@ subroutine SWQCSURF ( memqcb, ac2, dep2, cfd, wfd, wsavd, kwave, cgo, spcdir, sp
    swqcsurf_flow: do
 
       ! interpolate Wigner distribution to the wave number grid associated with the spatial lag grid
+      block
+         real :: inv_sig1, inv_frintf, msc_m1, k_lo, k_hi, kd_v, cg_fac
+         real(kind=8) :: e2m
+         inv_sig1   = 1. / spcsig(1)
+         inv_frintf = 1. / FRINTF
+         msc_m1     = real(MSC - 1)
+         k_lo       = kwave(1, 1)   * (1. - 1.e-4)
+         k_hi       = kwave(MSC, 1) * (1. + 1.e-4)
 
-      do ixd = 1, mxd
-         do iyd = 1, myd
-
-            outsid = .false.
-
-            ! calculate absolute wave number, frequency, direction and group velocity
-
-            k = sqrt( kxd(ixd)**2 + kyd(iyd)**2 )
-            if ( k > 0. ) then
-               sig = sqrt( k * GRAV * tanh(k*dp) )
-               dir = atan2 ( kyd(iyd), kxd(ixd) )
-               cg  = ( sig / k ) * 0.5 * ( 1. + 2.*k*dp / ( sinh(2.*k*dp) ) )
-            else
-               k   = 1.
-               sig = spcsig(1)
-               dir = spcdir(1,1)
-               cg  = 0.
-               outsid = .true.
-            endif
-
-            ! interpolate action density to given frequency and direction
-
-            ikb = log( sig/spcsig(1) ) / FRINTF ! frequencies are logarithmically distributed
-
-            if ( ikb < 0. ) then
-               outsid = .true.
-            else if ( ikb > real(MSC-1) ) then
-               outsid = .true.
-            else if ( .not. ikb /= real(MSC-1) ) then
-               ik  = MSC - 1
-               wi2 = 1.
-            else
-               ik  = int(ikb)
-               wi2 = ikb - real(ik)
-               ik  = ik + 1
-            endif
-
-            jkb = ( dir - spcdir(1,1) ) / DDIR
-
-            if ( jkb < 0. ) then
-               outsid = .true.
-            else if ( jkb > real(MDC-1) ) then
-               outsid = .true.
-            else if ( .not. jkb /= real(MDC-1) ) then
-               jk  = MDC - 1
-               wj2 = 1.
-            else
-               jk  = int(jkb)
-               wj2 = jkb - real(jk)
-               jk  = jk + 1
-            endif
-
-            if ( outsid ) then
-               ctb = 0.
-            else
-               wi1 = 1.- wi2
-               wj1 = 1.- wj2
-               ctb = wi1*wj1*ac2(jk,ik,IGP) + wi1*wj2*ac2(jk+1,ik,IGP) + wi2*wj1*ac2(jk,ik+1,IGP) + wi2*wj2*ac2(jk+1,ik+1,IGP)
-            endif
-
-            ! multiply with the Jacobian
-
-            W(iyd,ixd) = ctb * cg / k
-
+         do ixd = 1, mxd
+            do iyd = 1, myd
+               if ( .not. qcd_dir_ok(iyd, ixd) ) then
+                  W(iyd, ixd) = 0.
+                  cycle
+               endif
+               k = qcd_k(iyd, ixd)
+               if ( k < k_lo .or. k > k_hi ) then
+                  W(iyd, ixd) = 0.
+                  cycle
+               endif
+               kd_v = k * dp
+               if ( kd_v >= 10. ) then
+                  sig = sqrt( k * GRAV )
+                  cg_fac = 0.5
+               else
+                  e2m = exp( -2.d0 * dble(kd_v) )
+                  sig = sqrt( k * GRAV * real((1.d0 - e2m) / (1.d0 + e2m)) )
+                  cg_fac = 0.5 * real(1.d0 + 4.d0 * dble(kd_v) * e2m / (1.d0 - e2m * e2m))
+               endif
+               ikb = log( sig * inv_sig1 ) * inv_frintf
+               if ( ikb < 0. .or. ikb > msc_m1 ) then
+                  W(iyd, ixd) = 0.
+                  cycle
+               else if ( .not. ikb /= msc_m1 ) then
+                  ik  = MSC - 1
+                  wi2 = 1.
+               else
+                  ik  = int(ikb)
+                  wi2 = ikb - real(ik)
+                  ik  = ik + 1
+               endif
+               wi1 = 1. - wi2
+               jk  = qcd_jk(iyd, ixd)
+               wj1 = qcd_wj1(iyd, ixd)
+               wj2 = qcd_wj2(iyd, ixd)
+               ctb = wi1*wj1*ac2(jk,ik,IGP) + wi1*wj2*ac2(jk+1,ik,IGP) + &
+                     wi2*wj1*ac2(jk,ik+1,IGP) + wi2*wj2*ac2(jk+1,ik+1,IGP)
+               cg = ( sig / k ) * cg_fac
+               W(iyd, ixd) = ctb * cg / k
+            enddo
          enddo
-      enddo
+      end block
 
       ! compute correlation function by means of the inverse Fourier transform of Wigner distribution
 
@@ -3483,15 +3784,28 @@ subroutine tukeywin ( a, n )
 end subroutine tukeywin
 
 subroutine CLEAR_QCM_STATE ()
-   if (allocated(kx   )) deallocate(kx   )
-   if (allocated(ky   )) deallocate(ky   )
-   if (allocated(xpsc )) deallocate(xpsc )
-   if (allocated(xpd  )) deallocate(xpd  )
-   if (allocated(ypd  )) deallocate(ypd  )
-   if (allocated(kxd  )) deallocate(kxd  )
-   if (allocated(kyd  )) deallocate(kyd  )
-   if (allocated(disbk0)) deallocate(disbk0)
-   if (allocated(disbk1)) deallocate(disbk1)
+   if (allocated(kx        )) deallocate(kx        )
+   if (allocated(ky        )) deallocate(ky        )
+   if (allocated(xpsc      )) deallocate(xpsc      )
+   if (allocated(xpd       )) deallocate(xpd       )
+   if (allocated(ypd       )) deallocate(ypd       )
+   if (allocated(kxd       )) deallocate(kxd       )
+   if (allocated(kyd       )) deallocate(kyd       )
+   if (allocated(disbk0    )) deallocate(disbk0    )
+   if (allocated(disbk1    )) deallocate(disbk1    )
+   if (allocated(qc_k      )) deallocate(qc_k      )
+   if (allocated(qc_khatx  )) deallocate(qc_khatx  )
+   if (allocated(qc_khaty  )) deallocate(qc_khaty  )
+   if (allocated(qc_kpos   )) deallocate(qc_kpos   )
+   if (allocated(qc_jk     )) deallocate(qc_jk     )
+   if (allocated(qc_wj1    )) deallocate(qc_wj1    )
+   if (allocated(qc_wj2    )) deallocate(qc_wj2    )
+   if (allocated(qc_dir_ok )) deallocate(qc_dir_ok )
+   if (allocated(qcd_k     )) deallocate(qcd_k     )
+   if (allocated(qcd_jk    )) deallocate(qcd_jk    )
+   if (allocated(qcd_wj1   )) deallocate(qcd_wj1   )
+   if (allocated(qcd_wj2   )) deallocate(qcd_wj2   )
+   if (allocated(qcd_dir_ok)) deallocate(qcd_dir_ok)
 end subroutine CLEAR_QCM_STATE
 
 logical function QCM_STATE_IS_CLEAR ()
@@ -3499,7 +3813,13 @@ logical function QCM_STATE_IS_CLEAR ()
       .not.allocated(xpsc) .and. .not.allocated(xpd) .and. &
       .not.allocated(ypd) .and. .not.allocated(kxd) .and. &
       .not.allocated(kyd) .and. .not.allocated(disbk0) .and. &
-      .not.allocated(disbk1)
+      .not.allocated(disbk1) .and. .not.allocated(qc_k) .and. &
+      .not.allocated(qc_khatx) .and. .not.allocated(qc_khaty) .and. &
+      .not.allocated(qc_kpos) .and. .not.allocated(qc_jk) .and. &
+      .not.allocated(qc_wj1) .and. .not.allocated(qc_wj2) .and. &
+      .not.allocated(qc_dir_ok) .and. .not.allocated(qcd_k) .and. &
+      .not.allocated(qcd_jk) .and. .not.allocated(qcd_wj1) .and. &
+      .not.allocated(qcd_wj2) .and. .not.allocated(qcd_dir_ok)
 end function QCM_STATE_IS_CLEAR
 
 end module SwanQCM
