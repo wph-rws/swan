@@ -51,6 +51,7 @@ ${SRC}/swan_triad_state.f90
 ${SRC}/swan_snl4_tables.f90
 ${SRC}/swan_spectral_powers.f90
 ${SRC}/swan_source_workspaces.f90
+${SRC}/swan_sse2_kernels.f90
 ${SRC}/swmod2.f90
 ${SRC}/swan_balance_residual.f90
 ${SRC}/swan_stop_extrapolation.f90

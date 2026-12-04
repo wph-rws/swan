@@ -1472,6 +1472,7 @@ SUBROUTINE SWSNL2 (WINDOW, WWINT, WWAWG, UE, SA1, SA2, SPCSIG, SNLC1, DAL1, DAL2
 
    USE swan_service_interfaces, ONLY: STRACE
    USE swan_avx2_kernels, ONLY: avx2_enabled, swsnl2_fast_avx2
+   USE swan_sse2_kernels, ONLY: swsnl2_fast_sse2
    USE swan_physics_selection
    USE swan_computational_grid
    USE swan_spectral_grid
@@ -1660,10 +1661,10 @@ SUBROUTINE SWSNL2 (WINDOW, WWINT, WWAWG, UE, SA1, SA2, SPCSIG, SNLC1, DAL1, DAL2
 
    LOGICAL   PERCIR
 
-   LOGICAL   LTSTFL, AVX2_DONE_SFNL
+   LOGICAL   LTSTFL, FAST_DONE_SFNL
 
    IF (LTRACE) CALL STRACE (IENT,'SWSNL2')
-   AVX2_DONE_SFNL = .FALSE.
+   FAST_DONE_SFNL = .FALSE.
 
 !     evaluate the test-output condition once; the per-bin loop below
 !     only tests this single flag
@@ -1764,12 +1765,12 @@ SUBROUTINE SWSNL2 (WINDOW, WWINT, WWAWG, UE, SA1, SA2, SPCSIG, SNLC1, DAL1, DAL2
 !     *** set action original spectrum in array UE ***
 
    dia_calc: BLOCK
-      INTEGER :: J_LO, J_HI, N_IS, N_ID, NTAIL, K, K_OFF, ID_SHIFT
+      INTEGER :: J_LO, J_HI, N_IS, N_ID, NTAIL, K
       INTEGER :: JP_LO, JP_HI, JM_LO, JM_HI, D_MAX, DP_MIN, DP_MAX, DM_MIN, DM_MAX
       INTEGER :: J1_LO, J1_HI, J2_LO, J2_HI, J_BOTH_LO, J_BOTH_HI
       INTEGER :: ISCHG_T, ISHGH_T, UE_LO_T, UE_HI_T
       REAL :: TAIL_FAC(64), FAC_IS(64)
-      REAL :: WISP, WISP1, WIDP, WIDP1, WISM, WISM1, WIDM, WIDM1, U_TOP, CONS_PQ
+      REAL :: U_TOP, CONS_PQ
       LOGICAL :: TIGHT_RANGE, DO_PAT_L, KEEP_REDS_L
 
       DP_MIN = MIN(IDP, IDP1)
@@ -1787,6 +1788,7 @@ SUBROUTINE SWSNL2 (WINDOW, WWINT, WWAWG, UE, SA1, SA2, SPCSIG, SNLC1, DAL1, DAL2
       JP_LO = 0; JP_HI = 0; JM_LO = 0; JM_HI = 0
 
       TIGHT_RANGE = (.NOT.PERCIR) .AND. (.NOT.LTSTFL) .AND. &
+         PRESENT(UP_BUF) .AND. PRESENT(UM_BUF) .AND. &
          IDP.GE.0 .AND. IDP1.GE.0 .AND. IDM.GE.0 .AND. IDM1.GE.0 .AND. &
          WINDOW%ISSTOP.GE.1 .AND. WINDOW%IDDLOW.LE.WINDOW%IDDTOP .AND. &
          (WINDOW%IDDLOW - D_MAX).GE.IDCLOW .AND. (WINDOW%IDDTOP + D_MAX).LE.IDCHGH
@@ -1826,23 +1828,38 @@ SUBROUTINE SWSNL2 (WINDOW, WWINT, WWAWG, UE, SA1, SA2, SPCSIG, SNLC1, DAL1, DAL2
       IF (PRESENT(STORE_REDS)) KEEP_REDS_L = STORE_REDS
       DO_PAT_L = .NOT.TESTFL .AND. .NOT.KEEP_REDS_L
 
-      IF (avx2_enabled .AND. .NOT.LTSTFL .AND. PRESENT(UP_BUF) .AND. PRESENT(UM_BUF) .AND. &
+      IF (.NOT.LTSTFL .AND. PRESENT(UP_BUF) .AND. PRESENT(UM_BUF) .AND. &
          (TIGHT_RANGE .OR. (N_IS.GE.1 .AND. N_IS.LE.64 .AND. N_ID.GE.1 .AND. N_ID.LE.64 .AND. &
          IDCLOW - D_MAX.GE.J_LO .AND. IDCHGH + D_MAX.LE.J_HI))) THEN
-         CALL swsnl2_fast_avx2( &
-            MDC, MSC, MCGRD, IGP, MSC4MI, MSC4MA, MDC4MI, MDC4MA, &
-            J_LO, J_HI, WINDOW%IDDLOW, WINDOW%IDDTOP, IDCLOW, IDCHGH, IDHGH, &
-            ISCLW, ISCHG_T, ISHGH_T, WINDOW%ISSTOP, N_IS, &
-            TIGHT_RANGE, PERCIR, DO_PAT_L, WINDOW%same_range, &
-            J1_LO, J1_HI, J2_LO, J2_HI, J_BOTH_LO, J_BOTH_HI, &
-            JP_LO, JP_HI, JM_LO, JM_HI, DP_MAX, DM_MAX, &
-            ISP, ISP1, ISM, ISM1, IDP, IDP1, IDM, IDM1, &
-            WINDOW%nseg, WINDOW%seg_first, WINDOW%seg_last, &
-            CONS_PQ, DAL1, DAL2, DAL3, JACOBI, FACHFR, &
-            AWG1, AWG2, AWG3, AWG4, AWG5, AWG6, AWG7, AWG8, &
-            AF11, SPCSIG, AC2, UE, SA1, SA2, SFNL, IMATRA, IMATDA, UP_BUF, UM_BUF)
+         IF (avx2_enabled) THEN
+            CALL swsnl2_fast_avx2( &
+               MDC, MSC, MCGRD, IGP, MSC4MI, MSC4MA, MDC4MI, MDC4MA, &
+               J_LO, J_HI, WINDOW%IDDLOW, WINDOW%IDDTOP, IDCLOW, IDCHGH, IDHGH, &
+               ISCLW, ISCHG_T, ISHGH_T, WINDOW%ISSTOP, N_IS, &
+               TIGHT_RANGE, PERCIR, DO_PAT_L, WINDOW%same_range, &
+               J1_LO, J1_HI, J2_LO, J2_HI, J_BOTH_LO, J_BOTH_HI, &
+               JP_LO, JP_HI, JM_LO, JM_HI, DP_MAX, DM_MAX, &
+               ISP, ISP1, ISM, ISM1, IDP, IDP1, IDM, IDM1, &
+               WINDOW%nseg, WINDOW%seg_first, WINDOW%seg_last, &
+               CONS_PQ, DAL1, DAL2, DAL3, JACOBI, FACHFR, &
+               AWG1, AWG2, AWG3, AWG4, AWG5, AWG6, AWG7, AWG8, &
+               AF11, SPCSIG, AC2, UE, SA1, SA2, SFNL, IMATRA, IMATDA, UP_BUF, UM_BUF)
+         ELSE
+            CALL swsnl2_fast_sse2( &
+               MDC, MSC, MCGRD, IGP, MSC4MI, MSC4MA, MDC4MI, MDC4MA, &
+               J_LO, J_HI, WINDOW%IDDLOW, WINDOW%IDDTOP, IDCLOW, IDCHGH, IDHGH, &
+               ISCLW, ISCHG_T, ISHGH_T, WINDOW%ISSTOP, N_IS, &
+               TIGHT_RANGE, PERCIR, DO_PAT_L, WINDOW%same_range, &
+               J1_LO, J1_HI, J2_LO, J2_HI, J_BOTH_LO, J_BOTH_HI, &
+               JP_LO, JP_HI, JM_LO, JM_HI, DP_MAX, DM_MAX, &
+               ISP, ISP1, ISM, ISM1, IDP, IDP1, IDM, IDM1, &
+               WINDOW%nseg, WINDOW%seg_first, WINDOW%seg_last, &
+               CONS_PQ, DAL1, DAL2, DAL3, JACOBI, FACHFR, &
+               AWG1, AWG2, AWG3, AWG4, AWG5, AWG6, AWG7, AWG8, &
+               AF11, SPCSIG, AC2, UE, SA1, SA2, SFNL, IMATRA, IMATDA, UP_BUF, UM_BUF)
+         END IF
          IF (DO_PAT_L .AND. WINDOW%same_range .AND. WINDOW%ISSTOP.LE.64) RETURN
-         AVX2_DONE_SFNL = .TRUE.
+         FAST_DONE_SFNL = .TRUE.
          EXIT dia_calc
       END IF
 
@@ -1933,199 +1950,48 @@ SUBROUTINE SWSNL2 (WINDOW, WWINT, WWAWG, UE, SA1, SA2, SPCSIG, SNLC1, DAL1, DAL2
 
 !     *** Calculate interactions      ***
 !     *** Energy at interacting bins  ***
-!
-!     The bilinear weights from FAC4WW factor as AWG1..4 = (WISP,WISP1) x
-!     (WIDP,WIDP1) and AWG5..8 = (WISM,WISM1) x (WIDM,WIDM1), with each 1D
-!     pair summing to 1. Recovering those 1D weights by summing rows/columns
-!     of AWG lets us blend UE in frequency once per direction into fixed-size
-!     stack arrays UP and UM (32 KB total, fits in L1D), cutting the loads
-!     and multiply-adds in EP1, EP2, EM1 and EM2 in half.
-!
-!     On non-periodic sweeps without trace output, compute UE, UP, UM, SA1
-!     and SA2 only on the exact direction columns and frequencies that the
-!     source gather reads.
+!     General fallback when tracing (LTSTFL) is active, UP_BUF/UM_BUF
+!     was not supplied, or the spectral window exceeds the 64x64 fast
+!     kernel buffers.
 
-      N_IS = ISCHG_T - ISCLW + 1
-      N_ID = J_HI - J_LO + 1
-      CONS_PQ = CONS * PQUAD(2)
+      DO ID = IDCLOW , IDCHGH
+!        the values of one bin are named private, so that the loop does
+!        not rest on the compiler finding that out for itself
+         !$OMP SIMD PRIVATE(E00, EP1, EM1, EP2, EM2, FACTOR, SA1A, SA1B, SA2A, SA2B)
+         DO IS = ISCLW, ISCHG
+            E00    =        UE(IS      ,ID      )
+            EP1    = AWG1 * UE(IS+ISP1,ID+IDP1) + &
+               AWG2 * UE(IS+ISP1,ID+IDP ) + &
+               AWG3 * UE(IS+ISP ,ID+IDP1) + &
+               AWG4 * UE(IS+ISP ,ID+IDP )
+            EM1    = AWG5 * UE(IS+ISM1,ID-IDM1) + &
+               AWG6 * UE(IS+ISM1,ID-IDM ) + &
+               AWG7 * UE(IS+ISM ,ID-IDM1) + &
+               AWG8 * UE(IS+ISM ,ID-IDM )
 
-      IF (PRESENT(UP_BUF) .AND. PRESENT(UM_BUF) .AND. &
-         (TIGHT_RANGE .OR. (N_IS.GE.1 .AND. N_IS.LE.64 .AND. N_ID.GE.1 .AND. N_ID.LE.64 .AND. &
-         IDCLOW - D_MAX.GE.J_LO .AND. IDCHGH + D_MAX.LE.J_HI))) THEN
-         ASSOCIATE(UP => UP_BUF, UM => UM_BUF)
-            WISP  = AWG1 + AWG2
-            WISP1 = AWG3 + AWG4
-            WIDP  = AWG1 + AWG3
-            WIDP1 = AWG2 + AWG4
-            WISM  = AWG5 + AWG6
-            WISM1 = AWG7 + AWG8
-            WIDM  = AWG5 + AWG7
-            WIDM1 = AWG6 + AWG8
-            K_OFF = ISCLW - 1
-            ID_SHIFT = 1 - J_LO
-            !$OMP SIMD
-            DO K = 1, N_IS
-               FAC_IS(K) = CONS_PQ * AF11(K_OFF + K)
-            END DO
+            EP2    = AWG1 * UE(IS+ISP1,ID-IDP1) + &
+               AWG2 * UE(IS+ISP1,ID-IDP ) + &
+               AWG3 * UE(IS+ISP ,ID-IDP1) + &
+               AWG4 * UE(IS+ISP ,ID-IDP )
+            EM2    = AWG5 * UE(IS+ISM1,ID+IDM1) + &
+               AWG6 * UE(IS+ISM1,ID+IDM ) + &
+               AWG7 * UE(IS+ISM ,ID+IDM1) + &
+               AWG8 * UE(IS+ISM ,ID+IDM )
 
-            IF (TIGHT_RANGE) THEN
-               DO ID = JP_LO, JP_HI
-                  !$OMP SIMD
-                  DO K = 1, N_IS
-                     UP(K, ID + ID_SHIFT) = WISP * UE(K_OFF + K + ISP1, ID) + &
-                        WISP1 * UE(K_OFF + K + ISP, ID)
-                  END DO
-               END DO
-               DO ID = JM_LO, JM_HI
-                  !$OMP SIMD
-                  DO K = 1, N_IS
-                     UM(K, ID + ID_SHIFT) = WISM * UE(K_OFF + K + ISM1, ID) + &
-                        WISM1 * UE(K_OFF + K + ISM, ID)
-                  END DO
-               END DO
-               DO ID = J2_LO, J_BOTH_LO - 1
-                  !$OMP SIMD PRIVATE(E00, EP2, EM2, FACTOR, SA2A, SA2B)
-                  DO K = 1, N_IS
-                     E00 = UE(K_OFF + K, ID)
-                     EP2 = WIDP * UP(K, ID - IDP1 + ID_SHIFT) + WIDP1 * UP(K, ID - IDP + ID_SHIFT)
-                     EM2 = WIDM * UM(K, ID + IDM1 + ID_SHIFT) + WIDM1 * UM(K, ID + IDM + ID_SHIFT)
-                     FACTOR = FAC_IS(K) * E00
-                     SA2A = E00 * (EP2 * DAL1 + EM2 * DAL2)
-                     SA2B = SA2A - EP2 * EM2 * DAL3
-                     SA2(K_OFF + K, ID) = FACTOR * SA2B
-                  END DO
-               END DO
-               DO ID = J1_LO, J_BOTH_LO - 1
-                  !$OMP SIMD PRIVATE(E00, EP1, EM1, FACTOR, SA1A, SA1B)
-                  DO K = 1, N_IS
-                     E00 = UE(K_OFF + K, ID)
-                     EP1 = WIDP * UP(K, ID + IDP1 + ID_SHIFT) + WIDP1 * UP(K, ID + IDP + ID_SHIFT)
-                     EM1 = WIDM * UM(K, ID - IDM1 + ID_SHIFT) + WIDM1 * UM(K, ID - IDM + ID_SHIFT)
-                     FACTOR = FAC_IS(K) * E00
-                     SA1A = E00 * (EP1 * DAL1 + EM1 * DAL2)
-                     SA1B = SA1A - EP1 * EM1 * DAL3
-                     SA1(K_OFF + K, ID) = FACTOR * SA1B
-                  END DO
-               END DO
-               DO ID = J_BOTH_LO, J_BOTH_HI
-                  !$OMP SIMD PRIVATE(E00, EP1, EM1, EP2, EM2, FACTOR, SA1A, SA1B, SA2A, SA2B)
-                  DO K = 1, N_IS
-                     E00 = UE(K_OFF + K, ID)
-                     EP1 = WIDP * UP(K, ID + IDP1 + ID_SHIFT) + WIDP1 * UP(K, ID + IDP + ID_SHIFT)
-                     EM1 = WIDM * UM(K, ID - IDM1 + ID_SHIFT) + WIDM1 * UM(K, ID - IDM + ID_SHIFT)
-                     EP2 = WIDP * UP(K, ID - IDP1 + ID_SHIFT) + WIDP1 * UP(K, ID - IDP + ID_SHIFT)
-                     EM2 = WIDM * UM(K, ID + IDM1 + ID_SHIFT) + WIDM1 * UM(K, ID + IDM + ID_SHIFT)
-                     FACTOR = FAC_IS(K) * E00
-                     SA1A = E00 * (EP1 * DAL1 + EM1 * DAL2)
-                     SA1B = SA1A - EP1 * EM1 * DAL3
-                     SA2A = E00 * (EP2 * DAL1 + EM2 * DAL2)
-                     SA2B = SA2A - EP2 * EM2 * DAL3
-                     SA1(K_OFF + K, ID) = FACTOR * SA1B
-                     SA2(K_OFF + K, ID) = FACTOR * SA2B
-                  END DO
-               END DO
-               DO ID = J_BOTH_HI + 1, J1_HI
-                  !$OMP SIMD PRIVATE(E00, EP1, EM1, FACTOR, SA1A, SA1B)
-                  DO K = 1, N_IS
-                     E00 = UE(K_OFF + K, ID)
-                     EP1 = WIDP * UP(K, ID + IDP1 + ID_SHIFT) + WIDP1 * UP(K, ID + IDP + ID_SHIFT)
-                     EM1 = WIDM * UM(K, ID - IDM1 + ID_SHIFT) + WIDM1 * UM(K, ID - IDM + ID_SHIFT)
-                     FACTOR = FAC_IS(K) * E00
-                     SA1A = E00 * (EP1 * DAL1 + EM1 * DAL2)
-                     SA1B = SA1A - EP1 * EM1 * DAL3
-                     SA1(K_OFF + K, ID) = FACTOR * SA1B
-                  END DO
-               END DO
-               DO ID = J_BOTH_HI + 1, J2_HI
-                  !$OMP SIMD PRIVATE(E00, EP2, EM2, FACTOR, SA2A, SA2B)
-                  DO K = 1, N_IS
-                     E00 = UE(K_OFF + K, ID)
-                     EP2 = WIDP * UP(K, ID - IDP1 + ID_SHIFT) + WIDP1 * UP(K, ID - IDP + ID_SHIFT)
-                     EM2 = WIDM * UM(K, ID + IDM1 + ID_SHIFT) + WIDM1 * UM(K, ID + IDM + ID_SHIFT)
-                     FACTOR = FAC_IS(K) * E00
-                     SA2A = E00 * (EP2 * DAL1 + EM2 * DAL2)
-                     SA2B = SA2A - EP2 * EM2 * DAL3
-                     SA2(K_OFF + K, ID) = FACTOR * SA2B
-                  END DO
-               END DO
-            ELSE
-               JP_LO = IDCLOW - DP_MAX
-               JP_HI = IDCHGH + DP_MAX
-               DO ID = JP_LO, JP_HI
-                  !$OMP SIMD
-                  DO K = 1, N_IS
-                     UP(K, ID + ID_SHIFT) = WISP * UE(K_OFF + K + ISP1, ID) + &
-                        WISP1 * UE(K_OFF + K + ISP, ID)
-                  END DO
-               END DO
-               JM_LO = IDCLOW - DM_MAX
-               JM_HI = IDCHGH + DM_MAX
-               DO ID = JM_LO, JM_HI
-                  !$OMP SIMD
-                  DO K = 1, N_IS
-                     UM(K, ID + ID_SHIFT) = WISM * UE(K_OFF + K + ISM1, ID) + &
-                        WISM1 * UE(K_OFF + K + ISM, ID)
-                  END DO
-               END DO
-               DO ID = IDCLOW, IDCHGH
-                  !$OMP SIMD PRIVATE(E00, EP1, EM1, EP2, EM2, FACTOR, SA1A, SA1B, SA2A, SA2B)
-                  DO K = 1, N_IS
-                     E00 = UE(K_OFF + K, ID)
-                     EP1 = WIDP * UP(K, ID + IDP1 + ID_SHIFT) + WIDP1 * UP(K, ID + IDP + ID_SHIFT)
-                     EM1 = WIDM * UM(K, ID - IDM1 + ID_SHIFT) + WIDM1 * UM(K, ID - IDM + ID_SHIFT)
-                     EP2 = WIDP * UP(K, ID - IDP1 + ID_SHIFT) + WIDP1 * UP(K, ID - IDP + ID_SHIFT)
-                     EM2 = WIDM * UM(K, ID + IDM1 + ID_SHIFT) + WIDM1 * UM(K, ID + IDM + ID_SHIFT)
-                     FACTOR = FAC_IS(K) * E00
-                     SA1A = E00 * (EP1 * DAL1 + EM1 * DAL2)
-                     SA1B = SA1A - EP1 * EM1 * DAL3
-                     SA2A = E00 * (EP2 * DAL1 + EM2 * DAL2)
-                     SA2B = SA2A - EP2 * EM2 * DAL3
-                     SA1(K_OFF + K, ID) = FACTOR * SA1B
-                     SA2(K_OFF + K, ID) = FACTOR * SA2B
-                  END DO
-               END DO
-            END IF
-         END ASSOCIATE
-      ELSE
-         DO ID = IDCLOW , IDCHGH
-!           the values of one bin are named private, so that the loop does
-!           not rest on the compiler finding that out for itself
-            !$OMP SIMD PRIVATE(E00, EP1, EM1, EP2, EM2, FACTOR, SA1A, SA1B, SA2A, SA2B)
-            DO IS = ISCLW, ISCHG
-               E00    =        UE(IS      ,ID      )
-               EP1    = AWG1 * UE(IS+ISP1,ID+IDP1) + &
-                  AWG2 * UE(IS+ISP1,ID+IDP ) + &
-                  AWG3 * UE(IS+ISP ,ID+IDP1) + &
-                  AWG4 * UE(IS+ISP ,ID+IDP )
-               EM1    = AWG5 * UE(IS+ISM1,ID-IDM1) + &
-                  AWG6 * UE(IS+ISM1,ID-IDM ) + &
-                  AWG7 * UE(IS+ISM ,ID-IDM1) + &
-                  AWG8 * UE(IS+ISM ,ID-IDM )
+!           *** Contribution to interactions                          ***
+!           *** CONS is the shallow water factor for the NL interact. ***
 
-               EP2    = AWG1 * UE(IS+ISP1,ID-IDP1) + &
-                  AWG2 * UE(IS+ISP1,ID-IDP ) + &
-                  AWG3 * UE(IS+ISP ,ID-IDP1) + &
-                  AWG4 * UE(IS+ISP ,ID-IDP )
-               EM2    = AWG5 * UE(IS+ISM1,ID+IDM1) + &
-                  AWG6 * UE(IS+ISM1,ID+IDM ) + &
-                  AWG7 * UE(IS+ISM ,ID+IDM1) + &
-                  AWG8 * UE(IS+ISM ,ID+IDM )
+            FACTOR = CONS_PQ * AF11(IS) * E00
 
-!              *** Contribution to interactions                          ***
-!              *** CONS is the shallow water factor for the NL interact. ***
+            SA1A   = E00 * ( EP1*DAL1 + EM1*DAL2 )
+            SA1B   = SA1A - EP1*EM1*DAL3
+            SA2A   = E00 * ( EP2*DAL1 + EM2*DAL2 )
+            SA2B   = SA2A - EP2*EM2*DAL3
 
-               FACTOR = CONS_PQ * AF11(IS) * E00
-
-               SA1A   = E00 * ( EP1*DAL1 + EM1*DAL2 )
-               SA1B   = SA1A - EP1*EM1*DAL3
-               SA2A   = E00 * ( EP2*DAL1 + EM2*DAL2 )
-               SA2B   = SA2A - EP2*EM2*DAL3
-
-               SA1 (IS,ID) = FACTOR * SA1B
-               SA2 (IS,ID) = FACTOR * SA2B
-            END DO
+            SA1 (IS,ID) = FACTOR * SA1B
+            SA2 (IS,ID) = FACTOR * SA2B
          END DO
-      END IF
+      END DO
    END BLOCK dia_calc
 
 !     Keep diagnostic output out of the vectorizable production loop.
@@ -2168,7 +2034,7 @@ SUBROUTINE SWSNL2 (WINDOW, WWINT, WWAWG, UE, SA1, SA2, SPCSIG, SNLC1, DAL1, DAL2
 !     *** Fold interactions to side angles if spectral domain ***
 !     *** is periodic in directional space                    ***
 
-   IF (.NOT.AVX2_DONE_SFNL) THEN
+   IF (.NOT.FAST_DONE_SFNL) THEN
       IF ( PERCIR ) THEN
          DO ID = 1, IDHGH - MDC
             ID0   = 1 - ID

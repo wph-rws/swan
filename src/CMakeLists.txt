@@ -248,6 +248,7 @@ if( NOT TARGET swan${VERSION} )
     target_include_directories( swan${VERSION} PUBLIC ${NetCDF_INCLUDE_DIRS} )
     target_link_libraries( swan${VERSION} PUBLIC NetCDF::NetCDF_Fortran )
   endif()
+  target_include_directories( swan${VERSION} PRIVATE ${SRC} )
   target_link_libraries( swan${VERSION} PUBLIC swan_build_options FFTW3::fftw3 )
   # The C routine of swan_prefetch_c.f90 gets a library of its own, so that
   # the Fortran options of swan_build_options do not reach the C compiler,
@@ -262,6 +263,7 @@ if( NOT TARGET swan${VERSION} )
       (CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$") AND
       CMAKE_C_COMPILER )
     add_library( swan_avx2_kernels STATIC ${SRC}/swan_avx2_kernels.f90 )
+    target_include_directories( swan_avx2_kernels PRIVATE ${SRC} )
     target_link_libraries( swan_avx2_kernels PRIVATE swan_build_options swan_prefetch_c )
     target_compile_options( swan_avx2_kernels PRIVATE -mavx2 -mno-fma -ffp-contract=off -fopenmp-simd )
     set_target_properties( swan_avx2_kernels PROPERTIES INTERPROCEDURAL_OPTIMIZATION OFF )
