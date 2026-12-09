@@ -38,6 +38,10 @@ The measurement script is [`windows/speed_vs_upstream.ps1`](windows/speed_vs_ups
 [`windows/`](windows/) holds the build commands, the scripts of each series
 and the timings ([`windows/results/series.json`](windows/results/series.json)).
 The last section says how to repeat it.
+[`figures/`](figures/) draws two charts from these results: the factor
+against upstream per deck of the speed suite of 1 to 2 December 2026, and
+the four field and operational cases on six workers
+(`python3 benchmarks/figures/speed_charts.py`).
 
 Upstream comes in two builds. Its own CMake builds with build type None,
 which compiles at `-O`; the fork builds Release at `-O3`. The second build
@@ -958,9 +962,9 @@ point. `windows/round_2026_11_22.ps1` repeats the round with the fix.
 
 ## The work of 22 November 2026: only what the run reads
 
-The proposals of Gemini and Codex of 22 November, worked out the same
-evening. The rule was: compute only what something reads, for every run,
-and keep every change that is measurably faster. Shares are of the
+The proposals of 22 November, worked out the same evening. The rule was:
+compute only what something reads, for every run, and keep every change
+that is measurably faster. Shares are of the
 operational so-rp deck (perf, 4 threads, 10 iterations, under WSL2), times
 of runs of each build in turn on the same CPUs; the timing round under
 Windows follows below.
@@ -1013,7 +1017,7 @@ What is still an option, and why:
 
 - `NUMERIC ANDERSON`: faster on ST6 (2.1 times) and on `quad_dia1` (40
   against 24 iterations), but slower on so-rp (42.4 against 35.7 s,
-  measured by Gemini on 22 November), where it saves only 2 to 3
+  measured on 22 November), where it saves only 2 to 3
   iterations and copies the spectra of the whole grid each time.
 - `NUMERIC COARSE`: `COARSE 4` takes 25% off the so-rp run (23.33 against
   31.15 s on four performance cores, 17.48 against 23.01 s on six, under

@@ -1,0 +1,120 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="680" viewBox="0 0 1200 680">
+  <defs>
+    <style>
+      text { font-family: 'Inter', 'DejaVu Sans', sans-serif; }
+      .title { font-size: 26px; font-weight: 700; fill: #0F172A; letter-spacing: -0.4px; }
+      .subtitle { font-size: 14.5px; font-weight: 400; fill: #475569; }
+      .case-title { font-size: 16px; font-weight: 700; fill: #0F172A; }
+      .case-detail { font-size: 12.5px; font-weight: 400; fill: #64748B; }
+      .bar-tag { font-size: 11.5px; font-weight: 600; fill: #475569; }
+      .time-val { font-size: 13px; font-weight: 600; fill: #334155; }
+      .time-val-fk { font-size: 13.5px; font-weight: 700; fill: #0F172A; }
+      .speedup-num { font-size: 28px; font-weight: 800; letter-spacing: -0.6px; }
+      .speedup-sub { font-size: 11.5px; font-weight: 600; fill: #64748B; text-transform: uppercase; letter-spacing: 0.6px; }
+      .legend { font-size: 13px; font-weight: 500; fill: #334155; }
+      .footer { font-size: 11.5px; font-weight: 400; fill: #64748B; }
+    </style>
+  </defs>
+
+  <rect x="0" y="0" width="1200" height="680" fill="#FFFFFF"/>
+  <rect x="0" y="0" width="1200" height="6" fill="#0D9488"/>
+
+  <text x="48" y="54" class="title">Real-World Coastal Runs: Wall-Clock Time Cut by 78–94%</text>
+  <text x="48" y="80" class="subtitle">Direct alternating runs against upstream SWAN 41.51 (6 OpenMP threads on performance cores, gfortran 16.2, both at -O3)</text>
+
+  <!-- Legend -->
+  <rect x="48" y="102" width="14" height="14" rx="3" fill="#CBD5E1"/>
+  <text x="70" y="114" class="legend">Upstream SWAN 41.51 (-O3) — scaled to 100% per case</text>
+  <rect x="445" y="102" width="14" height="14" rx="3" fill="#0D9488"/>
+  <text x="467" y="114" class="legend">Fork (wph-rws/swan, -O3)</text>
+
+  <line x1="48" y1="130" x2="1152" y2="130" stroke="#E2E8F0" stroke-width="1"/>
+
+  <!-- Case: Voordelta Unstructured (200 m) -->
+  <rect x="48" y="148" width="1104" height="104" rx="10" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1"/>
+  <rect x="48" y="148" width="5" height="104" rx="2.5" fill="#0D9488"/>
+
+  <text x="70" y="190" class="case-title">Voordelta Unstructured (200 m)</text>
+  <text x="70" y="212" class="case-detail">114,426 vertices · stationary · OpenMP</text>
+
+  <!-- Upstream bar (100%) -->
+  <rect x="440" y="170" width="500" height="24" rx="4" fill="#CBD5E1"/>
+  <text x="930" y="186.5" text-anchor="end" class="time-val">2 min 23 s (143.0 s)</text>
+
+  <!-- Fork bar (proportional) -->
+  <rect x="440" y="204" width="500" height="24" rx="4" fill="#F1F5F9"/>
+  <rect x="440" y="204" width="29.9" height="24" rx="4" fill="#0D9488"/>
+  <text x="479.9" y="220.5" class="time-val-fk">8.5 s  <tspan style="font-weight: 500; fill: #64748B;">(−94% time)</tspan></text>
+
+  <!-- Speedup callout on right -->
+  <line x1="992" y1="166" x2="992" y2="234" stroke="#E2E8F0" stroke-width="1"/>
+  <text x="1072" y="203" text-anchor="middle" class="speedup-num" fill="#0D9488">16.7×</text>
+  <text x="1072" y="224" text-anchor="middle" class="speedup-sub">faster</text>
+
+  <!-- Case: Eastern Scheldt (so-rp) -->
+  <rect x="48" y="266" width="1104" height="104" rx="10" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1"/>
+  <rect x="48" y="266" width="5" height="104" rx="2.5" fill="#0D9488"/>
+
+  <text x="70" y="308" class="case-title">Eastern Scheldt (so-rp)</text>
+  <text x="70" y="330" class="case-detail">249 × 578 curvilinear · 38 iters · Eastern Scheldt Barrier</text>
+
+  <!-- Upstream bar (100%) -->
+  <rect x="440" y="288" width="500" height="24" rx="4" fill="#CBD5E1"/>
+  <text x="930" y="304.5" text-anchor="end" class="time-val">3 min 13 s (192.9 s)</text>
+
+  <!-- Fork bar (proportional) -->
+  <rect x="440" y="322" width="500" height="24" rx="4" fill="#F1F5F9"/>
+  <rect x="440" y="322" width="60.7" height="24" rx="4" fill="#0D9488"/>
+  <text x="510.7" y="338.5" class="time-val-fk">23.4 s  <tspan style="font-weight: 500; fill: #64748B;">(−88% time)</tspan></text>
+
+  <!-- Speedup callout on right -->
+  <line x1="992" y1="284" x2="992" y2="352" stroke="#E2E8F0" stroke-width="1"/>
+  <text x="1072" y="321" text-anchor="middle" class="speedup-num" fill="#0D9488">8.2×</text>
+  <text x="1072" y="342" text-anchor="middle" class="speedup-sub">faster</text>
+
+  <!-- Case: Columbia River Validation Chain -->
+  <rect x="48" y="384" width="1104" height="104" rx="10" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1"/>
+  <rect x="48" y="384" width="5" height="104" rx="2.5" fill="#0D9488"/>
+
+  <text x="70" y="426" class="case-title">Columbia River Validation Chain</text>
+  <text x="70" y="448" class="case-detail">21 h × 4 nested grids (84 runs) · buoy validation</text>
+
+  <!-- Upstream bar (100%) -->
+  <rect x="440" y="406" width="500" height="24" rx="4" fill="#CBD5E1"/>
+  <text x="930" y="422.5" text-anchor="end" class="time-val">34 min 29 s</text>
+
+  <!-- Fork bar (proportional) -->
+  <rect x="440" y="440" width="500" height="24" rx="4" fill="#F1F5F9"/>
+  <rect x="440" y="440" width="103.5" height="24" rx="4" fill="#0D9488"/>
+  <text x="553.5" y="456.5" class="time-val-fk">7 min 08 s  <tspan style="font-weight: 500; fill: #64748B;">(−79% time)</tspan></text>
+
+  <!-- Speedup callout on right -->
+  <line x1="992" y1="402" x2="992" y2="470" stroke="#E2E8F0" stroke-width="1"/>
+  <text x="1072" y="439" text-anchor="middle" class="speedup-num" fill="#0D9488">4.8×</text>
+  <text x="1072" y="460" text-anchor="middle" class="speedup-sub">faster</text>
+
+  <!-- Case: La Parguera, Puerto Rico -->
+  <rect x="48" y="502" width="1104" height="104" rx="10" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1"/>
+  <rect x="48" y="502" width="5" height="104" rx="2.5" fill="#0D9488"/>
+
+  <text x="70" y="544" class="case-title">La Parguera, Puerto Rico</text>
+  <text x="70" y="566" class="case-detail">284 × 450 curvilinear (6 m) · 12 h nonstationary + tide</text>
+
+  <!-- Upstream bar (100%) -->
+  <rect x="440" y="524" width="500" height="24" rx="4" fill="#CBD5E1"/>
+  <text x="930" y="540.5" text-anchor="end" class="time-val">1 min 15 s (75.4 s)</text>
+
+  <!-- Fork bar (proportional) -->
+  <rect x="440" y="558" width="500" height="24" rx="4" fill="#F1F5F9"/>
+  <rect x="440" y="558" width="107.9" height="24" rx="4" fill="#0D9488"/>
+  <text x="557.9" y="574.5" class="time-val-fk">16.3 s  <tspan style="font-weight: 500; fill: #64748B;">(−78% time)</tspan></text>
+
+  <!-- Speedup callout on right -->
+  <line x1="992" y1="520" x2="992" y2="588" stroke="#E2E8F0" stroke-width="1"/>
+  <text x="1072" y="557" text-anchor="middle" class="speedup-num" fill="#0D9488">4.6×</text>
+  <text x="1072" y="578" text-anchor="middle" class="speedup-sub">faster</text>
+
+  <line x1="48" y1="624" x2="1152" y2="624" stroke="#E2E8F0" stroke-width="1"/>
+  <text x="48" y="642" class="footer">Native Windows · Intel Core Ultra 9 185H (6 P-cores) · MSYS2 gfortran 16.2 · commits d596a10 (so-rp), 70e397a (Columbia River, Puerto Rico), 6cfde02 (unstructured).</text>
+  <text x="48" y="660" class="footer">All fork outputs verified against upstream (mm-level rms in Hs, aside from documented bug fixes) and independent of thread count. github.com/wph-rws/swan</text>
+</svg>

@@ -98,7 +98,7 @@ turn. The suite against upstream and against `e68e9be` gives the gain of
 all of them together. The share of one commit is the commit against its
 parent, on the decks of its own routes. That is the second kind of round.
 
-For the commits of 30 November and 1 December (Gemini), each commit is one
+For the commits of 30 November and 1 December, each commit is one
 area, so the pairs are clean:
 
 | Commit | Area | Decks |

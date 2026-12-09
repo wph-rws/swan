@@ -217,7 +217,6 @@ STOP
 
 # ------------------------------------------------------------------ the suite
 
-G = "Gemini"
 DECKS: list[tuple[Deck, callable]] = []
 
 
