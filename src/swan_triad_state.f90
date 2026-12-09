@@ -28,6 +28,16 @@ module swan_triad_state
       real(swan_real), allocatable :: biphase_unfiltered(:)
       real(swan_real), allocatable :: interpolation(:,:)
       real(swan_real), allocatable :: scaling(:,:,:)
+!     Packed SPB/FTIM triad coefficients: contiguous per grid point (1 stream
+!     instead of 4 scattered slabs), with pre-multiplied Q1*CC and tail pairs
+!     storing only the single active coefficient.
+      integer :: ftim_packed_dim = 0
+      integer, allocatable :: ftim_sum_cut(:)
+      integer, allocatable :: ftim_dif_cut(:)
+      integer, allocatable :: ftim_ipm(:)
+      real(swan_real), allocatable :: ftim_wis(:)
+      real(swan_real), allocatable :: ftim_w1m(:)
+      real(swan_real), allocatable :: ftim_packed(:,:)
       logical :: collinear = .true.
    contains
    procedure :: resize => resize_triad_state
@@ -56,8 +66,7 @@ subroutine resize_triad_state(self, model, frequency_count, grid_point_count, &
       self%frequency_dimension = frequency_count * frequency_count + &
          frequency_count * (frequency_count - 1) / 2
       allocate(self%interpolation(self%frequency_dimension, 2))
-      allocate(self%scaling(self%frequency_dimension, grid_point_count, 4), &
-               stat=allocation_status)
+      allocate(self%scaling(0,0,0), stat=allocation_status)
    case (5)
       if (self%collinear) then
          self%frequency_dimension = frequency_count * (frequency_count - 1) / 2
@@ -85,7 +94,14 @@ subroutine clear_triad_state(self)
    if (allocated(self%biphase_unfiltered)) deallocate(self%biphase_unfiltered)
    if (allocated(self%interpolation)) deallocate(self%interpolation)
    if (allocated(self%scaling)) deallocate(self%scaling)
+   if (allocated(self%ftim_sum_cut)) deallocate(self%ftim_sum_cut)
+   if (allocated(self%ftim_dif_cut)) deallocate(self%ftim_dif_cut)
+   if (allocated(self%ftim_ipm)) deallocate(self%ftim_ipm)
+   if (allocated(self%ftim_wis)) deallocate(self%ftim_wis)
+   if (allocated(self%ftim_w1m)) deallocate(self%ftim_w1m)
+   if (allocated(self%ftim_packed)) deallocate(self%ftim_packed)
    self%frequency_dimension = 0
+   self%ftim_packed_dim = 0
 end subroutine clear_triad_state
 
 end module swan_triad_state

@@ -17,7 +17,7 @@ module swan_avx2_kernels
    implicit none
    private
    public :: avx2_enabled, init_avx2_kernels
-   public :: swsnl2_fast_avx2, swsip_same_range_avx2
+   public :: swsnl2_fast_avx2, swsnl3_fast_avx2, swsip_same_range_avx2
 
    logical, protected :: avx2_enabled = .false.
 
@@ -49,6 +49,18 @@ subroutine swsnl2_fast_avx2( &
    include 'swan_swsnl2_fast_body.inc'
 
 end subroutine swsnl2_fast_avx2
+
+subroutine swsnl3_fast_avx2( &
+   mdc, msc, mcgrd, igp, msc4mi, msc4ma, mdc4mi, mdc4ma, &
+   idlow, idhgh, isclw, ischg, ishgh, n_is, &
+   isp, isp1, ism, ism1, idp, idp1, idm, idm1, &
+   cons_pq, dal1, dal2, dal3, jacobi, fachfr, &
+   awg1, awg2, awg3, awg4, awg5, awg6, awg7, awg8, &
+   af11, spcsig, ac2, ue, sa1, sa2, sfnl, memnl4)
+
+   include 'swan_swsnl3_fast_body.inc'
+
+end subroutine swsnl3_fast_avx2
 
 subroutine swsip_same_range_avx2( &
    mdc, msc, mcgrd, nd, ns, nseg, idfirst, idlast, off, seg_len, &

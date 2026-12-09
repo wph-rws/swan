@@ -1823,13 +1823,6 @@ subroutine SwanCompUnstruc ( ac2, ac1, compda, spcsig, spcdir, xytst, cross, it,
                            if (ITRIAD == 1 .or. ITRIAD == 11) then
                               qtl2(:,1) = triads%scaling(:,st_kc(1),1)
                               qtl2(:,2) = triads%scaling(:,st_kc(1),2)
-                           else if (ITRIAD == 2 .or. ITRIAD == 3) then
-                              qtl1(:,1) = triads%interpolation(:,1)
-                              qtl1(:,2) = triads%interpolation(:,2)
-                              qtl2(:,1) = triads%scaling(:,st_kc(1),1)
-                              qtl2(:,2) = triads%scaling(:,st_kc(1),2)
-                              qtl2(:,3) = triads%scaling(:,st_kc(1),3)
-                              qtl2(:,4) = triads%scaling(:,st_kc(1),4)
                            else if (ITRIAD == 5) then
                               qtl1(:,1) = triads%interpolation(:,1)
                               qtl1(:,2) = triads%interpolation(:,2)
