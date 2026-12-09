@@ -659,6 +659,9 @@ if( BUILD_TESTING )
   # test without an executable skips -- which ctest counts as passed.
   set( SWAN_PYTEST_ENVIRONMENT
     SWAN_EXECUTABLE=$<TARGET_FILE:${EXE}> SWAN_EXECUTABLE_REQUIRED=1 )
+  if( FFRO )
+    list( APPEND SWAN_PYTEST_ENVIRONMENT SWAN_FFRO=1 )
+  endif()
   add_test(
     NAME lifetime_fault
     COMMAND ${CMAKE_COMMAND} -E env ${SWAN_PYTEST_ENVIRONMENT}
@@ -743,7 +746,9 @@ if( BUILD_TESTING )
             ${Python3_EXECUTABLE} -m pytest
             ${CMAKE_SOURCE_DIR}/tests/test_speed_routes.py -q
   )
-  set_tests_properties( speed_routes PROPERTIES RUN_SERIAL TRUE TIMEOUT 300 )
+  # Runtime-check builds (runtime, esmf) run eleven full decks sequentially here
+  # and exceed 300 s on CI runners; match current_sweep_routes below.
+  set_tests_properties( speed_routes PROPERTIES RUN_SERIAL TRUE TIMEOUT 600 )
 
   add_test(
     NAME current_sweep_routes

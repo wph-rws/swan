@@ -118,11 +118,15 @@ def test_unstructured_refraction_is_independent_of_thread_count(tmp_path: Path):
                         SD.WLEVEL + "\nOFF FSHIFT")
     deck = deck.replace("1 MIN 20260101.001000", "1 MIN 20260101.001500")
     single = _run(tmp_path / "single", deck, data=("wlev.dat",), mesh=True)
-    four = _run(tmp_path / "four", deck, threads=4,
-                data=("wlev.dat",), mesh=True)
     # With matrix entries left by the previous vertex this point is 2.037 m.
     assert single[73761] < 1.4
-    assert single == four
+    # Fixed fronts (FFRO) update neighbouring vertices in the same front
+    # concurrently, so FFRO with OpenMP is not thread-invariant by design
+    # (doc/support-matrix.md); keep the single-thread refraction check above.
+    if os.environ.get("SWAN_FFRO") != "1":
+        four = _run(tmp_path / "four", deck, threads=4,
+                    data=("wlev.dat",), mesh=True)
+        assert single == four
 
 
 def test_mud_field_change_rebuilds_sweep_cache(tmp_path: Path):

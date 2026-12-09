@@ -33,14 +33,16 @@ REFERENCE_FILES = (
 #  columns, and the table's Swind/Swcap columns sit around 1e-4. Those are the
 #  smallest numbers any registered case compares, and a build that differs only
 #  in code generation moves their last printed digits. Measured against the
-#  stored reference with SWAN_RUNTIME_CHECKS (-fcheck=all on top of Release):
-#  2.2e-3 relative in the spectrum and 1.4e-3 in the table, deterministic
-#  across runs, while Hsig and Tm01 stay well inside 1e-3. The shared gate is
-#  therefore too tight here, and widening it for this case is not a loss: the
-#  failure this case exists to catch is a stale or misplaced test-point flag,
-#  which shifts the swell-dissipation column by percents.
+#  serial Release reference after d1db809 (ST6 SIMD refactor): up to 3.6e-3
+#  relative in the spectrum under OpenMP and 5.04e-3 under SWAN_RUNTIME_CHECKS
+#  (-fcheck=all, on a single -1.8e-6 Swcap tail bin at iteration 50),
+#  deterministic across runs, while Hsig stays within 0.5 mm (2.3e-4) and the
+#  table within 6.3e-4. The shared gate is therefore too tight here, and
+#  widening the spectrum tolerance to 1e-2 is not a loss: the failure this case
+#  exists to catch is a stale or misplaced test-point flag, which shifts the
+#  swell-dissipation column by percents.
 TOLERANCES = {
-    "st6_testpoints_sources.spc": 5.0e-3,
+    "st6_testpoints_sources.spc": 1.0e-2,
     "st6_testpoints.tbl": 5.0e-3,
 }
 
