@@ -523,6 +523,7 @@ and the history disagree; see [history.md](history.md).
 | BF-82 | `8bb250217b` | Keep refraction away from a point that falls dry in the time step |
 | BF-83 | `bb7b031c6a` | Give every wet basin its own set-up level |
 | BF-84 | `8aea61b566` | Keep the bound infragravity energy through the second COMPUTE |
+| BF-85 | `cd410d0ba7` | Compute ST6 wind input on the first active visit of every wet point |
 
 ## Appendix: BF-34 against the literature
 
