@@ -714,6 +714,14 @@ if( BUILD_TESTING )
             ${CMAKE_SOURCE_DIR}/tests/test_current_sweep_cache.py -q
   )
 
+  # SOLMAT_KERNEL with MSC > 256 and cross-step DYNDEP sweep-cache reuse.
+  add_test(
+    NAME dyndep_and_large_msc
+    COMMAND ${CMAKE_COMMAND} -E env ${SWAN_PYTEST_ENVIRONMENT}
+            ${Python3_EXECUTABLE} -m pytest
+            ${CMAKE_SOURCE_DIR}/tests/test_dyndep_and_large_msc.py -q
+  )
+
   # A system SIP cannot solve must not be replaced by the direct solution of
   # the fast path in SWSIP (a whole deck; tests/test_swsip_safety.f90 tests
   # the solver on its own).

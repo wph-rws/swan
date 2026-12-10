@@ -2314,10 +2314,11 @@ SUBROUTINE SETUP2D ( SETUP , XCGRID, YCGRID, WFRCX, WFRCY, &
 !         Windows/OpenMP barrier latency outweighs parallel compute, and
 !         3-barrier Chronopoulos-Gear parallel PCG on larger grids.
 !         Non-symmetric, 9-point or Dirichlet grids use serial SoA BiCGSTAB
-!         for small grids (< 4000) and fused parallel SoA BiCGSTAB above.
-!         Every route is thread-deterministic.
+!         up to 16384 grid points (zero OpenMP barriers, L2-resident) and
+!         fused parallel SoA BiCGSTAB above, both with the 5-point Red-Black
+!         SSOR preconditioner. Every route is thread-deterministic.
    MAXIT_KRY = MIN(MAXIT, 250)
-   IF (MXC * MYC .LT. 4000) THEN
+   IF (MXC * MYC .LT. 4000 .OR. (.NOT.IS_SYM .AND. MXC * MYC .LE. 16384)) THEN
       !$OMP MASTER
       IF (.NOT.solver_done_s .AND. .NOT.solver_fallback_s .AND. MAXIT_KRY.GT.0) THEN
          CALL setup2d_bicgstab_serial(MXC, MYC, FIVE_PT, MAXIT_KRY, REPS_D, REPS_KRY, IAMOUT)
@@ -3489,7 +3490,7 @@ subroutine setup2d_bicgstab_parallel(nx, ny, five_pt, maxit_kry, reps_d, reps_kr
             !$OMP SIMD
             do ix = 1, nx
                s_p(ix,iy) = s_r(ix,iy)
-               if (five_pt) s_z(ix,iy) = s_r(ix,iy)
+               s_z(ix,iy) = s_r(ix,iy)
             end do
          end do
          !$OMP END DO
@@ -3508,13 +3509,13 @@ subroutine setup2d_bicgstab_parallel(nx, ny, five_pt, maxit_kry, reps_d, reps_kr
             do ix = 1, nx
                tv = s_r(ix,iy) + beta * (s_p(ix,iy) - omega * s_v(ix,iy))
                s_p(ix,iy) = tv
-               if (five_pt) s_z(ix,iy) = tv
+               s_z(ix,iy) = tv
             end do
          end do
          !$OMP END DO
       end if
 
-      call setup2d_ssor_precond(nx, ny, five_pt, s_p(1:nx, 1:ny), s_z, pre_copied=five_pt)
+      call setup2d_ssor_precond(nx, ny, .true., s_p(1:nx, 1:ny), s_z, pre_copied=.true.)
 
 !     Fused v = A_s * z and denom = dot(r0, v)
       if (five_pt) then
@@ -3580,7 +3581,7 @@ subroutine setup2d_bicgstab_parallel(nx, ny, five_pt, maxit_kry, reps_d, reps_kr
             s_x(ix,iy) = s_x(ix,iy) + alpha * s_z(ix,iy)
             rv = s_r(ix,iy) - alpha * s_v(ix,iy)
             s_s(ix,iy) = rv
-            if (five_pt) s_z(ix,iy) = rv
+            s_z(ix,iy) = rv
             if (abs(rv) .gt. rmax_row) then
                rmax_row = abs(rv)
                ixinf_r = ix
@@ -3618,7 +3619,7 @@ subroutine setup2d_bicgstab_parallel(nx, ny, five_pt, maxit_kry, reps_d, reps_kr
          exit bicg_loop
       end if
 
-      call setup2d_ssor_precond(nx, ny, five_pt, s_s, s_z, pre_copied=five_pt)
+      call setup2d_ssor_precond(nx, ny, .true., s_s, s_z, pre_copied=.true.)
 
 !     Fused t = A_s * z, tt = dot(t, t), ts = dot(t, s)
       if (five_pt) then
@@ -3761,12 +3762,12 @@ subroutine setup2d_bicgstab_parallel(nx, ny, five_pt, maxit_kry, reps_d, reps_kr
 end subroutine setup2d_bicgstab_parallel
 
 subroutine setup2d_bicgstab_serial(nx, ny, five_pt, maxit_kry, reps_d, reps_kry, iamout)
-!  Serial twin of setup2d_bicgstab_parallel for small grids (nx*ny < 4000).
+!  Serial twin of setup2d_bicgstab_parallel for grids up to 16384 points.
    use swan_io_units, only: PRINTF
    integer, intent(in) :: nx, ny, maxit_kry, iamout
    logical, intent(in) :: five_pt
    real(real64), intent(in) :: reps_d, reps_kry
-   integer :: it, ix, iy, ix0, iy0, ic, ix_c, iy_c, ixinf_l, iyinf_l
+   integer :: it, ix, iy, ix0, ixinf_l, iyinf_l
    real(real64) :: rho_d, rho_old, alpha, omega, beta, denom, tt, ts
    real(real64) :: dota_row, dotb_row, rmax_l, rv
 
@@ -3955,72 +3956,31 @@ end subroutine spmv_serial
 subroutine sgs_serial(r_in, z_out)
    real(real64), intent(in) :: r_in(:, :)
    real(real64), intent(inout) :: z_out(0:nx+1, 0:ny+1)
-   if (five_pt) then
-      do iy = 1, ny
-         ix0 = 1 + mod(iy, 2)
-         !$OMP SIMD
-         do ix = ix0, nx, 2
-            z_out(ix,iy) = r_in(ix,iy)
-         end do
+   do iy = 1, ny
+      ix0 = 1 + mod(iy, 2)
+      !$OMP SIMD
+      do ix = ix0, nx, 2
+         z_out(ix,iy) = r_in(ix,iy)
       end do
-      do iy = 1, ny
-         ix0 = 1 + mod(iy + 1, 2)
-         !$OMP SIMD
-         do ix = ix0, nx, 2
-            z_out(ix,iy) = r_in(ix,iy) &
-               - s_a1(ix,iy)*z_out(ix,iy-1) - s_a2(ix,iy)*z_out(ix-1,iy) &
-               - s_a3(ix,iy)*z_out(ix+1,iy) - s_a4(ix,iy)*z_out(ix,iy+1)
-         end do
+   end do
+   do iy = 1, ny
+      ix0 = 1 + mod(iy + 1, 2)
+      !$OMP SIMD
+      do ix = ix0, nx, 2
+         z_out(ix,iy) = r_in(ix,iy) &
+            - s_a1(ix,iy)*z_out(ix,iy-1) - s_a2(ix,iy)*z_out(ix-1,iy) &
+            - s_a3(ix,iy)*z_out(ix+1,iy) - s_a4(ix,iy)*z_out(ix,iy+1)
       end do
-      do iy = 1, ny
-         ix0 = 1 + mod(iy, 2)
-         !$OMP SIMD
-         do ix = ix0, nx, 2
-            z_out(ix,iy) = z_out(ix,iy) &
-               - s_a1(ix,iy)*z_out(ix,iy-1) - s_a2(ix,iy)*z_out(ix-1,iy) &
-               - s_a3(ix,iy)*z_out(ix+1,iy) - s_a4(ix,iy)*z_out(ix,iy+1)
-         end do
+   end do
+   do iy = 1, ny
+      ix0 = 1 + mod(iy, 2)
+      !$OMP SIMD
+      do ix = ix0, nx, 2
+         z_out(ix,iy) = z_out(ix,iy) &
+            - s_a1(ix,iy)*z_out(ix,iy-1) - s_a2(ix,iy)*z_out(ix-1,iy) &
+            - s_a3(ix,iy)*z_out(ix+1,iy) - s_a4(ix,iy)*z_out(ix,iy+1)
       end do
-   else
-      do iy = 1, ny
-         !$OMP SIMD
-         do ix = 1, nx
-            z_out(ix,iy) = 0.0_real64
-         end do
-      end do
-      do ic = 0, 3
-         iy_c = ic / 2
-         ix_c = mod(ic, 2)
-         iy0 = 1 + iy_c
-         ix0 = 1 + ix_c
-         do iy = iy0, ny, 2
-            !$OMP SIMD
-            do ix = ix0, nx, 2
-               z_out(ix,iy) = r_in(ix,iy) &
-                  - s_a1(ix,iy)*z_out(ix,iy-1)   - s_a2(ix,iy)*z_out(ix-1,iy) &
-                  - s_a3(ix,iy)*z_out(ix+1,iy)   - s_a4(ix,iy)*z_out(ix,iy+1) &
-                  - s_a5(ix,iy)*z_out(ix-1,iy-1) - s_a6(ix,iy)*z_out(ix+1,iy-1) &
-                  - s_a7(ix,iy)*z_out(ix-1,iy+1) - s_a8(ix,iy)*z_out(ix+1,iy+1)
-            end do
-         end do
-      end do
-      do ic = 2, 0, -1
-         iy_c = ic / 2
-         ix_c = mod(ic, 2)
-         iy0 = 1 + iy_c
-         ix0 = 1 + ix_c
-         do iy = iy0, ny, 2
-            !$OMP SIMD
-            do ix = ix0, nx, 2
-               z_out(ix,iy) = r_in(ix,iy) &
-                  - s_a1(ix,iy)*z_out(ix,iy-1)   - s_a2(ix,iy)*z_out(ix-1,iy) &
-                  - s_a3(ix,iy)*z_out(ix+1,iy)   - s_a4(ix,iy)*z_out(ix,iy+1) &
-                  - s_a5(ix,iy)*z_out(ix-1,iy-1) - s_a6(ix,iy)*z_out(ix+1,iy-1) &
-                  - s_a7(ix,iy)*z_out(ix-1,iy+1) - s_a8(ix,iy)*z_out(ix+1,iy+1)
-            end do
-         end do
-      end do
-   end if
+   end do
 end subroutine sgs_serial
 end subroutine setup2d_bicgstab_serial
 

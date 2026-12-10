@@ -274,8 +274,11 @@ SUBROUTINE FLFILE (IGR1, IGR2, &
       ENDIF
 !     Interpolation over the computational grid
 !     structured grid
-      do IX = 1, MXC
-         do IY = 1, MYC
+      !$OMP PARALLEL DO DEFAULT(SHARED) PRIVATE(IY, IX, INDX, XP, YP, UU, VV) &
+         !$OMP SCHEDULE(STATIC) IF(MCGRD.GE.4096 .AND. .NOT.LTRACE .AND. ITEST.LT.50 .AND. &
+         !$OMP IGTYPE(IGR1).NE.3 .AND. (IGR2.EQ.0 .OR. IGTYPE(MAX(1,IGR2)).NE.3))
+      do IY = 1, MYC
+         do IX = 1, MXC
             INDX = KGRPNT(IX,IY)
             IF (INDX.GT.1) THEN
                XP = XCGRID(IX,IY)
@@ -291,6 +294,7 @@ SUBROUTINE FLFILE (IGR1, IGR2, &
             ENDIF
          end do
       end do
+      !$OMP END PARALLEL DO
 !     unstructured grid
       DO INDX = 1, nverts
          XP = xcugrd(INDX)
@@ -326,11 +330,17 @@ SUBROUTINE FLFILE (IGR1, IGR2, &
    W1 = 1.-W3
    IF (ITEST.GE.60) WRITE(PRTEST,"(' input field', I2, ' interp at ', 2F9.0, 2F8.3, 6I3)") IGR1, &
       default_time_context%TIMCO,IFLTIM(IGR1),W1,W3,JX1,JY1,JX2,JY2,JX3,JY3
-   do INDX = 1, MCGRD
-      UU = W1 * COMPDA(INDX,JX2) + W3 * COMPDA(INDX,JX3)
-      IF (IGR2.LE.0) THEN
-         COMPDA(INDX,JX2) = UU
-      ELSE
+   IF (IGR2.LE.0) THEN
+      !$OMP PARALLEL DO DEFAULT(SHARED) PRIVATE(INDX) SCHEDULE(STATIC) IF(MCGRD.GE.4096)
+      do INDX = 1, MCGRD
+         COMPDA(INDX,JX2) = W1 * COMPDA(INDX,JX2) + W3 * COMPDA(INDX,JX3)
+      end do
+      !$OMP END PARALLEL DO
+   ELSE
+      !$OMP PARALLEL DO DEFAULT(SHARED) PRIVATE(INDX, UU, VV, VTOT, SIZE1, SIZE2, SIZE3) &
+         !$OMP SCHEDULE(STATIC) IF(MCGRD.GE.4096)
+      do INDX = 1, MCGRD
+         UU = W1 * COMPDA(INDX,JX2) + W3 * COMPDA(INDX,JX3)
          VV = W1 * COMPDA(INDX,JY2) + W3 * COMPDA(INDX,JY3)
          VTOT = SQRT (UU*UU + VV*VV)
 
@@ -347,8 +357,9 @@ SUBROUTINE FLFILE (IGR1, IGR2, &
             COMPDA(INDX,JX2) = UU
             COMPDA(INDX,JY2) = VV
          ENDIF
-      ENDIF
-   end do
+      end do
+      !$OMP END PARALLEL DO
+   ENDIF
    RETURN
 
 !     End of subroutine FLFILE

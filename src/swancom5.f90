@@ -1712,7 +1712,7 @@ SUBROUTINE SPROSD (SPCSIG     ,KWAVE      ,CAS        , &
    REAL  :: CAD_TMP ! aux. quantity to compute Ctheta  !
    REAL  :: REFR_COEF, REFR_DX, REFR_DY
    REAL  :: DIR_REFR(256), DIR_CUR_S(256), DIR_CUR_A(256), DIR_CUR_B(256), DIR_CUR_C(256), CAS_VAL, CAS_BASE, DUX_DY_SUM, DUX_M_DUY
-   REAL  :: REFR_COEF_V(MSC), DCDX_V(MSC), DCDY_V(MSC), CAST1_V(MSC), CAST5_V(MSC)
+   REAL  :: REFR_COEF_V(256), DCDX_V(256), DCDY_V(256), CAST1_V(256), CAST5_V(256)
    REAL  :: RDX1_H, RDX2_H, RDY1_H, RDY2_H
    LOGICAL :: HOIST_DIR, FAST_GRADK, USE_SINH_CACHE, USE_KWAVE_CACHE
    LOGICAL :: STENCIL_HAS_LAND ! a point of the five-point stencil is land or dry, now or in the previous time step
@@ -1963,7 +1963,7 @@ SUBROUTINE SPROSD (SPCSIG     ,KWAVE      ,CAS        , &
    USE_KWAVE_CACHE = prop_cache_valid .AND. ALLOCATED(prop_kwave)
    USE_SINH_CACHE = ALLOCATED(prop_sinh2kd) .AND. DLOC1.GT.DEPMIN
    HOIST_DIR = IGRADK.EQ.0 .AND. IDIFFR.EQ.0 .AND. MDC.LE.256
-   FAST_GRADK = IGRADK.EQ.1 .AND. IDIFFR.EQ.0 .AND. MDC.LE.256
+   FAST_GRADK = IGRADK.EQ.1 .AND. IDIFFR.EQ.0 .AND. MDC.LE.256 .AND. MSC.LE.256
 
    IF (HOIST_DIR .OR. FAST_GRADK) THEN
       ID1 = IDFIRST
@@ -4229,6 +4229,8 @@ SUBROUTINE SANDL ( WINDOW  ,CGO     ,CAX     , &
 !****************************************************************
 
    USE m_propcache, ONLY: prop_cgo, prop_cgo_old
+   USE swan_avx2_kernels, ONLY: avx2_enabled, sandl_cart_no_cur_avx2
+   USE swan_sse2_kernels, ONLY: sandl_cart_no_cur_sse2
    USE swan_service_interfaces, ONLY: MSGERR, STRACE
    USE swan_run_mode
    USE swan_stencil, ONLY: MICMAX
@@ -4710,118 +4712,62 @@ SUBROUTINE SANDL ( WINDOW  ,CGO     ,CAX     , &
                   IF (ALL_WET .AND. READ_CACHE .AND. .NOT.KEEP_TRAN) THEN
                      IF (READ_OLD_CACHE) THEN
                         IF (ITERMX.EQ.1) THEN
-                           DO ISEG = 1, NSEG
-                              DO IS = 1, WINDOW%ISSTOP
-                                 C1   = prop_cgo(IS,IND1)
-                                 C2_E = 1.25 * prop_cgo(IS,IND2)
-                                 C3_E = 1.25 * prop_cgo(IS,IND3)
-                                 C6_E = 0.5  * prop_cgo(IS,IND6)
-                                 C7_E = 0.5  * prop_cgo(IS,IND7)
-                                 C8_E = 0.08333 * prop_cgo(IS,IND8)
-                                 C9_E = 0.08333 * prop_cgo(IS,IND9)
-                                 O2_E = 0.25 * prop_cgo_old(IS,IND2)
-                                 O3_E = 0.25 * prop_cgo_old(IS,IND3)
-                                 O4_E = 0.25 * prop_cgo_old(IS,IND4)
-                                 O5_E = 0.25 * prop_cgo_old(IS,IND5)
-                                 !$OMP SIMD PRIVATE(FX1_A, FX2_A, FXY1, FXY2)
-                                 DO ID = SEG_LO(ISEG), SEG_HI(ISEG)
-                                    FX1_A = C2_E*AC2(ID,IS,IND2) - C6_E*AC2(ID,IS,IND6) + C8_E*AC2(ID,IS,IND8) &
-                                       + O2_E*AC1(ID,IS,IND2) - O5_E*AC1(ID,IS,IND5)
-                                    FX2_A = C3_E*AC2(ID,IS,IND3) - C7_E*AC2(ID,IS,IND7) + C9_E*AC2(ID,IS,IND9) &
-                                       + O3_E*AC1(ID,IS,IND3) - O4_E*AC1(ID,IS,IND4)
-                                    FXY1 = C1 * E12(ID)
-                                    FXY2 = FX1_A * EX1(ID) + FX2_A * EX2(ID)
-                                    IMATRA(ID,IS) = (IMATRA(ID,IS) + FXY2) + AC2(ID,IS,IND1)*RDTIM_S
-                                    IMATDA(ID,IS) = (IMATDA(ID,IS) + FXY1) + RDTIM_S
-                                 END DO
-                              END DO
-                           END DO
+                           IF (avx2_enabled) THEN
+                              CALL sandl_cart_no_cur_avx2( &
+                                 MDC, MSC, MCGRD, WINDOW%ISSTOP, NSEG, SEG_LO, SEG_HI, &
+                                 IND1, IND2, IND3, IND4, IND5, IND6, IND7, IND8, IND9, &
+                                 RDTIM_S, prop_cgo, prop_cgo_old, EX1, EX2, E12, AC1, AC2, AC2, &
+                                 IMATRA, IMATDA)
+                           ELSE
+                              CALL sandl_cart_no_cur_sse2( &
+                                 MDC, MSC, MCGRD, WINDOW%ISSTOP, NSEG, SEG_LO, SEG_HI, &
+                                 IND1, IND2, IND3, IND4, IND5, IND6, IND7, IND8, IND9, &
+                                 RDTIM_S, prop_cgo, prop_cgo_old, EX1, EX2, E12, AC1, AC2, AC2, &
+                                 IMATRA, IMATDA)
+                           END IF
                         ELSE
-                           DO ISEG = 1, NSEG
-                              DO IS = 1, WINDOW%ISSTOP
-                                 C1   = prop_cgo(IS,IND1)
-                                 C2_E = 1.25 * prop_cgo(IS,IND2)
-                                 C3_E = 1.25 * prop_cgo(IS,IND3)
-                                 C6_E = 0.5  * prop_cgo(IS,IND6)
-                                 C7_E = 0.5  * prop_cgo(IS,IND7)
-                                 C8_E = 0.08333 * prop_cgo(IS,IND8)
-                                 C9_E = 0.08333 * prop_cgo(IS,IND9)
-                                 O2_E = 0.25 * prop_cgo_old(IS,IND2)
-                                 O3_E = 0.25 * prop_cgo_old(IS,IND3)
-                                 O4_E = 0.25 * prop_cgo_old(IS,IND4)
-                                 O5_E = 0.25 * prop_cgo_old(IS,IND5)
-                                 !$OMP SIMD PRIVATE(FX1_A, FX2_A, FXY1, FXY2)
-                                 DO ID = SEG_LO(ISEG), SEG_HI(ISEG)
-                                    FX1_A = C2_E*AC2(ID,IS,IND2) - C6_E*AC2(ID,IS,IND6) + C8_E*AC2(ID,IS,IND8) &
-                                       + O2_E*AC1(ID,IS,IND2) - O5_E*AC1(ID,IS,IND5)
-                                    FX2_A = C3_E*AC2(ID,IS,IND3) - C7_E*AC2(ID,IS,IND7) + C9_E*AC2(ID,IS,IND9) &
-                                       + O3_E*AC1(ID,IS,IND3) - O4_E*AC1(ID,IS,IND4)
-                                    FXY1 = C1 * E12(ID)
-                                    FXY2 = FX1_A * EX1(ID) + FX2_A * EX2(ID)
-                                    IMATRA(ID,IS) = (IMATRA(ID,IS) + FXY2) + AC1(ID,IS,IND1)*RDTIM_S
-                                    IMATDA(ID,IS) = (IMATDA(ID,IS) + FXY1) + RDTIM_S
-                                 END DO
-                              END DO
-                           END DO
+                           IF (avx2_enabled) THEN
+                              CALL sandl_cart_no_cur_avx2( &
+                                 MDC, MSC, MCGRD, WINDOW%ISSTOP, NSEG, SEG_LO, SEG_HI, &
+                                 IND1, IND2, IND3, IND4, IND5, IND6, IND7, IND8, IND9, &
+                                 RDTIM_S, prop_cgo, prop_cgo_old, EX1, EX2, E12, AC1, AC2, AC1, &
+                                 IMATRA, IMATDA)
+                           ELSE
+                              CALL sandl_cart_no_cur_sse2( &
+                                 MDC, MSC, MCGRD, WINDOW%ISSTOP, NSEG, SEG_LO, SEG_HI, &
+                                 IND1, IND2, IND3, IND4, IND5, IND6, IND7, IND8, IND9, &
+                                 RDTIM_S, prop_cgo, prop_cgo_old, EX1, EX2, E12, AC1, AC2, AC1, &
+                                 IMATRA, IMATDA)
+                           END IF
                         END IF
                      ELSE IF (ITERMX.EQ.1) THEN
-                        DO ISEG = 1, NSEG
-                           DO IS = 1, WINDOW%ISSTOP
-                              C1   = prop_cgo(IS,IND1)
-                              C2   = prop_cgo(IS,IND2)
-                              C3   = prop_cgo(IS,IND3)
-                              C2_E = 1.25 * C2
-                              C3_E = 1.25 * C3
-                              C6_E = 0.5  * prop_cgo(IS,IND6)
-                              C7_E = 0.5  * prop_cgo(IS,IND7)
-                              C8_E = 0.08333 * prop_cgo(IS,IND8)
-                              C9_E = 0.08333 * prop_cgo(IS,IND9)
-                              O2_E = 0.25 * C2
-                              O3_E = 0.25 * C3
-                              O4_E = 0.25 * prop_cgo(IS,IND4)
-                              O5_E = 0.25 * prop_cgo(IS,IND5)
-                              !$OMP SIMD PRIVATE(FX1_A, FX2_A, FXY1, FXY2)
-                              DO ID = SEG_LO(ISEG), SEG_HI(ISEG)
-                                 FX1_A = C2_E*AC2(ID,IS,IND2) - C6_E*AC2(ID,IS,IND6) + C8_E*AC2(ID,IS,IND8) &
-                                    + O2_E*AC1(ID,IS,IND2) - O5_E*AC1(ID,IS,IND5)
-                                 FX2_A = C3_E*AC2(ID,IS,IND3) - C7_E*AC2(ID,IS,IND7) + C9_E*AC2(ID,IS,IND9) &
-                                    + O3_E*AC1(ID,IS,IND3) - O4_E*AC1(ID,IS,IND4)
-                                 FXY1 = C1 * E12(ID)
-                                 FXY2 = FX1_A * EX1(ID) + FX2_A * EX2(ID)
-                                 IMATRA(ID,IS) = (IMATRA(ID,IS) + FXY2) + AC2(ID,IS,IND1)*RDTIM_S
-                                 IMATDA(ID,IS) = (IMATDA(ID,IS) + FXY1) + RDTIM_S
-                              END DO
-                           END DO
-                        END DO
+                        IF (avx2_enabled) THEN
+                           CALL sandl_cart_no_cur_avx2( &
+                              MDC, MSC, MCGRD, WINDOW%ISSTOP, NSEG, SEG_LO, SEG_HI, &
+                              IND1, IND2, IND3, IND4, IND5, IND6, IND7, IND8, IND9, &
+                              RDTIM_S, prop_cgo, prop_cgo, EX1, EX2, E12, AC1, AC2, AC2, &
+                              IMATRA, IMATDA)
+                        ELSE
+                           CALL sandl_cart_no_cur_sse2( &
+                              MDC, MSC, MCGRD, WINDOW%ISSTOP, NSEG, SEG_LO, SEG_HI, &
+                              IND1, IND2, IND3, IND4, IND5, IND6, IND7, IND8, IND9, &
+                              RDTIM_S, prop_cgo, prop_cgo, EX1, EX2, E12, AC1, AC2, AC2, &
+                              IMATRA, IMATDA)
+                        END IF
                      ELSE
-                        DO ISEG = 1, NSEG
-                           DO IS = 1, WINDOW%ISSTOP
-                              C1   = prop_cgo(IS,IND1)
-                              C2   = prop_cgo(IS,IND2)
-                              C3   = prop_cgo(IS,IND3)
-                              C2_E = 1.25 * C2
-                              C3_E = 1.25 * C3
-                              C6_E = 0.5  * prop_cgo(IS,IND6)
-                              C7_E = 0.5  * prop_cgo(IS,IND7)
-                              C8_E = 0.08333 * prop_cgo(IS,IND8)
-                              C9_E = 0.08333 * prop_cgo(IS,IND9)
-                              O2_E = 0.25 * C2
-                              O3_E = 0.25 * C3
-                              O4_E = 0.25 * prop_cgo(IS,IND4)
-                              O5_E = 0.25 * prop_cgo(IS,IND5)
-                              !$OMP SIMD PRIVATE(FX1_A, FX2_A, FXY1, FXY2)
-                              DO ID = SEG_LO(ISEG), SEG_HI(ISEG)
-                                 FX1_A = C2_E*AC2(ID,IS,IND2) - C6_E*AC2(ID,IS,IND6) + C8_E*AC2(ID,IS,IND8) &
-                                    + O2_E*AC1(ID,IS,IND2) - O5_E*AC1(ID,IS,IND5)
-                                 FX2_A = C3_E*AC2(ID,IS,IND3) - C7_E*AC2(ID,IS,IND7) + C9_E*AC2(ID,IS,IND9) &
-                                    + O3_E*AC1(ID,IS,IND3) - O4_E*AC1(ID,IS,IND4)
-                                 FXY1 = C1 * E12(ID)
-                                 FXY2 = FX1_A * EX1(ID) + FX2_A * EX2(ID)
-                                 IMATRA(ID,IS) = (IMATRA(ID,IS) + FXY2) + AC1(ID,IS,IND1)*RDTIM_S
-                                 IMATDA(ID,IS) = (IMATDA(ID,IS) + FXY1) + RDTIM_S
-                              END DO
-                           END DO
-                        END DO
+                        IF (avx2_enabled) THEN
+                           CALL sandl_cart_no_cur_avx2( &
+                              MDC, MSC, MCGRD, WINDOW%ISSTOP, NSEG, SEG_LO, SEG_HI, &
+                              IND1, IND2, IND3, IND4, IND5, IND6, IND7, IND8, IND9, &
+                              RDTIM_S, prop_cgo, prop_cgo, EX1, EX2, E12, AC1, AC2, AC1, &
+                              IMATRA, IMATDA)
+                        ELSE
+                           CALL sandl_cart_no_cur_sse2( &
+                              MDC, MSC, MCGRD, WINDOW%ISSTOP, NSEG, SEG_LO, SEG_HI, &
+                              IND1, IND2, IND3, IND4, IND5, IND6, IND7, IND8, IND9, &
+                              RDTIM_S, prop_cgo, prop_cgo, EX1, EX2, E12, AC1, AC2, AC1, &
+                              IMATRA, IMATDA)
+                        END IF
                      END IF
                   ELSE
                      DO ISEG = 1, NSEG
@@ -5646,7 +5592,7 @@ end subroutine SANDL
 SUBROUTINE STRSSI(SPCSIG  , &
    CAS     ,IMAT5L  ,IMATDA  ,IMAT6U  ,ANYBIN  , &
    IMATRA  ,AC2     ,WINDOW  , &
-   TRAC0   ,TRAC1   ,st_kc1  ,st_n, TESTFL, STORE_TRAN, OVERWRITE, CAS_1D)
+   TRAC0   ,TRAC1   ,st_kc1  ,st_n, TESTFL, STORE_TRAN, OVERWRITE, CAS_1D, ONLY_1D_OFFDIAG)
 
 !****************************************************************
 
@@ -5736,7 +5682,7 @@ SUBROUTINE STRSSI(SPCSIG  , &
 
 !     TESTFL : whether the grid point is a test point
    LOGICAL, INTENT(IN) :: TESTFL
-   LOGICAL, INTENT(IN), OPTIONAL :: STORE_TRAN, OVERWRITE, CAS_1D
+   LOGICAL, INTENT(IN), OPTIONAL :: STORE_TRAN, OVERWRITE, CAS_1D, ONLY_1D_OFFDIAG
    INTEGER, INTENT(IN) :: st_kc1, st_n
    REAL    SPCSIG(MSC)
 
@@ -5835,7 +5781,7 @@ SUBROUTINE STRSSI(SPCSIG  , &
    REAL  :: TRAC1(MDC,MSC,MTRNP)
 
    LOGICAL  ANYBIN(MDC,MSC)
-   LOGICAL :: KEEP_TRAN, DO_OVERWRITE, IS_CAS_1D, POS, NEG
+   LOGICAL :: KEEP_TRAN, DO_OVERWRITE, IS_CAS_1D, DO_ONLY_1D_OFF, POS, NEG
    LOGICAL :: PREV_SAME, NEXT_SAME, IN_P, IN_N
    INTEGER :: NSEG, ISEG, IDFIRST(2), IDLAST(2), ID_REF, IS_M
    INTEGER :: DLO, DHI, DLO_P, DHI_P, DLO_N, DHI_N, PREV_DLO, PREV_DHI
@@ -5849,6 +5795,8 @@ SUBROUTINE STRSSI(SPCSIG  , &
    IF (PRESENT(OVERWRITE)) DO_OVERWRITE = OVERWRITE
    IS_CAS_1D = .FALSE.
    IF (PRESENT(CAS_1D)) IS_CAS_1D = CAS_1D
+   DO_ONLY_1D_OFF = .FALSE.
+   IF (PRESENT(ONLY_1D_OFFDIAG)) DO_ONLY_1D_OFF = ONLY_1D_OFFDIAG
    IDFIRST = 1
    IDLAST  = 0
 
@@ -5934,7 +5882,16 @@ SUBROUTINE STRSSI(SPCSIG  , &
             END IF
 
             DIAG_VAL = DIAG12 + DIAG23
-            IF (DO_OVERWRITE) THEN
+            IF (DO_OVERWRITE .AND. DO_ONLY_1D_OFF) THEN
+               IMAT5L(IDFIRST(1), IS) = M5L_VAL
+               IMAT6U(IDFIRST(1), IS) = M6U_VAL
+               DO ISEG = 1, NSEG
+                  !$OMP SIMD
+                  DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                     IMATDA(ID,IS) = IMATDA(ID,IS) + DIAG_VAL
+                  END DO
+               END DO
+            ELSE IF (DO_OVERWRITE) THEN
                DO ISEG = 1, NSEG
                   !$OMP SIMD
                   DO ID = IDFIRST(ISEG), IDLAST(ISEG)
@@ -7904,6 +7861,8 @@ SUBROUTINE STRSD_CACHED (DD      ,WINDOW  , &
 !       such as SWSIP or balance-residual tracking reads all frequencies.
 
    USE m_propcache, ONLY: swp_refr, swp_cur_grad, swp_tan_lat_r, prop_cgo
+   USE swan_avx2_kernels, ONLY: avx2_enabled, strsd_cached_same_range_avx2
+   USE swan_sse2_kernels, ONLY: strsd_cached_same_range_sse2
    USE swan_stencil, ONLY: MICMAX
    USE swan_numerics, ONLY: PNUMS, PNUMS_CDD
    USE swan_physics_selection, ONLY: ICUR, IDIFFR, PDIFFR
@@ -8053,86 +8012,104 @@ SUBROUTINE STRSD_CACHED (DD      ,WINDOW  , &
             CURS_LOC(ND+1) = CURS_FULL(IIDP)
          END IF
 
-         DO IS = 1, IS_MAX
-            DXI  = MERGE(swp_refr(1, IS, st_kc1), -swp_refr(1, IS, st_kc1), KSX.LT.0)
-            DETA = MERGE(swp_refr(2, IS, st_kc1), -swp_refr(2, IS, st_kc1), KSY.LT.0)
-            RC   = swp_refr(3, IS, st_kc1)
-            RX   = RDX1_H * DXI + RDX2_H * DETA
-            RY   = RDY1_H * DXI + RDY2_H * DETA
+         IF (.NOT.DO_DIFFR .AND. .NOT.DO_SHEAR .AND. .NOT.USE_CUR_CAD .AND. ND.LE.256) THEN
+            IF (avx2_enabled) THEN
+               CALL strsd_cached_same_range_avx2( &
+                  MDC, MSC, MCGRD, ND, IS_MAX, NSEG, IDFIRST, IDLAST, &
+                  KSX, KSY, st_kc1, IIDM, IIDP, KSPHER, FULL_SECT, &
+                  RDX1_H, RDX2_H, RDY1_H, RDY2_H, PN1, PN2, PNH, TANR, &
+                  ECOS_LOC(0:ND+1), ESIN_LOC(0:ND+1), swp_refr, prop_cgo, AC2, &
+                  IMATLA, IMATDA, IMATUA, IMATRA)
+            ELSE
+               CALL strsd_cached_same_range_sse2( &
+                  MDC, MSC, MCGRD, ND, IS_MAX, NSEG, IDFIRST, IDLAST, &
+                  KSX, KSY, st_kc1, IIDM, IIDP, KSPHER, FULL_SECT, &
+                  RDX1_H, RDX2_H, RDY1_H, RDY2_H, PN1, PN2, PNH, TANR, &
+                  ECOS_LOC(0:ND+1), ESIN_LOC(0:ND+1), swp_refr, prop_cgo, AC2, &
+                  IMATLA, IMATDA, IMATUA, IMATRA)
+            END IF
+         ELSE
+            DO IS = 1, IS_MAX
+               DXI  = MERGE(swp_refr(1, IS, st_kc1), -swp_refr(1, IS, st_kc1), KSX.LT.0)
+               DETA = MERGE(swp_refr(2, IS, st_kc1), -swp_refr(2, IS, st_kc1), KSY.LT.0)
+               RC   = swp_refr(3, IS, st_kc1)
+               RX   = RDX1_H * DXI + RDX2_H * DETA
+               RY   = RDY1_H * DXI + RDY2_H * DETA
 
-            IF (DO_DIFFR) THEN
-               CG1   = prop_cgo(IS, st_kc1)
-               A_SIN = DPAR * (RC * RX) - DPX * CG1
-               A_COS = DPAR * (RC * RY) - DPY * CG1
-               IF (KSPHER.GT.0) A_COS = A_COS + (DP_PROP * CG1) * TANR
-               !$OMP SIMD
-               DO K = 0, ND + 1
-                  C_LOC(K) = ESIN_LOC(K) * A_SIN - ECOS_LOC(K) * A_COS
-               END DO
-            ELSE IF (KSPHER.GT.0) THEN
-               CG_TANR = prop_cgo(IS, st_kc1)
-               IF (DO_SHEAR) THEN
+               IF (DO_DIFFR) THEN
+                  CG1   = prop_cgo(IS, st_kc1)
+                  A_SIN = DPAR * (RC * RX) - DPX * CG1
+                  A_COS = DPAR * (RC * RY) - DPY * CG1
+                  IF (KSPHER.GT.0) A_COS = A_COS + (DP_PROP * CG1) * TANR
+                  !$OMP SIMD
+                  DO K = 0, ND + 1
+                     C_LOC(K) = ESIN_LOC(K) * A_SIN - ECOS_LOC(K) * A_COS
+                  END DO
+               ELSE IF (KSPHER.GT.0) THEN
+                  CG_TANR = prop_cgo(IS, st_kc1)
+                  IF (DO_SHEAR) THEN
+                     !$OMP SIMD
+                     DO K = 0, ND + 1
+                        C_LOC(K) = RC * (ESIN_LOC(K) * RX - ECOS_LOC(K) * RY) + &
+                           CURA_LOC(K) + CURB_LOC(K) - CURC_LOC(K) - &
+                           (CG_TANR + CURS_LOC(K)) * (ECOS_LOC(K) * TANR)
+                     END DO
+                  ELSE IF (USE_CUR_CAD) THEN
+                     !$OMP SIMD
+                     DO K = 0, ND + 1
+                        C_LOC(K) = RC * (ESIN_LOC(K) * RX - ECOS_LOC(K) * RY) - &
+                           (CG_TANR + CURS_LOC(K)) * (ECOS_LOC(K) * TANR)
+                     END DO
+                  ELSE
+                     CG_TANR = CG_TANR * TANR
+                     !$OMP SIMD
+                     DO K = 0, ND + 1
+                        C_LOC(K) = RC * (ESIN_LOC(K) * RX - ECOS_LOC(K) * RY) - CG_TANR * ECOS_LOC(K)
+                     END DO
+                  END IF
+               ELSE IF (DO_SHEAR) THEN
                   !$OMP SIMD
                   DO K = 0, ND + 1
                      C_LOC(K) = RC * (ESIN_LOC(K) * RX - ECOS_LOC(K) * RY) + &
-                        CURA_LOC(K) + CURB_LOC(K) - CURC_LOC(K) - &
-                        (CG_TANR + CURS_LOC(K)) * (ECOS_LOC(K) * TANR)
-                  END DO
-               ELSE IF (USE_CUR_CAD) THEN
-                  !$OMP SIMD
-                  DO K = 0, ND + 1
-                     C_LOC(K) = RC * (ESIN_LOC(K) * RX - ECOS_LOC(K) * RY) - &
-                        (CG_TANR + CURS_LOC(K)) * (ECOS_LOC(K) * TANR)
+                        CURA_LOC(K) + CURB_LOC(K) - CURC_LOC(K)
                   END DO
                ELSE
-                  CG_TANR = CG_TANR * TANR
                   !$OMP SIMD
                   DO K = 0, ND + 1
-                     C_LOC(K) = RC * (ESIN_LOC(K) * RX - ECOS_LOC(K) * RY) - CG_TANR * ECOS_LOC(K)
+                     C_LOC(K) = RC * (ESIN_LOC(K) * RX - ECOS_LOC(K) * RY)
                   END DO
                END IF
-            ELSE IF (DO_SHEAR) THEN
-               !$OMP SIMD
-               DO K = 0, ND + 1
-                  C_LOC(K) = RC * (ESIN_LOC(K) * RX - ECOS_LOC(K) * RY) + &
-                     CURA_LOC(K) + CURB_LOC(K) - CURC_LOC(K)
-               END DO
-            ELSE
-               !$OMP SIMD
-               DO K = 0, ND + 1
-                  C_LOC(K) = RC * (ESIN_LOC(K) * RX - ECOS_LOC(K) * RY)
-               END DO
-            END IF
 
-            !$OMP SIMD PRIVATE(C1, C2, POS, NEG)
-            DO K = 0, ND
-               C1 = C_LOC(K)
-               C2 = C_LOC(K+1)
-               POS = MIN(C1, C2).GT.1.E-8
-               NEG = MAX(C1, C2).LT.-1.E-8
-               F1(K) = MERGE(PN2, MERGE(PN1, PNH, NEG), POS) * C1
-               F2(K) = MERGE(PN1, MERGE(PN2, PNH, NEG), POS) * C2
-            END DO
-
-            OFF = 0
-            DO ISEG = 1, NSEG
-               LEN_SEG = IDLAST(ISEG) - IDFIRST(ISEG) + 1
-               ID = IDFIRST(ISEG) - 1
-               !$OMP SIMD
-               DO K = 1, LEN_SEG
-                  IMATLA(ID+K,IS) = -F1(OFF+K-1)
-                  IMATUA(ID+K,IS) =  F2(OFF+K)
-                  IMATDA(ID+K,IS) = IMATDA(ID+K,IS) + (-F2(OFF+K-1)) + F1(OFF+K)
+               !$OMP SIMD PRIVATE(C1, C2, POS, NEG)
+               DO K = 0, ND
+                  C1 = C_LOC(K)
+                  C2 = C_LOC(K+1)
+                  POS = MIN(C1, C2).GT.1.E-8
+                  NEG = MAX(C1, C2).LT.-1.E-8
+                  F1(K) = MERGE(PN2, MERGE(PN1, PNH, NEG), POS) * C1
+                  F2(K) = MERGE(PN1, MERGE(PN2, PNH, NEG), POS) * C2
                END DO
-               OFF = OFF + LEN_SEG
+
+               OFF = 0
+               DO ISEG = 1, NSEG
+                  LEN_SEG = IDLAST(ISEG) - IDFIRST(ISEG) + 1
+                  ID = IDFIRST(ISEG) - 1
+                  !$OMP SIMD
+                  DO K = 1, LEN_SEG
+                     IMATLA(ID+K,IS) = -F1(OFF+K-1)
+                     IMATUA(ID+K,IS) =  F2(OFF+K)
+                     IMATDA(ID+K,IS) = IMATDA(ID+K,IS) + (-F2(OFF+K-1)) + F1(OFF+K)
+                  END DO
+                  OFF = OFF + LEN_SEG
+               END DO
+               IF (.NOT.FULL_SECT) THEN
+                  IMATLA(IDFIRST(1), IS) = 0.
+                  IMATUA(IDLAST(NSEG), IS) = 0.
+                  IMATRA(IDFIRST(1), IS) = IMATRA(IDFIRST(1), IS) + F1(0) * AC2(IIDM, IS, st_kc1)
+                  IMATRA(IDLAST(NSEG), IS) = IMATRA(IDLAST(NSEG), IS) - F2(ND) * AC2(IIDP, IS, st_kc1)
+               END IF
             END DO
-            IF (.NOT.FULL_SECT) THEN
-               IMATLA(IDFIRST(1), IS) = 0.
-               IMATUA(IDLAST(NSEG), IS) = 0.
-               IMATRA(IDFIRST(1), IS) = IMATRA(IDFIRST(1), IS) + F1(0) * AC2(IIDM, IS, st_kc1)
-               IMATRA(IDLAST(NSEG), IS) = IMATRA(IDLAST(NSEG), IS) - F2(ND) * AC2(IIDP, IS, st_kc1)
-            END IF
-         END DO
+         END IF
       ELSE
          PREV_DLO = 99999
          PREV_DHI = -99999
@@ -8326,6 +8303,8 @@ SUBROUTINE STRSD_RANK1 (DD      ,WINDOW  , &
    USE swan_numerics, ONLY: PNUMS, PNUMS_CDD
    USE swan_computational_grid, ONLY: MCGRD
    USE swan_spectral_grid, ONLY: MSC, MDC, spectral_window_t
+   USE swan_avx2_kernels, ONLY: avx2_enabled, strsd_rank1_avx2
+   USE swan_sse2_kernels, ONLY: strsd_rank1_sse2
 
    IMPLICIT NONE(TYPE, EXTERNAL)
 
@@ -8340,7 +8319,8 @@ SUBROUTINE STRSD_RANK1 (DD      ,WINDOW  , &
    INTEGER :: IIDM, IIDP, OFF, LEN_SEG, ID
    LOGICAL :: FULL_SECT, POS, NEG
    REAL :: PNH, PN1, PN2, RXI, RYI, C1, C2
-   REAL :: ECOS_LOC(0:MDC+1), ESIN_LOC(0:MDC+1), C_LOC(0:MDC+1), F1(0:MDC), F2(0:MDC)
+   REAL :: ECOS_LOC_S(0:257), ESIN_LOC_S(0:257)
+   REAL, ALLOCATABLE :: ECOS_LOC(:), ESIN_LOC(:), C_LOC(:), F1(:), F2(:)
 
    IS_MAX = MIN(IS_REFR_MAX, WINDOW%ISSTOP)
    IF (IS_MAX.LE.0 .AND. .NOT.ZERO_HIGH) RETURN
@@ -8353,7 +8333,44 @@ SUBROUTINE STRSD_RANK1 (DD      ,WINDOW  , &
    IDFIRST = WINDOW%seg_first
    IDLAST = WINDOW%seg_last
 
+   IF (MDC.LE.256) THEN
+      IIDM = IDFIRST(1) - 1
+      IF (IIDM.LT.1) IIDM = MDC
+      IIDP = IDLAST(NSEG) + 1
+      IF (IIDP.GT.MDC) IIDP = 1
+
+      PNH = 1. / (2. * DD)
+      PN1 = (1. - PNUMS(PNUMS_CDD)) * PNH
+      PN2 = (1. + PNUMS(PNUMS_CDD)) * PNH
+
+      IF (IS_MAX.GT.0) THEN
+         ECOS_LOC_S(0) = ECOS(IIDM)
+         ESIN_LOC_S(0) = ESIN(IIDM)
+         OFF = 0
+         DO ISEG = 1, NSEG
+            LEN_SEG = IDLAST(ISEG) - IDFIRST(ISEG) + 1
+            ECOS_LOC_S(OFF+1:OFF+LEN_SEG) = ECOS(IDFIRST(ISEG):IDLAST(ISEG))
+            ESIN_LOC_S(OFF+1:OFF+LEN_SEG) = ESIN(IDFIRST(ISEG):IDLAST(ISEG))
+            OFF = OFF + LEN_SEG
+         END DO
+         ECOS_LOC_S(ND+1) = ECOS(IIDP)
+         ESIN_LOC_S(ND+1) = ESIN(IIDP)
+      END IF
+
+      IF (avx2_enabled) THEN
+         CALL strsd_rank1_avx2(MDC, MSC, MCGRD, ND, IS_MAX, WINDOW%ISSTOP, NSEG, IDFIRST, IDLAST, &
+            st_kc1, IIDM, IIDP, FULL_SECT, ZERO_HIGH, PN1, PN2, PNH, &
+            ECOS_LOC_S(0:ND+1), ESIN_LOC_S(0:ND+1), RX, RY, AC2, IMATLA, IMATDA, IMATUA, IMATRA)
+      ELSE
+         CALL strsd_rank1_sse2(MDC, MSC, MCGRD, ND, IS_MAX, WINDOW%ISSTOP, NSEG, IDFIRST, IDLAST, &
+            st_kc1, IIDM, IIDP, FULL_SECT, ZERO_HIGH, PN1, PN2, PNH, &
+            ECOS_LOC_S(0:ND+1), ESIN_LOC_S(0:ND+1), RX, RY, AC2, IMATLA, IMATDA, IMATUA, IMATRA)
+      END IF
+      RETURN
+   END IF
+
    IF (IS_MAX.GT.0) THEN
+      ALLOCATE(ECOS_LOC(0:MDC+1), ESIN_LOC(0:MDC+1), C_LOC(0:MDC+1), F1(0:MDC), F2(0:MDC))
       IIDM = IDFIRST(1) - 1
       IF (IIDM.LT.1) IIDM = MDC
       IIDP = IDLAST(NSEG) + 1
@@ -9597,7 +9614,7 @@ SUBROUTINE SWP_CACHE_PREPARE ( KGRPNT, XCGRID, YCGRID, DEP1, DEP2, UX2, UY2, CRO
    USE swan_physics_selection, ONLY: ICUR, IDIFFR, PDIFFR, IDIFFR, IREFR, ITFRE, IQCM, IGEN, IMUD
    USE swan_physical_settings, ONLY: DEPMIN
    USE swan_computational_grid, ONLY: MXC, MYC, MCGRD, ONED
-   USE swan_spectral_grid, ONLY: MSC, MDC, FULCIR
+   USE swan_spectral_grid, ONLY: MSC, MDC, MTC, FULCIR
    USE swan_spherical_geometry, ONLY: KSPHER, KREPTX, LENDEG
    USE swan_test_output, ONLY: NPTST
    USE swan_math_constants, ONLY: PI2
@@ -9622,6 +9639,8 @@ SUBROUTINE SWP_CACHE_PREPARE ( KGRPNT, XCGRID, YCGRID, DEP1, DEP2, UX2, UY2, CRO
    INTEGER :: IDCMIN_L(MSC), IDCMAX_L(MSC)
    LOGICAL :: INSIDE, HAS_OBS, IRREGULAR, EXACT_SECT, PREV, CUR, IN_BIN(256)
    LOGICAL :: ALL5_WET_D1, ALL5_WET_D2, ALL5_WET, ALL5_MISMATCH, POINT_BUDGET
+   LOGICAL :: WANT_GENR_L, WANT_REDS_L, WANT_TRAN_L, WANT_RADS_L
+   INTEGER :: NDISP_L
    INTEGER(INT16) :: FLAGS
    REAL :: DX1, DY1, DX2, DY2, DET, RDX1, RDX2, RDY1, RDY2
    REAL :: CG1, CAX1, CAY1, CAXMID, CAYMID, UX_PT, UY_PT
@@ -9635,29 +9654,40 @@ SUBROUTINE SWP_CACHE_PREPARE ( KGRPNT, XCGRID, YCGRID, DEP1, DEP2, UX2, UY2, CRO
 !     In a fixed-depth nonstationary COMPUTE without setup, reuse the
 !     existing cache across consecutive time steps (IT = 2..MTC) whenever
 !     the current field (if active) is also unchanged.
+!     Under DYNDEP without current or mud, keep the grid geometry (swp_r,
+!     swp_kc, spherical factors) and depth-independent sectors and refresh
+!     only the depth-dependent refraction and dry-stencil flags in place.
    IF (swp_cache_valid .AND. prop_cache_valid .AND. NSTATC.GT.0 .AND. &
-      .NOT.DYNDEP .AND. IMUD.EQ.0 .AND. LSETUP.EQ.0 .AND. &
-      IT.GT.1 .AND. IT.EQ.swp_cache_last_it + 1 .AND. &
+      IMUD.EQ.0 .AND. IT.GT.1 .AND. IT.EQ.swp_cache_last_it + 1 .AND. &
       swp_cache_mxc.EQ.MXC .AND. swp_cache_myc.EQ.MYC .AND. swp_cache_mcgrd.EQ.MCGRD .AND. &
       swp_cache_msc.EQ.MSC .AND. swp_cache_mdc.EQ.MDC .AND. &
       swp_cache_propsc.EQ.PROPSC .AND. swp_cache_kspher.EQ.KSPHER .AND. &
       swp_cache_irefr.EQ.IREFR .AND. swp_cache_igradk.EQ.IGRADK .AND. &
       swp_cache_numobs.EQ.NUMOBS .AND. swp_cache_icur.EQ.ICUR .AND. &
       (swp_cache_ladds .EQV. LADDS) .AND. &
-      (.NOT.swp_cache_dyndep) .AND. (swp_cache_use_lcton .EQV. USE_LCTON)) THEN
-      CUR_SAME = .TRUE.
-      IF (ICUR.EQ.1) THEN
-         CUR_SAME = ALLOCATED(swp_ux) .AND. ALLOCATED(swp_uy)
-         IF (CUR_SAME) THEN
-            DO IP = 1, MCGRD
-               IF (UX2(IP).NE.swp_ux(IP) .OR. UY2(IP).NE.swp_uy(IP)) THEN
-                  CUR_SAME = .FALSE.
-                  EXIT
-               END IF
-            END DO
+      (swp_cache_dyndep .EQV. DYNDEP) .AND. (swp_cache_use_lcton .EQV. USE_LCTON)) THEN
+      IF (.NOT.DYNDEP .AND. LSETUP.EQ.0) THEN
+         CUR_SAME = .TRUE.
+         IF (ICUR.EQ.1) THEN
+            CUR_SAME = ALLOCATED(swp_ux) .AND. ALLOCATED(swp_uy)
+            IF (CUR_SAME) THEN
+               DO IP = 1, MCGRD
+                  IF (UX2(IP).NE.swp_ux(IP) .OR. UY2(IP).NE.swp_uy(IP)) THEN
+                     CUR_SAME = .FALSE.
+                     EXIT
+                  END IF
+               END DO
+            END IF
          END IF
-      END IF
-      IF (CUR_SAME) THEN
+         IF (CUR_SAME) THEN
+            swp_cache_last_it = IT
+            RETURN
+         END IF
+      ELSE IF (DYNDEP .AND. ICUR.EQ.0 .AND. (PROPSC.NE.3 .OR. prop_cache_old_valid)) THEN
+         !$OMP PARALLEL DEFAULT(SHARED) IF(.NOT.LTRACE)
+         CALL SWP_CACHE_REFRESH_IN_PARALLEL (KGRPNT, XCGRID, YCGRID, DEP1, DEP2, &
+            CROSS, SPCSIG, SPCDIR)
+         !$OMP END PARALLEL
          swp_cache_last_it = IT
          RETURN
       END IF
@@ -9676,20 +9706,23 @@ SUBROUTINE SWP_CACHE_PREPARE ( KGRPNT, XCGRID, YCGRID, DEP1, DEP2, UX2, UY2, CRO
 !       limiter (LCSON=0) so SWOMPU can skip 2D SPROSD and CAX/CAY.
 !     - For S&L (PROPSC=3) with changing depth or mud, require
 !       prop_cache_old_valid so SANDL can read previous-level CGO directly.
-!     - Skip single-iteration stationary or DYNDEP steps where the cache
-!       would be built for only one iteration.
+!     - Skip single-iteration stationary steps, and single-iteration DYNDEP
+!       steps that cannot reuse the cached geometry across time steps.
    IF (.NOT.prop_cache_valid) RETURN
    IF (IDIFFR.LT.0 .OR. IDIFFR.GT.1 .OR. ICUR.LT.0 .OR. ICUR.GT.1) RETURN
    IF (IDIFFR.EQ.1 .AND. (ICUR.NE.0 .OR. PROPSC.EQ.3)) RETURN
    IF (ICUR.EQ.1 .AND. LSETUP.GT.0) RETURN
    IF (IQCM.NE.0 .OR. IGEN.EQ.4 .OR. NPTST.NE.0 .OR. PROPSC.LT.1 .OR. PROPSC.GT.3) RETURN
    IF (.NOT.FULCIR .OR. ONED .OR. KREPTX.NE.0 .OR. MDC.GT.256) RETURN
-   IF ((NSTATC.EQ.0 .OR. DYNDEP) .AND. ITERMX.LT.2) RETURN
+   IF (NSTATC.EQ.0 .AND. ITERMX.LT.2) RETURN
+   IF (DYNDEP .AND. ITERMX.LT.2 .AND. (ICUR.NE.0 .OR. IMUD.NE.0 .OR. MTC.LT.2)) RETURN
    IF (((NSTATC.GT.0 .AND. DYNDEP) .OR. ICUR.EQ.1) .AND. ITFRE.NE.0 .AND. &
       (INT(PNUMS(PNUMS_LCSON)).NE.0 .OR. INT(PNUMS(PNUMS_SCHEMEFR)).NE.1)) RETURN
    IF (PROPSC.EQ.3 .AND. NSTATC.GT.0 .AND. (DYNDEP .OR. IMUD.EQ.1) .AND. &
       .NOT.prop_cache_old_valid) RETURN
-   IF (LADDS .AND. budget_everywhere) RETURN
+   WANT_TRAN_L = .FALSE.
+   IF (LADDS) CALL BUDGET_USE(NDISP_L, WANT_GENR_L, WANT_REDS_L, WANT_TRAN_L, WANT_RADS_L)
+   IF (LADDS .AND. WANT_TRAN_L .AND. budget_everywhere) RETURN
 
    WANT_REFR = (IREFR.EQ.0) .OR. &
       (PROPFL.EQ.0 .AND. INT(PNUMS(PNUMS_LCTCON)).EQ.0 .AND. (IGRADK.EQ.0 .OR. IGRADK.EQ.1))
@@ -9880,7 +9913,7 @@ SUBROUTINE SWP_CACHE_PREPARE ( KGRPNT, XCGRID, YCGRID, DEP1, DEP2, UX2, UY2, CRO
             END IF
          END IF
 
-         POINT_BUDGET = BUDGET_AT(IP)
+         POINT_BUDGET = WANT_TRAN_L .AND. BUDGET_AT(IP)
          CG1 = prop_cgo(1, IP)
          UX_PT = 0.
          UY_PT = 0.
@@ -10133,7 +10166,9 @@ SUBROUTINE SWP_CACHE_PREPARE ( KGRPNT, XCGRID, YCGRID, DEP1, DEP2, UX2, UY2, CRO
                swp_win(2, IP, SWPDIR) = INT(IDCHGH, INT16)
                swp_win(3, IP, SWPDIR) = INT(PROPSL_L, INT16)
                FLAGS = 0_INT16
-               IF (IDSUM.GT.0 .AND. .NOT.IRREGULAR .AND. EXACT_SECT .AND. &
+               IF (IDSUM.EQ.0 .AND. .NOT.IRREGULAR .AND. .NOT.HAS_OBS) THEN
+                  FLAGS = IOR(SWP_FLAG_SKIP, SWP_FLAG_GEOM_OK)
+               ELSE IF (IDSUM.GT.0 .AND. .NOT.IRREGULAR .AND. EXACT_SECT .AND. &
                   .NOT.HAS_OBS .AND. .NOT.POINT_BUDGET) THEN
                   FLAGS = SWP_FLAG_GEOM_OK
                   IF (.NOT.ALL5_MISMATCH) THEN
@@ -10246,7 +10281,9 @@ SUBROUTINE SWP_CACHE_PREPARE ( KGRPNT, XCGRID, YCGRID, DEP1, DEP2, UX2, UY2, CRO
                swp_win(3, IP, SWPDIR) = INT(PROPSL_L, INT16)
                swp_isstop(IP, SWPDIR) = INT(MAX(0, ISSTOP_L), INT16)
                FLAGS = 0_INT16
-               IF (IDTOT_L.GT.0 .AND. ISSLOW_L.EQ.1 .AND. FULL_IS_PT .AND. &
+               IF (IDTOT_L.EQ.0 .AND. .NOT.IRREGULAR .AND. .NOT.HAS_OBS) THEN
+                  FLAGS = SWP_FLAG_SKIP
+               ELSE IF (IDTOT_L.GT.0 .AND. ISSLOW_L.EQ.1 .AND. FULL_IS_PT .AND. &
                   .NOT.IRREGULAR .AND. EXACT_SECT .AND. &
                   .NOT.HAS_OBS .AND. .NOT.POINT_BUDGET) THEN
                   swp_idcmin(1:MSC, IP, SWPDIR) = INT(IDCMIN_L(1:MSC), INT16)
@@ -10306,7 +10343,7 @@ SUBROUTINE SWP_CACHE_REFRESH_IN_PARALLEL ( KGRPNT, XCGRID, YCGRID, DEP1, DEP2, &
       swp_cache_valid, swp_r, swp_kc, swp_win, swp_cos_lat, swp_refr, &
       swp_is_refr_max, swp_cache_dyndep, SWP_FLAG_FAST_OK, SWP_FLAG_SKIP, SWP_FLAG_ALL5_WET, SWP_FLAG_GEOM_OK
    USE swan_budget_points, ONLY: BUDGET_AT
-   USE swan_numerics, ONLY: NSTATC, NUMOBS, PNUMS, PNUMS_GRADK, PNUMS_LCTON, PNUMS_LCTFRQ, PNUMS_LCTPP
+   USE swan_numerics, ONLY: NSTATC, NUMOBS, LADDS, PNUMS, PNUMS_GRADK, PNUMS_LCTON, PNUMS_LCTFRQ, PNUMS_LCTPP
    USE swan_propagation_scheme, ONLY: PROPSC
    USE swan_physics_selection, ONLY: IREFR, ITFRE
    USE swan_physical_settings, ONLY: DEPMIN
@@ -10322,6 +10359,8 @@ SUBROUTINE SWP_CACHE_REFRESH_IN_PARALLEL ( KGRPNT, XCGRID, YCGRID, DEP1, DEP2, &
    REAL, INTENT(IN) :: DEP1(MCGRD), DEP2(MCGRD), SPCSIG(MSC), SPCDIR(MDC,6)
 
    LOGICAL :: NEED_REFR_TABLE, NEED_ALL5_CHECK, USE_SINH_CACHE, USE_LCTON
+   LOGICAL :: WANT_GENR_L, WANT_REDS_L, WANT_TRAN_L, WANT_RADS_L
+   INTEGER :: NDISP_L
    INTEGER :: IGRADK, IX, IY, IP, SWPDIR, KSX, KSY, IC, ID, IS, NKC_STOR
    INTEGER :: PROPSL_L, ST_NM_L, ST_IX_L(13), ST_IY_L(13), ST_KC_L(13), LINK_L(10)
    INTEGER :: IP_XP, IP_XM, IP_YP, IP_YM, IS_MAX_L
@@ -10337,6 +10376,8 @@ SUBROUTINE SWP_CACHE_REFRESH_IN_PARALLEL ( KGRPNT, XCGRID, YCGRID, DEP1, DEP2, &
 
    IF (.NOT.swp_cache_valid .OR. .NOT.prop_cache_valid) RETURN
 
+   WANT_TRAN_L = .FALSE.
+   IF (LADDS) CALL BUDGET_USE(NDISP_L, WANT_GENR_L, WANT_REDS_L, WANT_TRAN_L, WANT_RADS_L)
    SINH_60 = SINH(60.)
    IGRADK = INT(PNUMS(PNUMS_GRADK))
    NEED_REFR_TABLE = IREFR.NE.0 .AND. ALLOCATED(swp_refr)
@@ -10453,7 +10494,7 @@ SUBROUTINE SWP_CACHE_REFRESH_IN_PARALLEL ( KGRPNT, XCGRID, YCGRID, DEP1, DEP2, &
             swp_win(3, IP, 4).EQ.0_INT16
 
          IF (NEED_GEOM) THEN
-            POINT_BUDGET = BUDGET_AT(IP)
+            POINT_BUDGET = WANT_TRAN_L .AND. BUDGET_AT(IP)
             CG1 = prop_cgo(1, IP)
             DO SWPDIR = 1, 4
                IF (SWPDIR.EQ.1) THEN
@@ -10627,7 +10668,9 @@ SUBROUTINE SWP_CACHE_REFRESH_IN_PARALLEL ( KGRPNT, XCGRID, YCGRID, DEP1, DEP2, &
                swp_win(2, IP, SWPDIR) = INT(IDCHGH, INT16)
                swp_win(3, IP, SWPDIR) = INT(PROPSL_L, INT16)
                FLAGS = 0_INT16
-               IF (IDSUM.GT.0 .AND. .NOT.IRREGULAR .AND. EXACT_SECT .AND. &
+               IF (IDSUM.EQ.0 .AND. .NOT.IRREGULAR .AND. .NOT.HAS_OBS) THEN
+                  FLAGS = IOR(SWP_FLAG_SKIP, SWP_FLAG_GEOM_OK)
+               ELSE IF (IDSUM.GT.0 .AND. .NOT.IRREGULAR .AND. EXACT_SECT .AND. &
                   .NOT.HAS_OBS .AND. .NOT.POINT_BUDGET) THEN
                   FLAGS = SWP_FLAG_GEOM_OK
                   IF (.NOT.ALL5_MISMATCH) THEN
@@ -11065,6 +11108,53 @@ SUBROUTINE ADDDIS (DISSXY     ,LEAKXY     , &
                   END DO
                END DO
             END IF
+         END DO
+      END DO
+   ELSE IF (PRESENT(WINDOW) .AND. WINDOW%exact_sector .AND. .NOT.WANT_TRAN) THEN
+!     Exact-sector sweep with generation or redistribution budget output
+!     (no transport/radiation-stress budget): walk the active sector
+!     directly in ascending IDC order without reading ANYBIN.
+      DO ISC = 1, WINDOW%ISSTOP
+         DLO = WINDOW%IDCMIN(ISC)
+         DHI = WINDOW%IDCMAX(ISC)
+         IF (DLO.GT.DHI) CYCLE
+         IF (DLO.LT.1) THEN
+            NSEG = 2
+            SLO(1) = 1
+            SHI(1) = DHI
+            SLO(2) = DLO + MDC
+            SHI(2) = MDC
+         ELSE IF (DHI.GT.MDC) THEN
+            NSEG = 2
+            SLO(1) = 1
+            SHI(1) = DHI - MDC
+            SLO(2) = DLO
+            SHI(2) = MDC
+         ELSE
+            NSEG = 1
+            SLO(1) = DLO
+            SHI(1) = DHI
+         END IF
+         DSDD  = DDIR * FRINTF * SPCSIG(ISC)
+         SDSDD = DSDD * SPCSIG(ISC)
+         DO SEG = 1, NSEG
+            DO IDC = SLO(SEG), SHI(SEG)
+               ACT1 = AC2(IDC,ISC,IGP)
+               IF (HAS_LEAK) LEAKXY(IGP) = LEAKXY(IGP) + SDSDD * LEAKC1(IDC,ISC) * ACT1
+               DO II = 1, NDISP
+                  ADISSIP(II) = ADISSIP(II) + SDSDD * (DISC0(IDC,ISC,II) + DISC1(IDC,ISC,II) * ACT1)
+               END DO
+               IF (WANT_GENR) THEN
+                  DO II = 1, MGENR
+                     AGENERT(II) = AGENERT(II) + SDSDD * (GENC0(IDC,ISC,II) + GENC1(IDC,ISC,II) * ACT1)
+                  END DO
+               END IF
+               IF (WANT_REDS) THEN
+                  DO II = 1, MREDS
+                     AREDIST(II) = AREDIST(II) + ABS(SDSDD * (REDC0(IDC,ISC,II) + REDC1(IDC,ISC,II) * ACT1))
+                  END DO
+               END IF
+            END DO
          END DO
       END DO
    ELSE

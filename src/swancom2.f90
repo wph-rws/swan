@@ -3811,8 +3811,11 @@ SUBROUTINE BRKPAR (BRCOEF, ECOS, ESIN, AC2, SPCSIG, DEP2, BOTLV, RDX, RDY, KWAVE
    INTEGER :: IS2
 
    REAL  :: ETOTS ,EEX   ,EEY   , &
-      EAD   ,SIGMA1,COSDIR,SINDIR,DDDX  , &
-      DDDY  ,DDDS  ,DETOT
+      COSDIR,SINDIR,DDDX  , &
+      DDDY  ,DDDS
+   REAL  :: SIG2
+   REAL  :: EAD_DIR_S(256)
+   LOGICAL :: HAVE_DIR_MOMENTS
    REAL  :: EMAX, ETD, KP, KPD
    REAL  :: E1, E2, W1, W2
    REAL  :: DSPR ! directional spread in radians
@@ -3829,6 +3832,8 @@ SUBROUTINE BRKPAR (BRCOEF, ECOS, ESIN, AC2, SPCSIG, DEP2, BOTLV, RDX, RDY, KWAVE
       CONTINUE
    END ASSOCIATE
 
+   HAVE_DIR_MOMENTS = .FALSE.
+
    IF (ISURF .EQ. 1 &
       ) THEN
       BRCOEF = PSURF(2)
@@ -3840,20 +3845,45 @@ SUBROUTINE BRKPAR (BRCOEF, ECOS, ESIN, AC2, SPCSIG, DEP2, BOTLV, RDX, RDY, KWAVE
 !
 !        *** determine the mean wave direction ***
 
-      EEX   = 0.
-      EEY   = 0.
-      ETOTS = 0.
-      DO ID = 1, MDC
-         EAD = 0.
+      IF (MDC .LE. SIZE(EAD_DIR_S)) THEN
+         EAD_DIR_S(1:MDC) = 0.
          DO IS = 1, MSC
-            SIGMA1 = SPCSIG(IS)
-            DETOT  = SIGMA1**2 * AC2(ID,IS,IGP)
-            EAD    = EAD + DETOT
+            SIG2 = SPCSIG(IS) * SPCSIG(IS)
+            !$OMP SIMD
+            DO ID = 1, MDC
+               EAD_DIR_S(ID) = EAD_DIR_S(ID) + SIG2 * AC2(ID,IS,IGP)
+            ENDDO
          ENDDO
-         ETOTS = ETOTS + EAD
-         EEX   = EEX + EAD * ECOS(ID)
-         EEY   = EEY + EAD * ESIN(ID)
-      ENDDO
+         EEX   = 0.
+         EEY   = 0.
+         ETOTS = 0.
+         DO ID = 1, MDC
+            ETOTS = ETOTS + EAD_DIR_S(ID)
+            EEX   = EEX   + EAD_DIR_S(ID) * ECOS(ID)
+            EEY   = EEY   + EAD_DIR_S(ID) * ESIN(ID)
+         ENDDO
+      ELSE
+         BLOCK
+            REAL :: EAD_DIR(MDC)
+            EAD_DIR = 0.
+            DO IS = 1, MSC
+               SIG2 = SPCSIG(IS) * SPCSIG(IS)
+               !$OMP SIMD
+               DO ID = 1, MDC
+                  EAD_DIR(ID) = EAD_DIR(ID) + SIG2 * AC2(ID,IS,IGP)
+               ENDDO
+            ENDDO
+            EEX   = 0.
+            EEY   = 0.
+            ETOTS = 0.
+            DO ID = 1, MDC
+               ETOTS = ETOTS + EAD_DIR(ID)
+               EEX   = EEX   + EAD_DIR(ID) * ECOS(ID)
+               EEY   = EEY   + EAD_DIR(ID) * ESIN(ID)
+            ENDDO
+         END BLOCK
+      END IF
+      HAVE_DIR_MOMENTS = .TRUE.
 
       IF ( ETOTS .GT. 0. ) THEN
          COSDIR = EEX / ETOTS
@@ -3890,7 +3920,7 @@ SUBROUTINE BRKPAR (BRCOEF, ECOS, ESIN, AC2, SPCSIG, DEP2, BOTLV, RDX, RDY, KWAVE
       DO IS = 1, MSC
          ETD = 0.
          DO ID = 1, MDC
-            ETD = ETD + SPCSIG(IS)*AC2(ID,IS,IGP)*DDIR
+            ETD = ETD + SPCSIG(IS) * AC2(ID,IS,IGP) * DDIR
          ENDDO
          IF (ETD.GT.EMAX) THEN
             EMAX  = ETD
@@ -4020,20 +4050,46 @@ SUBROUTINE BRKPAR (BRCOEF, ECOS, ESIN, AC2, SPCSIG, DEP2, BOTLV, RDX, RDY, KWAVE
 
 !        --- first determine directional spreading
 
-      EEX   = 0.
-      EEY   = 0.
-      ETOTS = 0.
-      DO ID = 1, MDC
-         EAD = 0.
-         DO IS = 1, MSC
-            SIGMA1 = SPCSIG(IS)
-            DETOT  = SIGMA1**2 * AC2(ID,IS,IGP)
-            EAD    = EAD + DETOT
-         ENDDO
-         ETOTS = ETOTS + EAD
-         EEX   = EEX + EAD * ECOS(ID)
-         EEY   = EEY + EAD * ESIN(ID)
-      ENDDO
+      IF (.NOT. HAVE_DIR_MOMENTS) THEN
+         IF (MDC .LE. SIZE(EAD_DIR_S)) THEN
+            EAD_DIR_S(1:MDC) = 0.
+            DO IS = 1, MSC
+               SIG2 = SPCSIG(IS) * SPCSIG(IS)
+               !$OMP SIMD
+               DO ID = 1, MDC
+                  EAD_DIR_S(ID) = EAD_DIR_S(ID) + SIG2 * AC2(ID,IS,IGP)
+               ENDDO
+            ENDDO
+            EEX   = 0.
+            EEY   = 0.
+            ETOTS = 0.
+            DO ID = 1, MDC
+               ETOTS = ETOTS + EAD_DIR_S(ID)
+               EEX   = EEX   + EAD_DIR_S(ID) * ECOS(ID)
+               EEY   = EEY   + EAD_DIR_S(ID) * ESIN(ID)
+            ENDDO
+         ELSE
+            BLOCK
+               REAL :: EAD_DIR(MDC)
+               EAD_DIR = 0.
+               DO IS = 1, MSC
+                  SIG2 = SPCSIG(IS) * SPCSIG(IS)
+                  !$OMP SIMD
+                  DO ID = 1, MDC
+                     EAD_DIR(ID) = EAD_DIR(ID) + SIG2 * AC2(ID,IS,IGP)
+                  ENDDO
+               ENDDO
+               EEX   = 0.
+               EEY   = 0.
+               ETOTS = 0.
+               DO ID = 1, MDC
+                  ETOTS = ETOTS + EAD_DIR(ID)
+                  EEX   = EEX   + EAD_DIR(ID) * ECOS(ID)
+                  EEY   = EEY   + EAD_DIR(ID) * ESIN(ID)
+               ENDDO
+            END BLOCK
+         END IF
+      ENDIF
 
       IF ( ETOTS .GT. 0. ) THEN
          COSDIR = EEX / ETOTS

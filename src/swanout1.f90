@@ -377,15 +377,12 @@ SUBROUTINE SWOUTP (AC2             , &
          ENDIF
 
 !       call SWOEXC to calculate quantities dependent only on coordinates
+!       (reuses cached curvilinear coordinates on CUOPS across output
+!       requests and nonstationary time steps)
 
-         CALL SWOEXC (STYPE               , &
-            CUOPS%OPI           ,CUOPS%OPR           , &
-            CUOPS%XP            ,CUOPS%YP            , &
-            MIP                 ,VOQ(1)              , &
-            VOQ(1+MIP)          ,VOQ(1+2*MIP)        , &
-            VOQ(1+3*MIP)        ,KGRPNT              , &
-            XCGRID              ,YCGRID              , &
-            CROSS                                    )
+         CALL SWOEXC_FOR_OPS (CUOPS, STYPE, MIP, &
+            VOQ(1), VOQ(1+MIP), VOQ(1+2*MIP), VOQ(1+3*MIP), &
+            KGRPNT, XCGRID, YCGRID, CROSS)
 
 !       Compute wave-induced force on unstructured grid                   40.80
 
@@ -1177,8 +1174,9 @@ SUBROUTINE SWOEXC ( PSTYPE    ,OPI        ,OPR   , &
 !************************************************************************
 
    USE swan_service_interfaces, ONLY: STRACE
-   USE swan_services, ONLY: CVMESH, EVALF
+   USE swan_services, ONLY: CVMESH, CVMESH_ENSURE_INDEX, EVALF
    USE swan_diagnostics_level
+   USE swan_test_output, ONLY: INTES, IOUTES
    USE swan_io_units
    USE swan_computational_grid_kind
    USE swan_computational_grid
@@ -1429,8 +1427,8 @@ SUBROUTINE SWOEXC ( PSTYPE    ,OPI        ,OPR   , &
          WRITE (PRTEST, "(' SWOEXC, transf. coeff.:', 8(1X,E12.4))") XCP, YCP, COSPC, SINPC, DX, DY
 !     *** The transformation to computational grid depends ***
 !     *** on the grid type: regular(1) , curvilinear(3)    ***
-      do IP=1, MIP
-         IF (OPTG .EQ. 1) THEN
+      IF (OPTG .EQ. 1) THEN
+         do IP=1, MIP
             XC(IP) = (XCP + XP(IP)*COSPC + YP(IP)*SINPC) / DX
             XC(IP) = XC(IP) - REAL(MXF) + 1.
 !         repeating grid: XC is shifted to be between 0 and MXC           40.13
@@ -1441,47 +1439,57 @@ SUBROUTINE SWOEXC ( PSTYPE    ,OPI        ,OPR   , &
                YC(IP) = (YCP - XP(IP)*SINPC + YP(IP)*COSPC) / DY
                YC(IP) = YC(IP) - REAL(MYF) + 1.
             ENDIF
-         ELSEIF (OPTG.EQ.3) THEN
+            IF (ITEST.GE.250) WRITE(PRTEST, &
+                  "(' SWOEXC, PROBLEM  COORD:', 2(1X,F12.4),/, '         COMPUT   COORD:', 2(1X,F12.4))") &
+               XP(IP), YP(IP), XC(IP), YC(IP)
+         end do
+      ELSEIF (OPTG.EQ.3) THEN
+         ITMP1  = MXC
+         ITMP2  = MYC
+         ITMP3  = MCGRD
+         ITMP4  = NGRBND
+         ITMP5  = MXF
+         ITMP6  = MYF
+         RTMP1  = XCLMIN
+         RTMP2  = XCLMAX
+         RTMP3  = YCLMIN
+         RTMP4  = YCLMAX
+         MXC    = MXCGL
+         MYC    = MYCGL
+         MCGRD  = MCGRDGL
+         NGRBND = NGRBGL
+         MXF    = 1
+         MYF    = 1
+         XCLMIN = XCGMIN
+         XCLMAX = XCGMAX
+         YCLMIN = YCGMIN
+         YCLMAX = YCGMAX
+         IF (.NOT.ONED) CALL CVMESH_ENSURE_INDEX (KGRPGL, XGRDGL, YGRDGL)
+         !$OMP PARALLEL DO SCHEDULE(DYNAMIC, 16) PRIVATE(IP, XPA, YPA, XCA, YCA) &
+            !$OMP IF(.NOT.ONED .AND. MIP.GE.16 .AND. .NOT.LTRACE .AND. &
+            !$OMP ITEST.LT.120 .AND. INTES.LT.20 .AND. IOUTES.LT.50)
+         do IP = 1, MIP
             XPA = XP(IP)
             YPA = YP(IP)
-            ITMP1  = MXC
-            ITMP2  = MYC
-            ITMP3  = MCGRD
-            ITMP4  = NGRBND
-            ITMP5  = MXF
-            ITMP6  = MYF
-            RTMP1  = XCLMIN
-            RTMP2  = XCLMAX
-            RTMP3  = YCLMIN
-            RTMP4  = YCLMAX
-            MXC    = MXCGL
-            MYC    = MYCGL
-            MCGRD  = MCGRDGL
-            NGRBND = NGRBGL
-            MXF    = 1
-            MYF    = 1
-            XCLMIN = XCGMIN
-            XCLMAX = XCGMAX
-            YCLMIN = YCGMIN
-            YCLMAX = YCGMAX
-            CALL CVMESH (XPA, YPA, XCA, YCA, KGRPGL, XGRDGL ,YGRDGL, &
-               KGRBGL)
-            MXC    = ITMP1
-            MYC    = ITMP2
-            MCGRD  = ITMP3
-            NGRBND = ITMP4
-            MXF    = ITMP5
-            MYF    = ITMP6
-            XCLMIN = RTMP1
-            XCLMAX = RTMP2
-            YCLMIN = RTMP3
-            YCLMAX = RTMP4
-            XC(IP) = XCA - REAL(MXF) + 1.
-            YC(IP) = YCA - REAL(MYF) + 1.
-         ENDIF
-         IF (ITEST.GE.250) WRITE(PRTEST, &
-               "(' SWOEXC, PROBLEM  COORD:', 2(1X,F12.4),/, '         COMPUT   COORD:', 2(1X,F12.4))") XP(IP), YP(IP),XC(IP), YC(IP)
-      end do
+            CALL CVMESH (XPA, YPA, XCA, YCA, KGRPGL, XGRDGL, YGRDGL, KGRBGL)
+            XC(IP) = XCA - REAL(ITMP5) + 1.
+            YC(IP) = YCA - REAL(ITMP6) + 1.
+            IF (ITEST.GE.250) WRITE(PRTEST, &
+                  "(' SWOEXC, PROBLEM  COORD:', 2(1X,F12.4),/, '         COMPUT   COORD:', 2(1X,F12.4))") &
+               XP(IP), YP(IP), XC(IP), YC(IP)
+         end do
+         !$OMP END PARALLEL DO
+         MXC    = ITMP1
+         MYC    = ITMP2
+         MCGRD  = ITMP3
+         NGRBND = ITMP4
+         MXF    = ITMP5
+         MYF    = ITMP6
+         XCLMIN = RTMP1
+         XCLMAX = RTMP2
+         YCLMIN = RTMP3
+         YCLMAX = RTMP4
+      ENDIF
    END BLOCK coordinate_transform
 
    RETURN
@@ -5734,9 +5742,9 @@ SUBROUTINE MARK_BUDGET_POINTS (KGRPNT, XCGRID, YCGRID)
          ALLOCATE(VOQ(4*MIP), CROSS(4,MIP))
          VOQ = 0.
          CROSS = .FALSE.
-         CALL SWOEXC (STYPE, CUOPS%OPI, CUOPS%OPR, CUOPS%XP, CUOPS%YP, &
-            MIP, VOQ(1), VOQ(1+MIP), VOQ(1+2*MIP), VOQ(1+3*MIP), KGRPNT, &
-            XCGRID, YCGRID, CROSS)
+         CALL SWOEXC_FOR_OPS (CUOPS, STYPE, MIP, &
+            VOQ(1), VOQ(1+MIP), VOQ(1+2*MIP), VOQ(1+3*MIP), &
+            KGRPNT, XCGRID, YCGRID, CROSS)
          DO IP = 1, MIP
             XC = VOQ(2*MIP+IP)
             YC = VOQ(3*MIP+IP)
@@ -5772,5 +5780,84 @@ SUBROUTINE MARK_BUDGET_POINTS (KGRPNT, XCGRID, YCGRID)
    END IF
 
 end subroutine MARK_BUDGET_POINTS
+
+SUBROUTINE SWOEXC_FOR_OPS (CUOPS, STYPE, MIP, XP_OUT, YP_OUT, XC_OUT, YC_OUT, KGRPNT, XCGRID, YCGRID, CROSS)
+!  Wrap SWOEXC with a per-point-set coordinate cache on curvilinear grids
+!  so repeated output requests (e.g. TABLE + SPECOUT or many nonstationary
+!  output times) do not relocate the same points on every call.
+   USE, INTRINSIC :: ISO_FORTRAN_ENV, ONLY: INT64, REAL64
+   USE OUTP_DATA, ONLY: OPSDAT
+   USE swan_services, ONLY: CVMESH_ENSURE_INDEX
+   USE swan_diagnostics_level, ONLY: ITEST, LTRACE
+   USE swan_test_output, ONLY: INTES, IOUTES
+   USE swan_computational_grid_kind, ONLY: OPTG
+   USE swan_computational_grid, ONLY: MXC, MYC, MCGRD, ONED
+   USE M_PARALL, ONLY: MXF, MYF
+   USE swan_global_grid, ONLY: MXCGL, MYCGL, MCGRDGL, KGRPGL, XGRDGL, YGRDGL
+
+   TYPE(OPSDAT), INTENT(INOUT) :: CUOPS
+   CHARACTER(LEN=1), INTENT(IN) :: STYPE
+   INTEGER, INTENT(IN) :: MIP
+   REAL, INTENT(INOUT) :: XP_OUT(MIP), YP_OUT(MIP), XC_OUT(MIP), YC_OUT(MIP)
+   INTEGER, INTENT(IN) :: KGRPNT(MXC,MYC)
+   REAL, INTENT(IN) :: XCGRID(MXC,MYC), YCGRID(MXC,MYC)
+   LOGICAL, INTENT(INOUT) :: CROSS(4,MIP)
+
+   LOGICAL :: CAN_CACHE
+   INTEGER :: SIG(4), ITMP1, ITMP2, ITMP3, IP
+   REAL(REAL64) :: FP_X, FP_Y
+   INTEGER(INT64) :: FP_K
+   REAL :: DX_OFF, DY_OFF
+
+   CAN_CACHE = (OPTG.EQ.3 .AND. .NOT.ONED .AND. MIP.GT.0 .AND. STYPE.NE.'H' .AND. &
+      ITEST.LT.120 .AND. INTES.LT.20 .AND. IOUTES.LT.50 .AND. .NOT.LTRACE)
+   IF (.NOT.CAN_CACHE) THEN
+      CALL SWOEXC (STYPE, CUOPS%OPI, CUOPS%OPR, CUOPS%XP, CUOPS%YP, &
+         MIP, XP_OUT, YP_OUT, XC_OUT, YC_OUT, KGRPNT, XCGRID, YCGRID, CROSS)
+      RETURN
+   END IF
+
+   SIG = [OPTG, MXCGL, MYCGL, MCGRDGL]
+   ITMP1 = MXC; ITMP2 = MYC; ITMP3 = MCGRD
+   MXC = MXCGL; MYC = MYCGL; MCGRD = MCGRDGL
+   CALL CVMESH_ENSURE_INDEX (KGRPGL, XGRDGL, YGRDGL, FP_X, FP_Y, FP_K)
+   MXC = ITMP1; MYC = ITMP2; MCGRD = ITMP3
+
+   DX_OFF = REAL(MXF) - 1.
+   DY_OFF = REAL(MYF) - 1.
+
+   IF (CUOPS%CACHE_VALID .AND. CUOPS%CACHE_MIP.EQ.MIP .AND. &
+       ALL(CUOPS%CACHE_GRID_SIG.EQ.SIG) .AND. CUOPS%CACHE_FP_K.EQ.FP_K .AND. &
+       CUOPS%CACHE_FP_X.EQ.FP_X .AND. CUOPS%CACHE_FP_Y.EQ.FP_Y) THEN
+      DO IP = 1, MIP
+         XP_OUT(IP) = CUOPS%XP_CACHE(IP)
+         YP_OUT(IP) = CUOPS%YP_CACHE(IP)
+         XC_OUT(IP) = CUOPS%XC_CACHE(IP) - DX_OFF
+         YC_OUT(IP) = CUOPS%YC_CACHE(IP) - DY_OFF
+      END DO
+      RETURN
+   END IF
+
+   CALL SWOEXC (STYPE, CUOPS%OPI, CUOPS%OPR, CUOPS%XP, CUOPS%YP, &
+      MIP, XP_OUT, YP_OUT, XC_OUT, YC_OUT, KGRPNT, XCGRID, YCGRID, CROSS)
+
+   IF (ALLOCATED(CUOPS%XP_CACHE)) DEALLOCATE(CUOPS%XP_CACHE)
+   IF (ALLOCATED(CUOPS%YP_CACHE)) DEALLOCATE(CUOPS%YP_CACHE)
+   IF (ALLOCATED(CUOPS%XC_CACHE)) DEALLOCATE(CUOPS%XC_CACHE)
+   IF (ALLOCATED(CUOPS%YC_CACHE)) DEALLOCATE(CUOPS%YC_CACHE)
+   ALLOCATE(CUOPS%XP_CACHE(MIP), CUOPS%YP_CACHE(MIP), CUOPS%XC_CACHE(MIP), CUOPS%YC_CACHE(MIP))
+   DO IP = 1, MIP
+      CUOPS%XP_CACHE(IP) = XP_OUT(IP)
+      CUOPS%YP_CACHE(IP) = YP_OUT(IP)
+      CUOPS%XC_CACHE(IP) = XC_OUT(IP) + DX_OFF
+      CUOPS%YC_CACHE(IP) = YC_OUT(IP) + DY_OFF
+   END DO
+   CUOPS%CACHE_MIP = MIP
+   CUOPS%CACHE_GRID_SIG = SIG
+   CUOPS%CACHE_FP_X = FP_X
+   CUOPS%CACHE_FP_Y = FP_Y
+   CUOPS%CACHE_FP_K = FP_K
+   CUOPS%CACHE_VALID = .TRUE.
+END SUBROUTINE SWOEXC_FOR_OPS
 
 end module swan_output_orchestration

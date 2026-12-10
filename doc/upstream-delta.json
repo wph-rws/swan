@@ -386,7 +386,7 @@
       "status": "differs",
       "measured": "differs in: triad_dcta.spc, triad_dcta_sources.spc",
       "fork_output": {
-        "triad_dcta.spc": "3c63863cd0e3dc94ffaca3e4a94992db243ccea28d9efc6c6acac77b8de931e7",
+        "triad_dcta.spc": "01915404b2fff3d53a6efc1bf01a74fbc11e3039d9b32d9678faa26d4b989abe",
         "triad_dcta.tbl": "6cc8dba37dac46dc862df9faab675ce27fdcb6f9cd2e65d76ddac40b2603dc64",
         "triad_dcta_sources.spc": "655f6b2efeab1b45faee50e0d5b1cc552866ff6edb2e116d241c75f755d6d6af"
       },

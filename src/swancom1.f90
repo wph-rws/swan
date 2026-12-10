@@ -165,9 +165,12 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
    USE m_constants, ONLY: init_constants
    USE m_xnldata
    USE m_fileio
-   USE m_propcache, ONLY: prop_cache_reset, swp_cache_reset
+   USE m_propcache, ONLY: prop_cache_reset, swp_cache_reset, prop_cache_valid, prop_kwave, prop_cgo, &
+      swp_cache_valid, swp_win, SWP_FLAG_SKIP
    USE swan_fftw_compat, ONLY: cfft2i
-   USE swan_esmf_coupling_backend, ONLY: reset_exponential_wind_input
+   USE swan_esmf_coupling_backend, ONLY: esmf_coupling_enabled, reset_exponential_wind_input
+   USE swan_wind_source, ONLY: WINDP1
+   USE SdsBabanin, ONLY: SWIND0_NRL, SWIND_DBYB
 
    IMPLICIT NONE(TYPE, EXTERNAL)
 
@@ -1006,7 +1009,10 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
    !$ INTEGER :: NTHR_SWEEP, NX_SWP, NY_SWP, TX_BLK, TY_BLK, NTX, NTY
    !$ INTEGER :: N_TILES_TOTAL, TILES_DONE, Q_HEAD, Q_TAIL, TILE_EPOCH
    !$ INTEGER :: TX, TY, U_TILE, V_TILE, TILES_LEFT, SEEN_EPOCH, CUR_EPOCH
-   !$ INTEGER, ALLOCATABLE :: TILE_DEPS(:,:), READY_TX(:), READY_TY(:)
+   !$ INTEGER :: SKIP_TOP, STX, STY
+   !$ LOGICAL :: TILE_HAS_WORK
+   !$ INTEGER, ALLOCATABLE :: TILE_DEPS(:,:), READY_TX(:), READY_TY(:), SKIP_TX(:), SKIP_TY(:)
+   !$ LOGICAL, ALLOCATABLE :: TILE_ACTIVE(:,:)
    LOGICAL :: UNDERFLOW_WAS_GRADUAL, OBST_DIRTY
    INTEGER :: IGP_SWEEP
    INTEGER :: IX_NEXT, IY_NEXT
@@ -1382,12 +1388,18 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
    !$ ALLOCATE(ROW_DONE(16, MAX(1, MAX(MXC, MYC))))
    !$ IF (IQCM.GT.0 .OR. IQUAD.EQ.51 .OR. IQUAD.EQ.52 .OR. IQUAD.EQ.53) THEN
       !$ ALLOCATE(TILE_DEPS(MAX(1,MXC), MAX(1,MYC)))
+      !$ ALLOCATE(TILE_ACTIVE(MAX(1,MXC), MAX(1,MYC)))
       !$ ALLOCATE(READY_TX(MAX(1,MXC)*MAX(1,MYC)))
       !$ ALLOCATE(READY_TY(MAX(1,MXC)*MAX(1,MYC)))
+      !$ ALLOCATE(SKIP_TX(MAX(1,MXC)*MAX(1,MYC)))
+      !$ ALLOCATE(SKIP_TY(MAX(1,MXC)*MAX(1,MYC)))
    !$ ELSE
       !$ ALLOCATE(TILE_DEPS(MAX(1,(MXC+3)/4), MAX(1,(MYC+3)/4)))
+      !$ ALLOCATE(TILE_ACTIVE(MAX(1,(MXC+3)/4), MAX(1,(MYC+3)/4)))
       !$ ALLOCATE(READY_TX(MAX(1,(MXC+3)/4)*MAX(1,(MYC+3)/4)))
       !$ ALLOCATE(READY_TY(MAX(1,(MXC+3)/4)*MAX(1,(MYC+3)/4)))
+      !$ ALLOCATE(SKIP_TX(MAX(1,(MXC+3)/4)*MAX(1,(MYC+3)/4)))
+      !$ ALLOCATE(SKIP_TY(MAX(1,(MXC+3)/4)*MAX(1,(MYC+3)/4)))
    !$ END IF
 !
 
@@ -1532,6 +1544,7 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
       !$OMP PRIVATE(JDUM,ROW_ACTIVE,STOP_REQUESTED,SWEEP_LAYOUT) &
       !$OMP PRIVATE(QTL1,QTL2) &
       !$OMP PRIVATE(ROW_IDX, UPWIND_ROW, U_POS, PREV_DONE, SPIN_CNT, TX, TY, U_TILE, V_TILE, TILES_LEFT, SEEN_EPOCH, CUR_EPOCH) &
+      !$OMP PRIVATE(SKIP_TOP, STX, STY, TILE_HAS_WORK) &
       !$OMP PRIVATE(UNDERFLOW_WAS_GRADUAL) &
       !$OMP FIRSTPRIVATE(TESTFL, RDFSIN)
 !
@@ -1631,19 +1644,10 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
       ALLOCATE(THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%SOURCE%DIA%DSNL(0,0))
    END IF
 !     *** triads ***                                                      42.01
-   IF ( ITRIAD.GT.0 ) THEN
-      IF (ITRIAD.EQ.1 .OR. ITRIAD.EQ.11 .OR. ITRIAD.EQ.2 .OR. ITRIAD.EQ.3) THEN
-         ALLOCATE(QTL1(  0,0))
-         ALLOCATE(QTL2(  0,0))
-      ELSE IF (ITRIAD.EQ.5) THEN
-         ALLOCATE(QTL1(TRIADS%frequency_dimension,2))
-         ALLOCATE(QTL2(TRIADS%frequency_dimension,2))
-      ENDIF
-   ELSE
-!        *** no triads ***                                                42.01
-      ALLOCATE(QTL1(0,0))
-      ALLOCATE(QTL2(0,0))
-   ENDIF
+!     All triad models read their factors directly from TRIADS after the
+!     Ursell check; QTL1/QTL2 stay empty placeholders for the call interface.
+   ALLOCATE(QTL1(0,0))
+   ALLOCATE(QTL2(0,0))
 
 !     *** for obstacles, to store the transmission coefficients ***
 !     *** and contribution to the source terms                  ***
@@ -1775,12 +1779,7 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
       THREAD_WORKSPACES%STRUCTURED(THREAD_INDEX)%SOURCE%FFT%UYFT  = (0.,0.)
    ENDIF
 !     *** triads ***                                                      42.01
-   IF (ITRIAD.EQ.1 .OR. ITRIAD.EQ.11) THEN
-      QTL2 = 0.
-   ELSE IF (ITRIAD.EQ.2 .OR. ITRIAD.EQ.3 .OR. ITRIAD.EQ.5) THEN
-      QTL1 = 0.
-      QTL2 = 0.
-   ENDIF
+!     QTL1/QTL2 are zero-sized; all triad models read from TRIADS directly.
 
 !----------------------------------------------------------------------   40.31
 !     End initialization private arrays.                                  40.31
@@ -2268,9 +2267,11 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
             !$ END IF
             !$ NTX = (NX_SWP + TX_BLK - 1) / TX_BLK
             !$ NTY = (NY_SWP + TY_BLK - 1) / TY_BLK
-            !$ N_TILES_TOTAL = NTX * NTY
+            !$ N_TILES_TOTAL = 0
             !$ TILES_DONE = 0
             !$ TILE_EPOCH = 0
+            !$ Q_HEAD = 1
+            !$ Q_TAIL = 0
             !$ DO TY = 1, NTY
                !$ DO TX = 1, NTX
                   !$ IF (TX.EQ.1 .AND. TY.EQ.1) THEN
@@ -2280,12 +2281,41 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
                   !$ ELSE
                      !$ TILE_DEPS(TX, TY) = 2
                   !$ END IF
+                  !$ TILE_HAS_WORK = .FALSE.
+                  !$ DO V_TILE = (TY - 1) * TY_BLK + 1, MIN(TY * TY_BLK, NY_SWP)
+                     !$ IY = IY1 - (V_TILE - 1) * KSY
+                     !$ DO U_TILE = (TX - 1) * TX_BLK + 1, MIN(TX * TX_BLK, NX_SWP)
+                        !$ IX = IX1 - (U_TILE - 1) * KSX
+                        !$ IGP_SWEEP = KGRPNT(IX, IY)
+                        !$ IF (IGP_SWEEP.LE.1) CYCLE
+                        !$ IF (COMPDA(IGP_SWEEP, JDP2).LE.DEPMIN) CYCLE
+                        !$ IF (FROZEN(IGP_SWEEP)) CYCLE
+                        !$ IF (swp_cache_valid .AND. .NOT.CALM_ON) THEN
+                           !$ IF (IAND(swp_win(4, IGP_SWEEP, SWPDIR), SWP_FLAG_SKIP).NE.0) CYCLE
+                        !$ END IF
+                        !$ TILE_HAS_WORK = .TRUE.
+                        !$ EXIT
+                     !$ END DO
+                     !$ IF (TILE_HAS_WORK) EXIT
+                  !$ END DO
+                  !$ TILE_ACTIVE(TX, TY) = TILE_HAS_WORK
+                  !$ IF (TILE_HAS_WORK) N_TILES_TOTAL = N_TILES_TOTAL + 1
                !$ END DO
             !$ END DO
-            !$ Q_HEAD = 1
-            !$ Q_TAIL = 1
-            !$ READY_TX(1) = 1
-            !$ READY_TY(1) = 1
+            !$ DO TY = 1, NTY
+               !$ DO TX = 1, NTX
+                  !$ IF (TILE_DEPS(TX, TY).EQ.0) THEN
+                     !$ IF (TILE_ACTIVE(TX, TY)) THEN
+                        !$ Q_TAIL = Q_TAIL + 1
+                        !$ READY_TX(Q_TAIL) = TX
+                        !$ READY_TY(Q_TAIL) = TY
+                     !$ ELSE
+                        !$ IF (TX.LT.NTX) TILE_DEPS(TX + 1, TY) = TILE_DEPS(TX + 1, TY) - 1
+                        !$ IF (TY.LT.NTY) TILE_DEPS(TX, TY + 1) = TILE_DEPS(TX, TY + 1) - 1
+                     !$ END IF
+                  !$ END IF
+               !$ END DO
+            !$ END DO
          !$ END IF
 
 !----------------------------------------------------------------------   40.31
@@ -2327,16 +2357,6 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
                   !$ IY = IY1 - (V_TILE - 1) * KSY
                   !$ DO U_TILE = (TX - 1) * TX_BLK + 1, MIN(TX * TX_BLK, NX_SWP)
                      !$ IX = IX1 - (U_TILE - 1) * KSX
-!                    fetch the data of the next point of the tile ahead of use;
-!                    the arguments 6 and 7 are its place in the tile, counted
-!                    from 1, so that only neighbours in other tiles are fetched
-                     !$ IF (U_TILE.LT.MIN(TX * TX_BLK, NX_SWP)) THEN
-                        !$ CALL PREFETCH_SWEEP_POINT(IX - KSX, IY, KSX, KSY, SWPDIR, U_TILE - (TX - 1) * TX_BLK + 1, &
-                           !$ V_TILE - (TY - 1) * TY_BLK, KGRPNT, AC2, AC1, NSTATC.GT.0)
-                     !$ ELSE IF (V_TILE.LT.MIN(TY * TY_BLK, NY_SWP)) THEN
-                        !$ CALL PREFETCH_SWEEP_POINT(IX1 - (TX - 1) * TX_BLK * KSX, IY - KSY, KSX, KSY, SWPDIR, 1, &
-                           !$ V_TILE - (TY - 1) * TY_BLK + 1, KGRPNT, AC2, AC1, NSTATC.GT.0)
-                     !$ END IF
                      !$ IGP_SWEEP = KGRPNT(IX, IY)
                      !$ IF (IGP_SWEEP .LE. 1) CYCLE
                      !$ IF (COMPDA(IGP_SWEEP, JDP2) .LE. DEPMIN) CYCLE
@@ -2349,6 +2369,17 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
                            !$ CYCLE
                         !$ END IF
                         !$ CALM_DONE(IGP_SWEEP) = CALM_PT
+                     !$ END IF
+!                    fetch the data of the next point of the tile ahead of use
+!                    only once we know the current point actually computes;
+!                    arguments 6 and 7 are its place in the tile, counted
+!                    from 1, so that only neighbours in other tiles are fetched
+                     !$ IF (U_TILE.LT.MIN(TX * TX_BLK, NX_SWP)) THEN
+                        !$ CALL PREFETCH_SWEEP_POINT(IX - KSX, IY, KSX, KSY, SWPDIR, U_TILE - (TX - 1) * TX_BLK + 1, &
+                           !$ V_TILE - (TY - 1) * TY_BLK, KGRPNT, COMPDA(1,JDP2), AC2, AC1, NSTATC.GT.0)
+                     !$ ELSE IF (V_TILE.LT.MIN(TY * TY_BLK, NY_SWP)) THEN
+                        !$ CALL PREFETCH_SWEEP_POINT(IX1 - (TX - 1) * TX_BLK * KSX, IY - KSY, KSX, KSY, SWPDIR, 1, &
+                           !$ V_TILE - (TY - 1) * TY_BLK + 1, KGRPNT, COMPDA(1,JDP2), AC2, AC1, NSTATC.GT.0)
                      !$ END IF
                      !$ IF (timing_enabled) CALL SWTSTA(104)
                      !$ CALL SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, default_time_context%DT, XIS, &
@@ -2384,22 +2415,68 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
                !$ END DO
                !$OMP CRITICAL(TILE_Q)
                !$ TILES_DONE = TILES_DONE + 1
+               !$ SKIP_TOP = 0
                !$ IF (TX .LT. NTX) THEN
                   !$ TILE_DEPS(TX + 1, TY) = TILE_DEPS(TX + 1, TY) - 1
                   !$ IF (TILE_DEPS(TX + 1, TY) .EQ. 0) THEN
-                     !$ Q_TAIL = Q_TAIL + 1
-                     !$ READY_TX(Q_TAIL) = TX + 1
-                     !$ READY_TY(Q_TAIL) = TY
+                     !$ IF (TILE_ACTIVE(TX + 1, TY)) THEN
+                        !$ Q_TAIL = Q_TAIL + 1
+                        !$ READY_TX(Q_TAIL) = TX + 1
+                        !$ READY_TY(Q_TAIL) = TY
+                     !$ ELSE
+                        !$ SKIP_TOP = SKIP_TOP + 1
+                        !$ SKIP_TX(SKIP_TOP) = TX + 1
+                        !$ SKIP_TY(SKIP_TOP) = TY
+                     !$ END IF
                   !$ END IF
                !$ END IF
                !$ IF (TY .LT. NTY) THEN
                   !$ TILE_DEPS(TX, TY + 1) = TILE_DEPS(TX, TY + 1) - 1
                   !$ IF (TILE_DEPS(TX, TY + 1) .EQ. 0) THEN
-                     !$ Q_TAIL = Q_TAIL + 1
-                     !$ READY_TX(Q_TAIL) = TX
-                     !$ READY_TY(Q_TAIL) = TY + 1
+                     !$ IF (TILE_ACTIVE(TX, TY + 1)) THEN
+                        !$ Q_TAIL = Q_TAIL + 1
+                        !$ READY_TX(Q_TAIL) = TX
+                        !$ READY_TY(Q_TAIL) = TY + 1
+                     !$ ELSE
+                        !$ SKIP_TOP = SKIP_TOP + 1
+                        !$ SKIP_TX(SKIP_TOP) = TX
+                        !$ SKIP_TY(SKIP_TOP) = TY + 1
+                     !$ END IF
                   !$ END IF
                !$ END IF
+               !$ DO WHILE (SKIP_TOP .GT. 0)
+                  !$ STX = SKIP_TX(SKIP_TOP)
+                  !$ STY = SKIP_TY(SKIP_TOP)
+                  !$ SKIP_TOP = SKIP_TOP - 1
+                  !$ IF (STX .LT. NTX) THEN
+                     !$ TILE_DEPS(STX + 1, STY) = TILE_DEPS(STX + 1, STY) - 1
+                     !$ IF (TILE_DEPS(STX + 1, STY) .EQ. 0) THEN
+                        !$ IF (TILE_ACTIVE(STX + 1, STY)) THEN
+                           !$ Q_TAIL = Q_TAIL + 1
+                           !$ READY_TX(Q_TAIL) = STX + 1
+                           !$ READY_TY(Q_TAIL) = STY
+                        !$ ELSE
+                           !$ SKIP_TOP = SKIP_TOP + 1
+                           !$ SKIP_TX(SKIP_TOP) = STX + 1
+                           !$ SKIP_TY(SKIP_TOP) = STY
+                        !$ END IF
+                     !$ END IF
+                  !$ END IF
+                  !$ IF (STY .LT. NTY) THEN
+                     !$ TILE_DEPS(STX, STY + 1) = TILE_DEPS(STX, STY + 1) - 1
+                     !$ IF (TILE_DEPS(STX, STY + 1) .EQ. 0) THEN
+                        !$ IF (TILE_ACTIVE(STX, STY + 1)) THEN
+                           !$ Q_TAIL = Q_TAIL + 1
+                           !$ READY_TX(Q_TAIL) = STX
+                           !$ READY_TY(Q_TAIL) = STY + 1
+                        !$ ELSE
+                           !$ SKIP_TOP = SKIP_TOP + 1
+                           !$ SKIP_TX(SKIP_TOP) = STX
+                           !$ SKIP_TY(SKIP_TOP) = STY + 1
+                        !$ END IF
+                     !$ END IF
+                  !$ END IF
+               !$ END DO
                !$OMP ATOMIC UPDATE
                !$ TILE_EPOCH = TILE_EPOCH + 1
                !$OMP END CRITICAL(TILE_Q)
@@ -2464,14 +2541,6 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
                      !$ U_POS = U_POS + 1
                      CALL map_sweep_point(SWEEP_LAYOUT, JDUM, II, &
                         ROW_ACTIVE, IX, IY)
-!                    fetch the data of the next point of the row ahead of use
-                     IF ((II + SWEEP_LAYOUT%inner_step - SWEEP_LAYOUT%inner_last) * &
-                        SWEEP_LAYOUT%inner_step.LE.0) THEN
-                        CALL map_sweep_point(SWEEP_LAYOUT, JDUM, II + SWEEP_LAYOUT%inner_step, &
-                           NEXT_ACTIVE, IX_NEXT, IY_NEXT)
-                        IF (NEXT_ACTIVE) CALL PREFETCH_SWEEP_POINT(IX_NEXT, IY_NEXT, KSX, KSY, SWPDIR, 3, 3, &
-                           KGRPNT, AC2, AC1, NSTATC.GT.0)
-                     END IF
                      IGP_SWEEP = KGRPNT(IX,IY)
                      IF (NPTST.EQ.0) THEN
                         IF (IGP_SWEEP.LE.1 .OR. COMPDA(IGP_SWEEP,JDP2).LE.DEPMIN .OR. FROZEN(IGP_SWEEP)) THEN
@@ -2481,6 +2550,14 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
                            !$ END IF
                            CYCLE
                         END IF
+                     END IF
+!                    fetch the data of the next point of the row ahead of use
+                     IF ((II + SWEEP_LAYOUT%inner_step - SWEEP_LAYOUT%inner_last) * &
+                        SWEEP_LAYOUT%inner_step.LE.0) THEN
+                        CALL map_sweep_point(SWEEP_LAYOUT, JDUM, II + SWEEP_LAYOUT%inner_step, &
+                           NEXT_ACTIVE, IX_NEXT, IY_NEXT)
+                        IF (NEXT_ACTIVE) CALL PREFETCH_SWEEP_POINT(IX_NEXT, IY_NEXT, KSX, KSY, SWPDIR, 3, 3, &
+                           KGRPNT, COMPDA(1,JDP2), AC2, AC1, NSTATC.GT.0)
                      END IF
 !
 !----------------------------------------------------------------------   40.22
@@ -3077,10 +3154,14 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
    DEALLOCATE(MEMSINB)
    !$ DEALLOCATE(ROW_DONE)
    !$ DEALLOCATE(TILE_DEPS)
+   !$ DEALLOCATE(TILE_ACTIVE)
    !$ DEALLOCATE(READY_TX)
    !$ DEALLOCATE(READY_TY)
+   !$ DEALLOCATE(SKIP_TX)
+   !$ DEALLOCATE(SKIP_TY)
    DEALLOCATE(SWTSDA)
-   IF (NSTATC.EQ.0 .OR. DYNDEP .OR. LSETUP.GT.0 .OR. IT.GE.MTC) CALL swp_cache_reset()
+   IF (NSTATC.EQ.0 .OR. LSETUP.GT.0 .OR. IT.GE.MTC .OR. IMUD.NE.0 .OR. &
+      (DYNDEP .AND. ICUR.NE.0)) CALL swp_cache_reset()
    IF (LSETUP.GT.0) CALL cleanup_setup_workspace()
    IF (timing_enabled) CALL SWTSTO(101)
 !----------------------------------------------------------------------   40.22
@@ -3111,13 +3192,14 @@ end subroutine SWCOMP
 !     sweep on one thread that cost 11% of the run time of the so-rp deck
 !     (VTune, 3 December 2026). So a row of the sweep passes 3 for both,
 !     and a tile only asks for the neighbours that lie in another tile.
-SUBROUTINE PREFETCH_SWEEP_POINT(IX, IY, KSX, KSY, SWPDIR, KX_FIRST, KY_FIRST, KGRPNT, AC2, AC1, HAS_AC1)
+SUBROUTINE PREFETCH_SWEEP_POINT(IX, IY, KSX, KSY, SWPDIR, KX_FIRST, KY_FIRST, KGRPNT, DEP2, AC2, AC1, HAS_AC1)
 
    USE, INTRINSIC :: ISO_C_BINDING, ONLY: C_SIZE_T
    USE swan_prefetch, ONLY: prefetch_range
    USE m_propcache, ONLY: swp_cache_valid, swp_kc, swp_r, swp_win, swp_refr, prop_kwave, &
-      prop_cgo, prop_sinh2
+      prop_cgo, prop_sinh2, SWP_FLAG_SKIP
    USE swan_computational_grid, ONLY: MXC, MYC, MCGRD
+   USE swan_physical_settings, ONLY: DEPMIN
    USE swan_spectral_grid, ONLY: MDC, MSC
    USE swan_propagation_scheme, ONLY: PROPSC
 
@@ -3125,15 +3207,23 @@ SUBROUTINE PREFETCH_SWEEP_POINT(IX, IY, KSX, KSY, SWPDIR, KX_FIRST, KY_FIRST, KG
 
    INTEGER, INTENT(IN) :: IX, IY, KSX, KSY, SWPDIR, KX_FIRST, KY_FIRST
    INTEGER, INTENT(IN) :: KGRPNT(MXC,MYC)
+   REAL, INTENT(IN) :: DEP2(MCGRD)
    REAL, INTENT(IN) :: AC2(MDC,MSC,MCGRD), AC1(MDC,MSC,MCGRD)
    LOGICAL, INTENT(IN) :: HAS_AC1
 
-   INTEGER :: IP, IPU, K, NBACK, IXU, IYU
+   INTEGER :: IP, IPU, K, NBACK, IXU, IYU, PROPSL_P
    INTEGER(C_SIZE_T) :: SPEC_BYTES, FREQ_BYTES
 
    IF (IX.LT.1 .OR. IX.GT.MXC .OR. IY.LT.1 .OR. IY.GT.MYC) RETURN
    IP = KGRPNT(IX,IY)
    IF (IP.LE.1) RETURN
+   IF (DEP2(IP).LE.DEPMIN) RETURN
+   PROPSL_P = PROPSC
+   IF (swp_cache_valid) THEN
+      IF (IAND(swp_win(4, IP, SWPDIR), SWP_FLAG_SKIP).NE.0) RETURN
+      PROPSL_P = INT(swp_win(3, IP, SWPDIR))
+      IF (PROPSL_P.LE.0) PROPSL_P = PROPSC
+   END IF
    SPEC_BYTES = 4_C_SIZE_T * INT(MDC, C_SIZE_T) * INT(MSC, C_SIZE_T)
    FREQ_BYTES = 4_C_SIZE_T * INT(MSC, C_SIZE_T)
 
@@ -3142,19 +3232,23 @@ SUBROUTINE PREFETCH_SWEEP_POINT(IX, IY, KSX, KSY, SWPDIR, KX_FIRST, KY_FIRST, KG
 
 !  upwind neighbours; second-order schemes reach two points back
    NBACK = 1
-   IF (PROPSC.GE.2) NBACK = 2
+   IF (PROPSL_P.GE.2) NBACK = 2
    DO K = MAX(1, KX_FIRST), NBACK
       IXU = IX + K*KSX
       IF (IXU.GE.1 .AND. IXU.LE.MXC) THEN
          IPU = KGRPNT(IXU,IY)
-         IF (IPU.GT.1) CALL prefetch_range(AC2(1,1,IPU), SPEC_BYTES)
+         IF (IPU.GT.1) THEN
+            IF (DEP2(IPU).GT.DEPMIN) CALL prefetch_range(AC2(1,1,IPU), SPEC_BYTES)
+         END IF
       END IF
    END DO
    DO K = MAX(1, KY_FIRST), NBACK
       IYU = IY + K*KSY
       IF (IYU.GE.1 .AND. IYU.LE.MYC) THEN
          IPU = KGRPNT(IX,IYU)
-         IF (IPU.GT.1) CALL prefetch_range(AC2(1,1,IPU), SPEC_BYTES)
+         IF (IPU.GT.1) THEN
+            IF (DEP2(IPU).GT.DEPMIN) CALL prefetch_range(AC2(1,1,IPU), SPEC_BYTES)
+         END IF
       END IF
    END DO
 
@@ -3682,7 +3776,7 @@ SUBROUTINE SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, DT, XIS, SWTSDA, INOCNV, 
 !     FULL_SPROXY    : whether the propagation velocities are worked out
 !                      for all bins at all points of the stencil
    LOGICAL  FULL_SPROXY, OLD_DEP_SAME, DIRECT_ADV, NEED_OLD_CGO, NEED_CAX_IS2, CACHE_DIRECT
-   LOGICAL  USE_SWEEP_FAST, ZERO_REFR_TAIL_PT, CAS_IS_1D_PT, HAS_SHEAR_PT, FULL_IS_PT
+   LOGICAL  USE_SWEEP_FAST, ZERO_REFR_TAIL_PT, CAS_IS_1D_PT, HAS_SHEAR_PT, FULL_IS_PT, ONLY_1D_SIP_PT
    INTEGER  IS_REFR_MAX_PT, IDLO_C, IDHI_C, ID_CAS, NSEG_C, ISEG_C, SEG_LO_C(2), SEG_HI_C(2)
    INTEGER(INT16) :: SWP_FLAGS
    REAL :: CAST2_C, DLOC_C, KD_C, RDX1_H, RDX2_H, RDY1_H, RDY2_H
@@ -4642,15 +4736,9 @@ SUBROUTINE SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, DT, XIS, SWTSDA, INOCNV, 
 !       *** fill in the triad interpolation and scaling factors           42.01
 !           for current grid point                                        42.01
 
-!     LTA (ITRIAD 1 and 11) and SPB/FTIM (ITRIAD 2 and 3) read their
-!     factors directly from TRIADS after the Ursell check; copying them
-!     to QTL1/QTL2 at every visit took up to 30% of SPB/FTIM runs.
-      IF (ITRIAD.EQ.5) THEN
-         QTL1(:,1) = TRIADS%interpolation(:,1)
-         QTL1(:,2) = TRIADS%interpolation(:,2)
-         QTL2(:,1) = TRIADS%scaling(:,st_kc(1),1)
-         QTL2(:,2) = TRIADS%scaling(:,st_kc(1),2)
-      ENDIF
+!     All triad models (LTA, SPB/FTIM and DCTA) read their factors directly
+!     from TRIADS after the Ursell check, avoiding per-visit copies to
+!     QTL1/QTL2 on deep-water points where triads are inactive.
 
 !       *** estimate action density in case of first iteration ***
 !       *** in stationary mode (since it is zero in first      ***
@@ -4791,6 +4879,14 @@ SUBROUTINE SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, DT, XIS, SWTSDA, INOCNV, 
       IF (timing_enabled) CALL SWTSTA(118)
       ZERO_REFR_TAIL_PT = BALANCE_RESIDUAL%enabled .OR. &
          ((DYNDEP .OR. ICUR.EQ.1) .AND. PNUMS(PNUMS_SCHEMEFR).NE.0.)
+      ONLY_1D_SIP_PT = .NOT.BALANCE_RESIDUAL%enabled .AND. ICUR.EQ.0 .AND. DYNDEP .AND. &
+         ITFRE.NE.0 .AND. INT(PNUMS(PNUMS_SCHEMEFR)).EQ.1 .AND. INT(PNUMS(PNUMS_LCSON)).NE.1 .AND. &
+         NINT(PNUMS(PNUMS_SIPMAX)).GE.1 .AND. NINT(PNUMS(PNUMS_SIPPRN)).EQ.0 .AND. &
+         .NOT.(TESTFL .AND. ITEST.GE.120) .AND. MSC.GE.2 .AND. MSC.LE.64 .AND. &
+         WINDOW%exact_sector .AND. WINDOW%same_range .AND. WINDOW%ISSTOP.EQ.MSC .AND. &
+         (WINDOW%IDCMAX(1) - WINDOW%IDCMIN(1) + 1).GE.2 .AND. &
+         (WINDOW%IDCMAX(1) - WINDOW%IDCMIN(1) + 1).LT.MDC .AND. &
+         .NOT.(WINDOW%IDCMIN(1).EQ.1 .AND. WINDOW%IDCMAX(1).EQ.MDC)
       IF (SL_SAME_LEVELS) THEN
 !          the velocities of the old time level are those of the new one
          CALL ACTION (WINDOW, SPCSIG, AC2, CAX, CAY, CAS, CAD, SYSTEM_MATRIX, LSWMAT(1,1,JABLK), &
@@ -4801,7 +4897,8 @@ SUBROUTINE SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, DT, XIS, SWTSDA, INOCNV, 
                USE_CACHE=CACHE_DIRECT, USE_OLD_CACHE=.FALSE., &
                USE_REFR_CACHE=(USE_SWEEP_FAST .AND. swp_refr_valid), IS_REFR_MAX=IS_REFR_MAX_PT, &
                ZERO_REFR_TAIL=ZERO_REFR_TAIL_PT, CAS_1D=CAS_IS_1D_PT, HAS_SHEAR=HAS_SHEAR_PT, &
-               FULL_IS=FULL_IS_PT, DIFFR=DIFFR, DIFFR_ALL5=(IAND(SWP_FLAGS, SWP_FLAG_ALL5_WET).NE.0))
+               FULL_IS=FULL_IS_PT, DIFFR=DIFFR, DIFFR_ALL5=(IAND(SWP_FLAGS, SWP_FLAG_ALL5_WET).NE.0), &
+               ONLY_1D_SIP=ONLY_1D_SIP_PT)
       ELSE IF (NEED_OLD_CGO) THEN
          CALL ACTION (WINDOW, SPCSIG, AC2, CAX, CAY, CAS, CAD, SYSTEM_MATRIX, LSWMAT(1,1,JABLK), &
                LSWMAT(1,1,JABIN), SWMATR(1,1,JLEK1), AC1, DYNDEP, RDX, RDY, SWPDIR, IX, IY, KSX, KSY, &
@@ -4811,7 +4908,8 @@ SUBROUTINE SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, DT, XIS, SWTSDA, INOCNV, 
                USE_CACHE=CACHE_DIRECT, USE_OLD_CACHE=CACHE_DIRECT, &
                USE_REFR_CACHE=(USE_SWEEP_FAST .AND. swp_refr_valid), IS_REFR_MAX=IS_REFR_MAX_PT, &
                ZERO_REFR_TAIL=ZERO_REFR_TAIL_PT, CAS_1D=CAS_IS_1D_PT, HAS_SHEAR=HAS_SHEAR_PT, &
-               FULL_IS=FULL_IS_PT, DIFFR=DIFFR, DIFFR_ALL5=(IAND(SWP_FLAGS, SWP_FLAG_ALL5_WET).NE.0))
+               FULL_IS=FULL_IS_PT, DIFFR=DIFFR, DIFFR_ALL5=(IAND(SWP_FLAGS, SWP_FLAG_ALL5_WET).NE.0), &
+               ONLY_1D_SIP=ONLY_1D_SIP_PT)
       ELSE
          CALL ACTION (WINDOW, SPCSIG, AC2, CAX, CAY, CAS, CAD, SYSTEM_MATRIX, LSWMAT(1,1,JABLK), &
                LSWMAT(1,1,JABIN), SWMATR(1,1,JLEK1), AC1, DYNDEP, RDX, RDY, SWPDIR, IX, IY, KSX, KSY, &
@@ -4821,7 +4919,8 @@ SUBROUTINE SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, DT, XIS, SWTSDA, INOCNV, 
                USE_CACHE=CACHE_DIRECT, USE_OLD_CACHE=.FALSE., &
                USE_REFR_CACHE=(USE_SWEEP_FAST .AND. swp_refr_valid), IS_REFR_MAX=IS_REFR_MAX_PT, &
                ZERO_REFR_TAIL=ZERO_REFR_TAIL_PT, CAS_1D=CAS_IS_1D_PT, HAS_SHEAR=HAS_SHEAR_PT, &
-               FULL_IS=FULL_IS_PT, DIFFR=DIFFR, DIFFR_ALL5=(IAND(SWP_FLAGS, SWP_FLAG_ALL5_WET).NE.0))
+               FULL_IS=FULL_IS_PT, DIFFR=DIFFR, DIFFR_ALL5=(IAND(SWP_FLAGS, SWP_FLAG_ALL5_WET).NE.0), &
+               ONLY_1D_SIP=ONLY_1D_SIP_PT)
       ENDIF
       IF (timing_enabled) CALL SWTSTO(118)
 !
@@ -6244,7 +6343,7 @@ SUBROUTINE ACTION (WINDOW, SPCSIG, AC2, CAX, CAY, CAS, CAD, SYSTEM_MATRIX, ANYBL
       AC1, DYNDEP, RDX, RDY, SWPDIR, IX, IY, KSX, KSY, XCGRID, YCGRID, ITER, KGRPNT, OBREDF, CAX1, &
       CAY1, SPCDIR, CGO, CGO1, UX1, UY1, UX2, UY2, TRAC0, TRAC1, IGP, st_kc, st_cos, st_n, TESTFL, &
       PROPSL, HAS_OBS, USE_CACHE, USE_OLD_CACHE, USE_REFR_CACHE, IS_REFR_MAX, ZERO_REFR_TAIL, &
-      CAS_1D, HAS_SHEAR, FULL_IS, DIFFR, DIFFR_ALL5)
+      CAS_1D, HAS_SHEAR, FULL_IS, DIFFR, DIFFR_ALL5, ONLY_1D_SIP)
 
 !****************************************************************
 
@@ -6350,6 +6449,7 @@ SUBROUTINE ACTION (WINDOW, SPCSIG, AC2, CAX, CAY, CAS, CAD, SYSTEM_MATRIX, ANYBL
    INTEGER, INTENT(IN) :: PROPSL
    LOGICAL, INTENT(IN), OPTIONAL :: HAS_OBS, USE_CACHE, USE_OLD_CACHE
    LOGICAL, INTENT(IN), OPTIONAL :: USE_REFR_CACHE, ZERO_REFR_TAIL, CAS_1D, HAS_SHEAR, FULL_IS, DIFFR_ALL5
+   LOGICAL, INTENT(IN), OPTIONAL :: ONLY_1D_SIP
    INTEGER, INTENT(IN), OPTIONAL :: IS_REFR_MAX
    TYPE(diffraction_state_t), INTENT(IN), OPTIONAL :: DIFFR
    TYPE(system_matrix_t) :: SYSTEM_MATRIX
@@ -6508,7 +6608,7 @@ SUBROUTINE ACTION (WINDOW, SPCSIG, AC2, CAX, CAY, CAS, CAD, SYSTEM_MATRIX, ANYBL
    INTEGER :: NDISP
    LOGICAL :: WANT_GENR, WANT_REDS, WANT_TRAN, WANT_RADS
    LOGICAL :: OVERWRITE_D, OVERWRITE_S, DO_REFR_CACHE, DO_ZERO_TAIL
-   LOGICAL :: DO_CAS_1D, DO_SHEAR, IS_FULL_IS
+   LOGICAL :: DO_CAS_1D, DO_SHEAR, IS_FULL_IS, DO_ONLY_1D_SIP
    INTEGER :: IS_REFR_HI
 
    INTEGER, SAVE :: IENT = 0
@@ -6547,17 +6647,19 @@ SUBROUTINE ACTION (WINDOW, SPCSIG, AC2, CAX, CAY, CAS, CAD, SYSTEM_MATRIX, ANYBL
    IF (PRESENT(CAS_1D)) DO_CAS_1D = CAS_1D
    DO_SHEAR = .FALSE.
    IF (PRESENT(HAS_SHEAR)) DO_SHEAR = HAS_SHEAR
+   DO_ONLY_1D_SIP = .FALSE.
+   IF (PRESENT(ONLY_1D_SIP)) DO_ONLY_1D_SIP = ONLY_1D_SIP .AND. .NOT.WANT_TRAN
    IS_FULL_IS = WINDOW%same_range
    IF (PRESENT(FULL_IS)) IS_FULL_IS = IS_FULL_IS .OR. FULL_IS
 
    OVERWRITE_D = IREFR.NE.0 .AND. PROPFL.EQ.0 .AND. FULCIR .AND. WINDOW%exact_sector .AND. &
-      .NOT.WANT_TRAN .AND. .NOT.BUDGET_AT(IGP) .AND. MDC.LE.256 .AND. &
+      .NOT.WANT_TRAN .AND. MDC.LE.256 .AND. &
       (ICUR.EQ.0 .OR. IS_FULL_IS)
    OVERWRITE_S = (DYNDEP .OR. ICUR.EQ.1) .AND. ITFRE.NE.0 .AND. &
       INT(PNUMS(PNUMS_SCHEMEFR)).EQ.1 .AND. &
       ((ICUR.EQ.0 .AND. INT(PNUMS(PNUMS_LCSON)).NE.1) .OR. &
        (ICUR.EQ.1 .AND. IS_FULL_IS)) .AND. &
-      WINDOW%exact_sector .AND. .NOT.WANT_TRAN .AND. .NOT.BUDGET_AT(IGP) .AND. &
+      WINDOW%exact_sector .AND. .NOT.WANT_TRAN .AND. &
       WINDOW%ISSTOP.EQ.MSC .AND. MSC.GE.2 .AND. WINDOW%IDCMIN(1).LE.WINDOW%IDCMAX(1)
 
    IF (IREFR.NE.0 .AND. .NOT.OVERWRITE_D) THEN
@@ -6633,7 +6735,7 @@ SUBROUTINE ACTION (WINDOW, SPCSIG, AC2, CAX, CAY, CAS, CAD, SYSTEM_MATRIX, ANYBL
             CAS     ,SYSTEM_MATRIX%imat5l  ,SYSTEM_MATRIX%imatda  ,SYSTEM_MATRIX%imat6u  ,ANYBIN  , &
             SYSTEM_MATRIX%imatra  ,AC2     ,WINDOW  , &
             TRAC0   ,TRAC1   ,st_kc(1),st_n, TESTFL, STORE_TRAN=WANT_TRAN, OVERWRITE=OVERWRITE_S, &
-            CAS_1D=DO_CAS_1D)
+            CAS_1D=DO_CAS_1D, ONLY_1D_OFFDIAG=DO_ONLY_1D_SIP)
 
       ELSE IF ( INT(PNUMS(PNUMS_SCHEMEFR)) .EQ. 2 ) THEN
 
@@ -7155,11 +7257,11 @@ SUBROUTINE SINTGRL(SPCDIR, KWAVE, AC2, DEP2, POINT_INTEGRALS, RDX, RDY, AC2TOT, 
             CALL bottom_motion_factors(MSC, KWAVE(:,1), DEP2(IGP), SINH_K_X_DEP_2, TANH_K_X_DEP_2)
          END IF
          BLOCK
-            INTEGER :: IS_INT
+            INTEGER :: IS_INT, IS0, IS1, NBLK, K_INT
             REAL :: ACT_IS, ETOT_IS, SIG2_IS, SH2_IS
             REAL :: S_ACT, S_E1, S_E2, S_E4, S_EDRK, S_EK, S_AB2, S_UB2
-            REAL :: T_ACT(256), T_E1(256), T_E2(256), T_E4(256)
-            REAL :: T_EDRK(256), T_EK(256), T_AB2(256), T_UB2(256)
+            REAL :: T_ACT(64), T_E1(64), T_E2(64), T_E4(64)
+            REAL :: T_EDRK(64), T_EK(64)
             LOGICAL :: USE_PROP_CACHE, NEED_ST6_SWELL
             USE_PROP_CACHE = ALLOCATED(prop_sinh2) .AND. DEP2(IGP).GT.DEPMIN
             NEED_ST6_SWELL = IWCAP.EQ.8
@@ -7172,46 +7274,53 @@ SUBROUTINE SINTGRL(SPCDIR, KWAVE, AC2, DEP2, POINT_INTEGRALS, RDX, RDY, AC2TOT, 
             S_UB2  = 0.
             UT2    = 0.
             S_AB2  = 0.
-            IF (.NOT.NEED_ST6_SWELL .AND. MSC.LE.256) THEN
-               !$OMP SIMD PRIVATE(ACT_IS, ETOT_IS, SIG2_IS)
-               DO IS_INT = 1, MSC
-                  ACT_IS         = ACTOT_DSIG(IS_INT) * SIGPOW(IS_INT,1) * FRINTF_X_DDIR
-                  ETOT_IS        = ETOT_DSIG(IS_INT)
-                  SIG2_IS        = ACT_IS * SIGPOW(IS_INT,3)
-                  T_ACT(IS_INT)  = ACT_IS
-                  T_E1(IS_INT)   = ACT_IS * SIGPOW(IS_INT,2)
-                  T_E2(IS_INT)   = SIG2_IS
-                  T_E4(IS_INT)   = ACT_IS * SIGPOW(IS_INT,5)
-                  T_EDRK(IS_INT) = ETOT_IS / SQRT(KWAVE(IS_INT,1))
-                  T_EK(IS_INT)   = ETOT_IS * KWAVE(IS_INT,1)
-               END DO
-               DO IS_INT = 1, MSC
-                  S_ACT  = S_ACT  + T_ACT(IS_INT)
-                  S_E1   = S_E1   + T_E1(IS_INT)
-                  S_E2   = S_E2   + T_E2(IS_INT)
-                  S_E4   = S_E4   + T_E4(IS_INT)
-                  S_EDRK = S_EDRK + T_EDRK(IS_INT)
-                  S_EK   = S_EK   + T_EK(IS_INT)
-               END DO
-               IF (NEED_UB) THEN
-                  IF (USE_PROP_CACHE) THEN
-                     !$OMP SIMD
-                     DO IS_INT = 1, MSC
-                        T_AB2(IS_INT) = ETOT_DSIG(IS_INT) / prop_sinh2(IS_INT, IGP)
-                        T_UB2(IS_INT) = T_E2(IS_INT) / prop_sinh2(IS_INT, IGP)
-                     END DO
-                  ELSE
-                     !$OMP SIMD
-                     DO IS_INT = 1, MSC
-                        T_AB2(IS_INT) = ETOT_DSIG(IS_INT) / SINH_K_X_DEP_2(IS_INT)
-                        T_UB2(IS_INT) = T_E2(IS_INT) / SINH_K_X_DEP_2(IS_INT)
+            IF (.NOT.NEED_ST6_SWELL) THEN
+               DO IS0 = 1, MSC, 64
+                  IS1 = MIN(IS0 + 63, MSC)
+                  NBLK = IS1 - IS0 + 1
+                  !$OMP SIMD PRIVATE(IS_INT, ACT_IS, ETOT_IS, SIG2_IS)
+                  DO K_INT = 1, NBLK
+                     IS_INT        = IS0 + K_INT - 1
+                     ACT_IS        = ACTOT_DSIG(IS_INT) * SIGPOW(IS_INT,1) * FRINTF_X_DDIR
+                     ETOT_IS       = ETOT_DSIG(IS_INT)
+                     SIG2_IS       = ACT_IS * SIGPOW(IS_INT,3)
+                     T_ACT(K_INT)  = ACT_IS
+                     T_E1(K_INT)   = ACT_IS * SIGPOW(IS_INT,2)
+                     T_E2(K_INT)   = SIG2_IS
+                     T_E4(K_INT)   = ACT_IS * SIGPOW(IS_INT,5)
+                     T_EDRK(K_INT) = ETOT_IS / SQRT(KWAVE(IS_INT,1))
+                     T_EK(K_INT)   = ETOT_IS * KWAVE(IS_INT,1)
+                  END DO
+                  DO K_INT = 1, NBLK
+                     S_ACT  = S_ACT  + T_ACT(K_INT)
+                     S_E1   = S_E1   + T_E1(K_INT)
+                     S_E2   = S_E2   + T_E2(K_INT)
+                     S_E4   = S_E4   + T_E4(K_INT)
+                     S_EDRK = S_EDRK + T_EDRK(K_INT)
+                     S_EK   = S_EK   + T_EK(K_INT)
+                  END DO
+                  IF (NEED_UB) THEN
+                     IF (USE_PROP_CACHE) THEN
+                        !$OMP SIMD PRIVATE(IS_INT)
+                        DO K_INT = 1, NBLK
+                           IS_INT = IS0 + K_INT - 1
+                           T_ACT(K_INT) = ETOT_DSIG(IS_INT) / prop_sinh2(IS_INT, IGP)
+                           T_E1(K_INT)  = T_E2(K_INT) / prop_sinh2(IS_INT, IGP)
+                        END DO
+                     ELSE
+                        !$OMP SIMD PRIVATE(IS_INT)
+                        DO K_INT = 1, NBLK
+                           IS_INT = IS0 + K_INT - 1
+                           T_ACT(K_INT) = ETOT_DSIG(IS_INT) / SINH_K_X_DEP_2(IS_INT)
+                           T_E1(K_INT)  = T_E2(K_INT) / SINH_K_X_DEP_2(IS_INT)
+                        END DO
+                     END IF
+                     DO K_INT = 1, NBLK
+                        S_AB2 = S_AB2 + T_ACT(K_INT)
+                        S_UB2 = S_UB2 + T_E1(K_INT)
                      END DO
                   END IF
-                  DO IS_INT = 1, MSC
-                     S_AB2 = S_AB2 + T_AB2(IS_INT)
-                     S_UB2 = S_UB2 + T_UB2(IS_INT)
-                  END DO
-               END IF
+               END DO
             ELSE
                DO IS_INT = 1, MSC
                   ACT_IS  = ACTOT_DSIG(IS_INT) * SIGPOW(IS_INT,1) * FRINTF_X_DDIR
@@ -7855,7 +7964,7 @@ SUBROUTINE SOLMAT_KERNEL (WINDOW, AC2, IGP, IMATLA, IMATDA, IMATUA, IMATRA, TEST
    REAL :: IMATLA(MDC,MSC), IMATDA(MDC,MSC), IMATUA(MDC,MSC), IMATRA(MDC,MSC)
    INTEGER  IS, ID, J, ID_MIN, ID_MAX, IDDUM, IDM1, IDP1, IS_TRI
    INTEGER  NSEG, ISEG, IDFIRST(2), IDLAST(2)
-   REAL     SP, TEMP, XMIN, MIN_IS(MSC)
+   REAL     SP, TEMP, XMIN, MIN_IS(63)
    INTEGER(INT64) :: MASK_L
    LOGICAL  SAME_RANGE, ANY_NEG
 
@@ -7909,33 +8018,55 @@ SUBROUTINE SOLMAT_KERNEL (WINDOW, AC2, IGP, IMATLA, IMATDA, IMATUA, IMATRA, TEST
 
 !       *** wave action for ID_MAX, then for the others ***
 
-         ID   = MOD(ID_MAX-1+MDC, MDC) + 1
-         do IS = 1, IS_TRI
-            SP = IMATDA(ID,IS)
-            TEMP = IMATRA(ID,IS) / MERGE(SIGN(1.E-20, SP), SP, ABS(SP).LE.1.E-20)
-            AC2(ID,IS,IGP) = TEMP
-            MIN_IS(IS) = MIN(0., TEMP)
-         end do
-
-         do J = 1, (ID_MAX-ID_MIN)
-            IDP1 = ID
-            ID   = ID - 1
-            IF (ID.LT.1) ID = MDC
+         IF (MSC.LE.63) THEN
+            ID   = MOD(ID_MAX-1+MDC, MDC) + 1
             do IS = 1, IS_TRI
                SP = IMATDA(ID,IS)
-               TEMP = ( IMATRA(ID,IS) - IMATUA(ID,IS) * &
-                  AC2(IDP1,IS,IGP) ) / MERGE(SIGN(1.E-20, SP), SP, ABS(SP).LE.1.E-20)
+               TEMP = IMATRA(ID,IS) / MERGE(SIGN(1.E-20, SP), SP, ABS(SP).LE.1.E-20)
                AC2(ID,IS,IGP) = TEMP
-               MIN_IS(IS) = MIN(MIN_IS(IS), TEMP)
+               MIN_IS(IS) = MIN(0., TEMP)
             end do
-         end do
 
-         IF (MSC.LE.63) THEN
+            do J = 1, (ID_MAX-ID_MIN)
+               IDP1 = ID
+               ID   = ID - 1
+               IF (ID.LT.1) ID = MDC
+               do IS = 1, IS_TRI
+                  SP = IMATDA(ID,IS)
+                  TEMP = ( IMATRA(ID,IS) - IMATUA(ID,IS) * &
+                     AC2(IDP1,IS,IGP) ) / MERGE(SIGN(1.E-20, SP), SP, ABS(SP).LE.1.E-20)
+                  AC2(ID,IS,IGP) = TEMP
+                  MIN_IS(IS) = MIN(MIN_IS(IS), TEMP)
+               end do
+            end do
+
             DO IS = 1, IS_TRI
                IF (MIN_IS(IS).LT.0.) MASK_L = IBSET(MASK_L, IS - 1)
             END DO
          ELSE
-            ANY_NEG = ANY_NEG .OR. ANY(MIN_IS(1:IS_TRI).LT.0.)
+            XMIN = 0.
+            ID   = MOD(ID_MAX-1+MDC, MDC) + 1
+            do IS = 1, IS_TRI
+               SP = IMATDA(ID,IS)
+               TEMP = IMATRA(ID,IS) / MERGE(SIGN(1.E-20, SP), SP, ABS(SP).LE.1.E-20)
+               AC2(ID,IS,IGP) = TEMP
+               XMIN = MIN(XMIN, TEMP)
+            end do
+
+            do J = 1, (ID_MAX-ID_MIN)
+               IDP1 = ID
+               ID   = ID - 1
+               IF (ID.LT.1) ID = MDC
+               do IS = 1, IS_TRI
+                  SP = IMATDA(ID,IS)
+                  TEMP = ( IMATRA(ID,IS) - IMATUA(ID,IS) * &
+                     AC2(IDP1,IS,IGP) ) / MERGE(SIGN(1.E-20, SP), SP, ABS(SP).LE.1.E-20)
+                  AC2(ID,IS,IGP) = TEMP
+                  XMIN = MIN(XMIN, TEMP)
+               end do
+            end do
+
+            IF (XMIN.LT.0.) ANY_NEG = .TRUE.
          END IF
       END IF
 
@@ -9105,15 +9236,18 @@ SUBROUTINE SOURCE (ITER, IX, IY, SWPDIR, KWAVE, SPCSIG, ECOS, ESIN, AC2, DEP2, I
             ENDIF
          ELSEIF (ITRIAD.EQ.5) THEN
 !             DCTA
-            IF ( TRIADS%collinear ) THEN
-               CALL SWDCTA (AC2, DEP2, CGO, SPCSIG, IMATRA, IMATDA, SOURCE_BUDGET%redc0, &
-                     SOURCE_BUDGET%redc1, WINDOW, POINT_INTEGRALS%smebrk, TEST_OUTPUT%pltri, &
-                     POINT_INTEGRALS%ursell, POINT_INTEGRALS%biphas, QTL1, QTL2, IGP, TESTFL, IPTST)
-            ELSE
-               CALL SWDNCTA (AC2, DEP2, CGO, SPCSIG, SPCDIR, KWAVE, IMATRA, IMATDA, &
-                     SOURCE_BUDGET%redc0, SOURCE_BUDGET%redc1, WINDOW, POINT_INTEGRALS%etot, &
-                     POINT_INTEGRALS%smebrk, TEST_OUTPUT%pltri, POINT_INTEGRALS%ursell, &
-                           POINT_INTEGRALS%biphas, QTL1, QTL2, IGP, TESTFL, IPTST)
+            IF (.NOT. POINT_INTEGRALS%ursell(IGP).LT.PTRIAD(5)) THEN
+               IF ( TRIADS%collinear ) THEN
+                  CALL SWDCTA (AC2, DEP2, CGO, SPCSIG, IMATRA, IMATDA, SOURCE_BUDGET%redc0, &
+                        SOURCE_BUDGET%redc1, WINDOW, POINT_INTEGRALS%smebrk, TEST_OUTPUT%pltri, &
+                        POINT_INTEGRALS%ursell, POINT_INTEGRALS%biphas, TRIADS, IGP, TESTFL, IPTST, &
+                        STORE_REDS=WANT_REDS)
+               ELSE
+                  CALL SWDNCTA (AC2, DEP2, CGO, SPCSIG, SPCDIR, KWAVE, IMATRA, IMATDA, &
+                        SOURCE_BUDGET%redc0, SOURCE_BUDGET%redc1, WINDOW, POINT_INTEGRALS%etot, &
+                        POINT_INTEGRALS%smebrk, TEST_OUTPUT%pltri, POINT_INTEGRALS%ursell, &
+                        POINT_INTEGRALS%biphas, TRIADS, IGP, TESTFL, IPTST, STORE_REDS=WANT_REDS)
+               ENDIF
             ENDIF
          ENDIF
 
@@ -9709,7 +9843,8 @@ SUBROUTINE PHILIM(AC2,AC2OLD,CGO,KWAVE,SPCSIG,ANYBIN,ISLMIN,NFLIM, &
 
 !     DAC2MX: Maximum deviation of action density AC2 between iterations
 
-   REAL    DAC2MX, LIM_NUM, DAC2_V(MSC)
+   REAL    DAC2MX, LIM_NUM, DAC2_BUF(256)
+   LOGICAL USE_STACK_DAC2
 
 ! 13. Source text
 
@@ -9719,10 +9854,13 @@ SUBROUTINE PHILIM(AC2,AC2OLD,CGO,KWAVE,SPCSIG,ANYBIN,ISLMIN,NFLIM, &
 !     and hoist the cached direction segments when all frequencies share
 !     the same sweep sector (WINDOW%same_range).
       LIM_NUM = PNUMS(PNUMS_LIMGRW) * 0.0081
-      !$OMP SIMD
-      DO IS = 1, MSC
-         DAC2_V(IS) = ABS(LIM_NUM / (2. * SPCSIG(IS) * (KWAVE(IS,1)**3) * CGO(IS,1)))
-      END DO
+      USE_STACK_DAC2 = (MSC.LE.SIZE(DAC2_BUF))
+      IF (USE_STACK_DAC2) THEN
+         !$OMP SIMD
+         DO IS = 1, MSC
+            DAC2_BUF(IS) = ABS(LIM_NUM / (2. * SPCSIG(IS) * (KWAVE(IS,1)**3) * CGO(IS,1)))
+         END DO
+      END IF
       IF (WINDOW%exact_sector .AND. WINDOW%same_range .AND. .NOT.COUNT_LIMITS) THEN
          NSEG = WINDOW%nseg
          IDFIRST = WINDOW%seg_first
@@ -9730,7 +9868,11 @@ SUBROUTINE PHILIM(AC2,AC2OLD,CGO,KWAVE,SPCSIG,ANYBIN,ISLMIN,NFLIM, &
          IF (QB_LOC.LT.PNUMS(PNUMS_QBCOEF)) THEN
             DO ISEG = 1, NSEG
                DO IS = 1, MSC
-                  DAC2MX = DAC2_V(IS)
+                  IF (USE_STACK_DAC2) THEN
+                     DAC2MX = DAC2_BUF(IS)
+                  ELSE
+                     DAC2MX = ABS(LIM_NUM / (2. * SPCSIG(IS) * (KWAVE(IS,1)**3) * CGO(IS,1)))
+                  END IF
                   !$OMP SIMD
                   DO ID = IDFIRST(ISEG), IDLAST(ISEG)
                      AC2(ID,IS,IGP) = MIN(MAX(AC2(ID,IS,IGP), AC2OLD(ID,IS) - DAC2MX), &
@@ -9741,7 +9883,11 @@ SUBROUTINE PHILIM(AC2,AC2OLD,CGO,KWAVE,SPCSIG,ANYBIN,ISLMIN,NFLIM, &
          ELSE
             DO ISEG = 1, NSEG
                DO IS = 1, MSC
-                  DAC2MX = DAC2_V(IS)
+                  IF (USE_STACK_DAC2) THEN
+                     DAC2MX = DAC2_BUF(IS)
+                  ELSE
+                     DAC2MX = ABS(LIM_NUM / (2. * SPCSIG(IS) * (KWAVE(IS,1)**3) * CGO(IS,1)))
+                  END IF
                   !$OMP SIMD
                   DO ID = IDFIRST(ISEG), IDLAST(ISEG)
                      AC2(ID,IS,IGP) = MIN(AC2(ID,IS,IGP), AC2OLD(ID,IS) + DAC2MX)
@@ -9752,7 +9898,11 @@ SUBROUTINE PHILIM(AC2,AC2OLD,CGO,KWAVE,SPCSIG,ANYBIN,ISLMIN,NFLIM, &
          RETURN
       END IF
       DO IS=1,MSC
-         DAC2MX = DAC2_V(IS)
+         IF (USE_STACK_DAC2) THEN
+            DAC2MX = DAC2_BUF(IS)
+         ELSE
+            DAC2MX = ABS(LIM_NUM / (2. * SPCSIG(IS) * (KWAVE(IS,1)**3) * CGO(IS,1)))
+         END IF
          NLIMIT=0
          IF (WINDOW%exact_sector) THEN
 !           The bins of the sweep are exactly the directions IDCMIN(IS)

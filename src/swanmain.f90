@@ -70,7 +70,7 @@ SUBROUTINE SWMAIN
    USE swan_coarse_init, ONLY: compute_coarse_solution
    USE swan_huge_pages, ONLY: advise_huge_pages
    USE swan_parallel, ONLY: SWINITMPI, SWEXITMPI, SWSYNC, SWCOLLECT, SWCOLOUT
-   USE swan_services, ONLY: HSOBND
+   USE swan_services, ONLY: HSOBND, RESET_CVMESH_INDEX
    USE swan_input_processing, ONLY: RESET_BOUNDARY_COMMAND_STATE
    USE swan_command_reading, ONLY: SWREAD, RESET_COMMAND_STATE
    USE swan_propagation, ONLY: RESET_PROPAGATION_STATE
@@ -368,6 +368,7 @@ SUBROUTINE SWMAIN
    CALL RESET_COMMAND_STATE()
    CALL RESET_BOUNDARY_COMMAND_STATE()
    CALL RESET_PROPAGATION_STATE()
+   CALL RESET_CVMESH_INDEX()
    CALL RESET_ERROR_FILE_STATE()
    CALL SWINIT (INERR, SNL4)
    IF (timing_enabled) CALL SWTSTO(2)
@@ -6091,8 +6092,8 @@ SUBROUTINE SNEXTI (BSPECS, BGRIDP, COMPDA, AC1   , AC2   , &
    INTEGER :: IPTST
    REAL        TSTVAL(10)
    REAL :: AA, AADD, ADEG, APER, ASADD, ASTOT, ATOT, AX, AY
-   REAL :: CGFACT, CGMAX, DEP, DEPW, ETOT, HS, SIG, SIG2
-   REAL :: UU, VTOT, VV, W1, W2, WLVL, XP, YP
+   REAL :: CGFACT, CGMAX, CGMAX_FAC, CGMAX2, DEP, DEPW, ETOT, HS, SIG, SIG2, VTOT
+   REAL :: UU, V2, VV, W1, W2, WLVL, XP, YP
    TYPE(BSPCDAT), POINTER :: CURBFL
    LOGICAL LPB, REUSE_BOTTOM
    INTEGER, SAVE :: IENT = 0
@@ -6163,84 +6164,134 @@ SUBROUTINE SNEXTI (BSPECS, BGRIDP, COMPDA, AC1   , AC2   , &
    IF ( NBGRPT.GT.0 ) THEN
       IF (ITEST.GE.80) WRITE(PRTEST,*) ' number of boundary points ', &
          NBGRPT
-      DO IBGRID = 1, NBGRPT
-         INDXGR = BGRIDP(6*IBGRID-5)
-         IF (BGRIDP(6*IBGRID-4).EQ.1) THEN
+      IF (NPTST.EQ.0 .AND. .NOT.LTRACE .AND. ITEST.LT.50 .AND. NBGRPT.GE.32) THEN
+         BLOCK
+            LOGICAL :: UNIQUE_BND
+            LOGICAL, ALLOCATABLE :: SEEN_BND(:)
+            UNIQUE_BND = .TRUE.
+            ALLOCATE(SEEN_BND(MAX(1, MCGRD)))
+            SEEN_BND = .FALSE.
+            DO IBGRID = 1, NBGRPT
+               IF (BGRIDP(6*IBGRID-4).EQ.1) THEN
+                  INDXGR = BGRIDP(6*IBGRID-5)
+                  IF (INDXGR.GE.1 .AND. INDXGR.LE.MCGRD) THEN
+                     IF (SEEN_BND(INDXGR)) THEN
+                        UNIQUE_BND = .FALSE.
+                        EXIT
+                     END IF
+                     SEEN_BND(INDXGR) = .TRUE.
+                  END IF
+               END IF
+            END DO
+            DEALLOCATE(SEEN_BND)
+            !$OMP PARALLEL DO DEFAULT(SHARED) PRIVATE(IBGRID, INDXGR, W1, W2, K1, K2, ETOT, IS, SIG2, ID, HS) &
+               !$OMP SCHEDULE(STATIC) IF(UNIQUE_BND)
+            DO IBGRID = 1, NBGRPT
+               INDXGR = BGRIDP(6*IBGRID-5)
+               IF (BGRIDP(6*IBGRID-4).EQ.1) THEN
+                  W1 = 0.001 * REAL(BGRIDP(6*IBGRID-3))
+                  K1 = BGRIDP(6*IBGRID-2)
+                  W2 = 1.-W1
+                  K2 = BGRIDP(6*IBGRID)
+                  CALL SINTRP (W1, W2, BSPECS(1,1,K1,1), BSPECS(1,1,K2,1), &
+                     AC2(1,1,INDXGR), SPCDIR, SPCSIG)
+                  ETOT = 0.
+                  DO IS = 1, MSC
+                     SIG2 = SPCSIG(IS) ** 2
+                     DO ID = 1, MDC
+                        ETOT = ETOT + SIG2 * AC2(ID,IS,INDXGR)
+                     ENDDO
+                  ENDDO
+                  IF (ETOT.GT.0.) THEN
+                     HS = 4. * SQRT(FRINTF*DDIR*ETOT)
+                  ELSE
+                     HS = 0.
+                  ENDIF
+                  COMPDA(INDXGR,JHSIBC) = HS
+               END IF
+            END DO
+            !$OMP END PARALLEL DO
+         END BLOCK
+      ELSE
+         DO IBGRID = 1, NBGRPT
+            INDXGR = BGRIDP(6*IBGRID-5)
+            IF (BGRIDP(6*IBGRID-4).EQ.1) THEN
 !            obtain spectrum in boundary point from interpolation in space
-            W1 = 0.001 * REAL(BGRIDP(6*IBGRID-3))
-            K1 = BGRIDP(6*IBGRID-2)
-            W2 = 1.-W1
-            K2 = BGRIDP(6*IBGRID)
-            CALL SINTRP (W1, W2, BSPECS(1,1,K1,1), BSPECS(1,1,K2,1), &
-               AC2(1,1,INDXGR), SPCDIR, SPCSIG)
+               W1 = 0.001 * REAL(BGRIDP(6*IBGRID-3))
+               K1 = BGRIDP(6*IBGRID-2)
+               W2 = 1.-W1
+               K2 = BGRIDP(6*IBGRID)
+               CALL SINTRP (W1, W2, BSPECS(1,1,K1,1), BSPECS(1,1,K2,1), &
+                  AC2(1,1,INDXGR), SPCDIR, SPCSIG)
 !            --- store Hs from boundary condition in array HSOBND
-            ETOT = 0.
-            DO IS = 1, MSC
-               SIG2 = SPCSIG(IS) ** 2
-               DO ID = 1, MDC
-                  ETOT = ETOT + SIG2 * AC2(ID,IS,INDXGR)
+               ETOT = 0.
+               DO IS = 1, MSC
+                  SIG2 = SPCSIG(IS) ** 2
+                  DO ID = 1, MDC
+                     ETOT = ETOT + SIG2 * AC2(ID,IS,INDXGR)
+                  ENDDO
                ENDDO
-            ENDDO
-            IF (ETOT.GT.0.) THEN
-               HS = 4. * SQRT(FRINTF*DDIR*ETOT)
-            ELSE
-               HS = 0.
-            ENDIF
-            COMPDA(INDXGR,JHSIBC) = HS
+               IF (ETOT.GT.0.) THEN
+                  HS = 4. * SQRT(FRINTF*DDIR*ETOT)
+               ELSE
+                  HS = 0.
+               ENDIF
+               COMPDA(INDXGR,JHSIBC) = HS
 
 !            --- test output: parameters in test points on boundary
 
-            IF (NPTST.GT.0) THEN
-               DO IPTST = 1, NPTST
-                  IF (OPTG.NE.5) THEN
-                     IXP = XYTST(2*IPTST-1)
-                     IYP = XYTST(2*IPTST)
-                     LPB = INDXGR.EQ.KGRPNT(IXP,IYP)
-                  ELSE
-                     IVP = XYTST(IPTST)
-                     LPB = INDXGR.EQ.IVP
-                  ENDIF
-                  IF ( LPB ) THEN
+               IF (NPTST.GT.0) THEN
+                  DO IPTST = 1, NPTST
                      IF (OPTG.NE.5) THEN
-                        WRITE(PRTEST,"(' boundary point', 3I8, 2(F8.3, I4))") IBGRID, IXP-1, IYP-1, &
-                           W1, K1, W2, K2
+                        IXP = XYTST(2*IPTST-1)
+                        IYP = XYTST(2*IPTST)
+                        LPB = INDXGR.EQ.KGRPNT(IXP,IYP)
                      ELSE
-                        WRITE(PRTEST,"(' boundary vertex', 2I8, 2(F8.3, I4))") IBGRID, IVP, &
-                           W1, K1, W2, K2
+                        IVP = XYTST(IPTST)
+                        LPB = INDXGR.EQ.IVP
                      ENDIF
-                     AX = 0.
-                     AY = 0.
-                     ATOT = 0.
-                     ASTOT = 0.
-                     DO ID = 1, MDC
-                        AADD = 0.
-                        ASADD = 0.
-                        DO IS = 1, MSC
-                           SIG = SPCSIG(IS)
-                           AA  = SIG*AC2(ID,IS,INDXGR)
-                           AADD = AADD + AA
-                           ASADD = ASADD + SIG*AA
+                     IF ( LPB ) THEN
+                        IF (OPTG.NE.5) THEN
+                           WRITE(PRTEST,"(' boundary point', 3I8, 2(F8.3, I4))") IBGRID, IXP-1, IYP-1, &
+                              W1, K1, W2, K2
+                        ELSE
+                           WRITE(PRTEST,"(' boundary vertex', 2I8, 2(F8.3, I4))") IBGRID, IVP, &
+                              W1, K1, W2, K2
+                        ENDIF
+                        AX = 0.
+                        AY = 0.
+                        ATOT = 0.
+                        ASTOT = 0.
+                        DO ID = 1, MDC
+                           AADD = 0.
+                           ASADD = 0.
+                           DO IS = 1, MSC
+                              SIG = SPCSIG(IS)
+                              AA  = SIG*AC2(ID,IS,INDXGR)
+                              AADD = AADD + AA
+                              ASADD = ASADD + SIG*AA
+                           ENDDO
+                           AX = AX + AADD * SPCDIR(ID,2)
+                           AY = AY + AADD * SPCDIR(ID,3)
+                           ATOT = ATOT + AADD
+                           ASTOT = ASTOT + ASADD
                         ENDDO
-                        AX = AX + AADD * SPCDIR(ID,2)
-                        AY = AY + AADD * SPCDIR(ID,3)
-                        ATOT = ATOT + AADD
-                        ASTOT = ASTOT + ASADD
-                     ENDDO
-                     IF (ASTOT.GT.0.) THEN
-                        HS = 4. * SQRT(FRINTF*DDIR*ASTOT)
-                        APER = PI2 * ATOT / ASTOT
-                        ADEG = 180./PI * ATAN2(AY,AX)
-                     ELSE
-                        HS = 0.
-                        APER = -999.
-                        ADEG = -999.
-                     ENDIF
-                     WRITE (PRTEST, "(' Hs, Per, Dir: ', 3E12.4)") HS, APER, ADEG
-                  END IF
-               END DO
+                        IF (ASTOT.GT.0.) THEN
+                           HS = 4. * SQRT(FRINTF*DDIR*ASTOT)
+                           APER = PI2 * ATOT / ASTOT
+                           ADEG = 180./PI * ATAN2(AY,AX)
+                        ELSE
+                           HS = 0.
+                           APER = -999.
+                           ADEG = -999.
+                        ENDIF
+                        WRITE (PRTEST, "(' Hs, Per, Dir: ', 3E12.4)") HS, APER, ADEG
+                     END IF
+                  END DO
+               END IF
             END IF
-         END IF
-      END DO
+         END DO
+      END IF
    END IF
 
 !     --- update input fields (wind, water level etc.)
@@ -6326,27 +6377,38 @@ SUBROUTINE SNEXTI (BSPECS, BGRIDP, COMPDA, AC1   , AC2   , &
 !       by SWRBC, with the same call to SVALQI, and kept in JBOTLV.
       REUSE_BOTTOM = IFLDYN(1).EQ.0 .AND. IBRAG.EQ.0 .AND. .NOT.LTRACE
 !       structured grid                                                   40.80
-      do IX = 1, MXC
+      IF (REUSE_BOTTOM .AND. OPTG.NE.5) THEN
+         !$OMP PARALLEL DO DEFAULT(SHARED) PRIVATE(INDX, DEP, WLVL, DEPW) SCHEDULE(STATIC) IF(MCGRD.GE.4096)
+         DO INDX = 2, MCGRD
+            DEP = COMPDA(INDX,JBOTLV)
+            COMPDA(INDX,JDP1) = COMPDA(INDX,JDP2)
+            WLVL = COMPDA(INDX,JWLV2)
+            DEPW = DEP + WLVL + WLEV
+            COMPDA(INDX,JDP2) = DEPW
+            IF (LSETUP.GT.0) THEN
+               COMPDA(INDX,JDPSAV) = DEPW
+            ENDIF
+         END DO
+         !$OMP END PARALLEL DO
+      ELSE
          do IY = 1, MYC
-            INDX = KGRPNT(IX,IY)
-            IF (INDX.GT.1) THEN
-               IF (REUSE_BOTTOM) THEN
-                  DEP = COMPDA(INDX,JBOTLV)
-               ELSE
+            do IX = 1, MXC
+               INDX = KGRPNT(IX,IY)
+               IF (INDX.GT.1) THEN
                   XP = XCGRID(IX,IY)
                   YP = YCGRID(IX,IY)
                   DEP = SVALQI (XP, YP, 1, DEPTH, 1 ,IX ,IY)
+                  COMPDA(INDX,JDP1) = COMPDA(INDX,JDP2)
+                  WLVL = COMPDA(INDX,JWLV2)
+                  DEPW = DEP + WLVL + WLEV
+                  COMPDA(INDX,JDP2) = DEPW
+                  IF (LSETUP.GT.0) THEN
+                     COMPDA(INDX,JDPSAV) = COMPDA(INDX,JDP2)
+                  ENDIF
                ENDIF
-               COMPDA(INDX,JDP1) = COMPDA(INDX,JDP2)
-               WLVL = COMPDA(INDX,JWLV2)
-               DEPW = DEP + WLVL + WLEV
-               COMPDA(INDX,JDP2) = DEPW
-               IF (LSETUP.GT.0) THEN
-                  COMPDA(INDX,JDPSAV) = COMPDA(INDX,JDP2)
-               ENDIF
-            ENDIF
+            end do
          end do
-      end do
+      END IF
 !       unstructured grid                                                 40.80
       DO INDX = 1, nverts
          XP = xcugrd(INDX)
@@ -6397,45 +6459,59 @@ SUBROUTINE SNEXTI (BSPECS, BGRIDP, COMPDA, AC1   , AC2   , &
          KGRPNT, IERR)
       IF (STPNOW()) RETURN
 !       reduce current velocity if Froude number is larger than PNUMS(18)
+!       pre-screen with squared speeds to skip both SQRT calls on non-limited
+!       points, while running the exact upstream comparison near the limit.
+      CGMAX_FAC = PNUMS(PNUMS_FROUDE) * PNUMS(PNUMS_FROUDE) * GRAV
 !       structured grid                                                   40.80
-      DO IX = 1, MXC
-         DO IY = 1, MYC
+      !$OMP PARALLEL DO DEFAULT(SHARED) PRIVATE(IY, IX, INDX, DEPW, UU, VV, V2, CGMAX2, VTOT, CGMAX, CGFACT) &
+         !$OMP SCHEDULE(STATIC) IF(MCGRD.GE.4096 .AND. (ERRPTS.LE.0 .OR. .NOT.IAMMASTER))
+      DO IY = 1, MYC
+         DO IX = 1, MXC
             INDX = KGRPNT(IX,IY)
             IF (INDX.GT.1) THEN
                DEPW = COMPDA(INDX,JDP2)
                IF (DEPW.GT.0.) THEN
                   UU = COMPDA(INDX,JVX2)
                   VV = COMPDA(INDX,JVY2)
-                  VTOT = SQRT (UU*UU + VV*VV)
-                  CGMAX = PNUMS(PNUMS_FROUDE)*SQRT(GRAV*DEPW)
-                  IF (VTOT .GT. CGMAX) THEN
-                     CGFACT = CGMAX / VTOT
-                     COMPDA(INDX,JVX2) = UU * CGFACT
-                     COMPDA(INDX,JVY2) = VV * CGFACT
+                  V2 = UU*UU + VV*VV
+                  CGMAX2 = CGMAX_FAC * DEPW
+                  IF (V2 .GT. CGMAX2 * 0.99999) THEN
+                     VTOT = SQRT(V2)
+                     CGMAX = PNUMS(PNUMS_FROUDE) * SQRT(GRAV * DEPW)
+                     IF (VTOT .GT. CGMAX) THEN
+                        CGFACT = CGMAX / VTOT
+                        COMPDA(INDX,JVX2) = UU * CGFACT
+                        COMPDA(INDX,JVY2) = VV * CGFACT
 !                 write IX,IY to error points file
-                     IF (ERRPTS.GT.0.AND.IAMMASTER) THEN
-                        WRITE (ERRPTS, "(I4, 1X, I4, 1X, I2)") IX+MXF-1, IY+MYF-1, 1
+                        IF (ERRPTS.GT.0.AND.IAMMASTER) THEN
+                           WRITE (ERRPTS, "(I4, 1X, I4, 1X, I2)") IX+MXF-1, IY+MYF-1, 1
+                        ENDIF
                      ENDIF
                   ENDIF
                ENDIF
             ENDIF
          ENDDO
       ENDDO
+      !$OMP END PARALLEL DO
 !       unstructured grid                                                 40.80
       DO INDX = 1, nverts
          DEPW = COMPDA(INDX,JDP2)
          IF (DEPW.GT.0.) THEN
             UU = COMPDA(INDX,JVX2)
             VV = COMPDA(INDX,JVY2)
-            VTOT = SQRT (UU*UU + VV*VV)
-            CGMAX = PNUMS(PNUMS_FROUDE)*SQRT(GRAV*DEPW)
-            IF (VTOT .GT. CGMAX) THEN
-               CGFACT = CGMAX / VTOT
-               COMPDA(INDX,JVX2) = UU * CGFACT
-               COMPDA(INDX,JVY2) = VV * CGFACT
+            V2 = UU*UU + VV*VV
+            CGMAX2 = CGMAX_FAC * DEPW
+            IF (V2 .GT. CGMAX2 * 0.99999) THEN
+               VTOT = SQRT(V2)
+               CGMAX = PNUMS(PNUMS_FROUDE) * SQRT(GRAV * DEPW)
+               IF (VTOT .GT. CGMAX) THEN
+                  CGFACT = CGMAX / VTOT
+                  COMPDA(INDX,JVX2) = UU * CGFACT
+                  COMPDA(INDX,JVY2) = VV * CGFACT
 !                write INDX to error points file
-               IF (ERRPTS.GT.0) THEN
-                  WRITE (ERRPTS, "(I4, 1X, I2)") INDX, 1
+                  IF (ERRPTS.GT.0) THEN
+                     WRITE (ERRPTS, "(I4, 1X, I2)") INDX, 1
+                  ENDIF
                ENDIF
             ENDIF
          ENDIF

@@ -18,6 +18,8 @@ module swan_avx2_kernels
    private
    public :: avx2_enabled, init_avx2_kernels
    public :: swsnl2_fast_avx2, swsnl3_fast_avx2, swsip_same_range_avx2
+   public :: sandl_cart_no_cur_avx2, strsd_cached_same_range_avx2
+   public :: strsd_rank1_avx2
 
    logical, protected :: avx2_enabled = .false.
 
@@ -71,5 +73,33 @@ subroutine swsip_same_range_avx2( &
    include 'swan_swsip_same_range_body.inc'
 
 end subroutine swsip_same_range_avx2
+
+subroutine sandl_cart_no_cur_avx2( &
+   mdc, msc, mcgrd, isstop, nseg, seg_lo, seg_hi, &
+   ind1, ind2, ind3, ind4, ind5, ind6, ind7, ind8, ind9, &
+   rdtim_s, cgo_cur, cgo_old, ex1, ex2, e12, ac1, ac2, ac_self, imatra, imatda)
+
+   include 'swan_sandl_cart_body.inc'
+
+end subroutine sandl_cart_no_cur_avx2
+
+subroutine strsd_cached_same_range_avx2( &
+   mdc, msc, mcgrd, nd, is_max, nseg, idfirst, idlast, &
+   ksx, ksy, st_kc1, iidm, iidp, kspher, full_sect, &
+   rdx1_h, rdx2_h, rdy1_h, rdy2_h, pn1, pn2, pnh, tanr, &
+   ecos_loc, esin_loc, swp_refr, prop_cgo, ac2, imatla, imatda, imatua, imatra)
+
+   include 'swan_strsd_cached_body.inc'
+
+end subroutine strsd_cached_same_range_avx2
+
+subroutine strsd_rank1_avx2( &
+   mdc, msc, mcgrd, nd, is_max, isstop, nseg, idfirst, idlast, &
+   st_kc1, iidm, iidp, full_sect, zero_high, pn1, pn2, pnh, &
+   ecos_loc, esin_loc, rx, ry, ac2, imatla, imatda, imatua, imatra)
+
+   include 'swan_strsd_rank1_body.inc'
+
+end subroutine strsd_rank1_avx2
 
 end module swan_avx2_kernels

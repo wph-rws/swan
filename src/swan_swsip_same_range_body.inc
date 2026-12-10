@@ -899,7 +899,52 @@
             end if
          end do
       else
-         do s = 1, ns
+         do s = 1, ns - 3, 4
+            xmin0 = 0.; xmin1 = 0.; xmin2 = 0.; xmin3 = 0.
+            do iseg = 1, nseg
+               id = idfirst(iseg) - 1
+               k_end4 = 4 * (seg_len(iseg) / 4)
+               do k = 1, k_end4, 4
+                  kk = off(iseg) + k
+                  ac2(id + k,     s,     igp) = x(s,     kk)
+                  ac2(id + k + 1, s,     igp) = x(s,     kk + 1)
+                  ac2(id + k + 2, s,     igp) = x(s,     kk + 2)
+                  ac2(id + k + 3, s,     igp) = x(s,     kk + 3)
+                  xmin0 = min(xmin0, min(x(s, kk), x(s, kk + 1)), min(x(s, kk + 2), x(s, kk + 3)))
+                  ac2(id + k,     s + 1, igp) = x(s + 1, kk)
+                  ac2(id + k + 1, s + 1, igp) = x(s + 1, kk + 1)
+                  ac2(id + k + 2, s + 1, igp) = x(s + 1, kk + 2)
+                  ac2(id + k + 3, s + 1, igp) = x(s + 1, kk + 3)
+                  xmin1 = min(xmin1, min(x(s + 1, kk), x(s + 1, kk + 1)), min(x(s + 1, kk + 2), x(s + 1, kk + 3)))
+                  ac2(id + k,     s + 2, igp) = x(s + 2, kk)
+                  ac2(id + k + 1, s + 2, igp) = x(s + 2, kk + 1)
+                  ac2(id + k + 2, s + 2, igp) = x(s + 2, kk + 2)
+                  ac2(id + k + 3, s + 2, igp) = x(s + 2, kk + 3)
+                  xmin2 = min(xmin2, min(x(s + 2, kk), x(s + 2, kk + 1)), min(x(s + 2, kk + 2), x(s + 2, kk + 3)))
+                  ac2(id + k,     s + 3, igp) = x(s + 3, kk)
+                  ac2(id + k + 1, s + 3, igp) = x(s + 3, kk + 1)
+                  ac2(id + k + 2, s + 3, igp) = x(s + 3, kk + 2)
+                  ac2(id + k + 3, s + 3, igp) = x(s + 3, kk + 3)
+                  xmin3 = min(xmin3, min(x(s + 3, kk), x(s + 3, kk + 1)), min(x(s + 3, kk + 2), x(s + 3, kk + 3)))
+               end do
+               do k = k_end4 + 1, seg_len(iseg)
+                  kk = off(iseg) + k
+                  ac2(id + k, s,     igp) = x(s,     kk); xmin0 = min(xmin0, x(s,     kk))
+                  ac2(id + k, s + 1, igp) = x(s + 1, kk); xmin1 = min(xmin1, x(s + 1, kk))
+                  ac2(id + k, s + 2, igp) = x(s + 2, kk); xmin2 = min(xmin2, x(s + 2, kk))
+                  ac2(id + k, s + 3, igp) = x(s + 3, kk); xmin3 = min(xmin3, x(s + 3, kk))
+               end do
+            end do
+            if (ns .le. 63) then
+               if (xmin0 .lt. 0.) mask_l = ibset(mask_l, s - 1)
+               if (xmin1 .lt. 0.) mask_l = ibset(mask_l, s)
+               if (xmin2 .lt. 0.) mask_l = ibset(mask_l, s + 1)
+               if (xmin3 .lt. 0.) mask_l = ibset(mask_l, s + 2)
+            else if (min(min(xmin0, xmin1), min(xmin2, xmin3)) .lt. 0.) then
+               any_neg = .true.
+            end if
+         end do
+         do s = 4 * (ns / 4) + 1, ns
             xmin = 0.
             do iseg = 1, nseg
                id = idfirst(iseg) - 1

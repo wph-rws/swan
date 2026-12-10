@@ -996,21 +996,9 @@ subroutine SwanCompUnstruc ( ac2, ac1, compda, spcsig, spcdir, xytst, cross, it,
       allocate(thread_workspaces%unstructured(tid)%source%dia%dsnl(0,0))
    endif
 
-   if ( ITRIAD > 0 ) then
-      if (ITRIAD == 1 .or. ITRIAD == 11) then
-         allocate(qtl1(  0,0))
-         allocate(qtl2(MSC,2))
-      else if (ITRIAD == 2 .or. ITRIAD == 3) then
-         allocate(qtl1(triads%frequency_dimension,2))
-         allocate(qtl2(triads%frequency_dimension,4))
-      else if (ITRIAD == 5) then
-         allocate(qtl1(triads%frequency_dimension,2))
-         allocate(qtl2(triads%frequency_dimension,2))
-      endif
-   else
-      allocate(qtl1(0,0))
-      allocate(qtl2(0,0))
-   endif
+   ! All triad models read their factors directly from triads after the Ursell check.
+   allocate(qtl1(0,0))
+   allocate(qtl2(0,0))
    IF (timing_enabled) CALL SWTSTO(101)
 
    ! marks vertices active and non-active
@@ -1818,17 +1806,7 @@ subroutine SwanCompUnstruc ( ac2, ac1, compda, spcsig, spcdir, xytst, cross, it,
                            IF (timing_enabled) CALL SWTSTO(115)
                            if ( IWIND > 0 .and. IWIND /= 4 ) compda(ivert,JUSTAR) = ufric
 
-                           ! fill in the triad interpolation and scaling factors for current grid point
-
-                           if (ITRIAD == 1 .or. ITRIAD == 11) then
-                              qtl2(:,1) = triads%scaling(:,st_kc(1),1)
-                              qtl2(:,2) = triads%scaling(:,st_kc(1),2)
-                           else if (ITRIAD == 5) then
-                              qtl1(:,1) = triads%interpolation(:,1)
-                              qtl1(:,2) = triads%interpolation(:,2)
-                              qtl2(:,1) = triads%scaling(:,st_kc(1),1)
-                              qtl2(:,2) = triads%scaling(:,st_kc(1),2)
-                           endif
+                           ! All triad models read their factors directly from triads after the Ursell check.
 
                            ! compute the source terms
 

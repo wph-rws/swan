@@ -881,24 +881,6 @@
   {
    "category": "maybe-uninitialized",
    "file": "swanser.f90",
-   "routine": "cvmesh",
-   "message": "‘ixmin’ may be used uninitialized",
-   "count": 1,
-   "verdict": "harmless",
-   "reason": "The branch only runs when INMESH is true, so with a known grid outline and active points; the loop then finds a nearest point."
-  },
-  {
-   "category": "maybe-uninitialized",
-   "file": "swanser.f90",
-   "routine": "cvmesh",
-   "message": "‘iymin’ may be used uninitialized",
-   "count": 1,
-   "verdict": "harmless",
-   "reason": "See ixmin in the same routine; the same reasoning applies here."
-  },
-  {
-   "category": "maybe-uninitialized",
-   "file": "swanser.f90",
    "routine": "reflect",
    "message": "‘beta’ may be used uninitialized",
    "count": 1,

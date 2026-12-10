@@ -53,11 +53,28 @@
 !************************************************************************
 !                                                                      *
 module swan_services
+   use, intrinsic :: iso_fortran_env, only: int64, real64
    use swan_cross_obstacle, only: SwanCrossObstacle
    use swan_output_quadrature, only: XQLEN, YQLEN
    implicit none(type, external)
    private
-   public :: AC2TST, CVCHEK, CVMESH, EVALF, SWOBST, SWTRCF, HSOBND, SWACC, MKPATH
+   public :: AC2TST, CVCHEK, CVMESH, CVMESH_ENSURE_INDEX, RESET_CVMESH_INDEX, &
+      EVALF, SWOBST, SWTRCF, HSOBND, SWACC, MKPATH
+
+   type :: cvmesh_grid_index_t
+      logical :: valid = .false.
+      integer :: mxc = 0, myc = 0, mcgrd = 0
+      real :: exc_x = 0., exc_y = 0.
+      real(real64) :: fp_x = 0.0_real64, fp_y = 0.0_real64
+      integer(int64) :: fp_k = 0_int64
+      real :: x_min = 0., x_max = 0., y_min = 0., y_max = 0.
+      real :: inv_dx = 0., inv_dy = 0., pad = 0.
+      integer :: nbx = 0, nby = 0
+      integer, allocatable :: bin_head(:)
+      integer, allocatable :: cell_i(:), cell_j(:)
+   end type cvmesh_grid_index_t
+
+   type(cvmesh_grid_index_t), save :: cv_idx
 contains
 
 LOGICAL FUNCTION  INFRAM (XQQ, YQQ)
@@ -559,8 +576,7 @@ SUBROUTINE CVMESH (XP, YP, XC, YC, KGRPNT, XCGRID ,YCGRID, KGRBND)
 
    INTEGER       :: IX, IY, K1, IXMIN, IYMIN, IBND
    INTEGER       :: ITER, IX0, IX1, IX1M, IX2, IX2M, IY0, IY1, IY1M, IY2, IY2M
-   INTEGER       :: KORNER
-   INTEGER, SAVE :: MXITNR = 0
+   INTEGER       :: KORNER, MXITNR, BX, BY, BIN_ID, P_CELL, CI, CJ
    INTEGER, SAVE :: IENT = 0
 
 !     INMESH   if True, point (XP,YP) is inside the computational grid;
@@ -569,7 +585,7 @@ SUBROUTINE CVMESH (XP, YP, XC, YC, KGRPNT, XCGRID ,YCGRID, KGRBND)
 !     FINDXY   if True, Newton-Raphson procedure succeeded
 !     ONBND    if True, given point is on boundary                        40.41
 
-   LOGICAL  FINDXY, ONBND, TRYAGN
+   LOGICAL  FINDXY, ONBND, TRYAGN, USED_IDX
 
 !     DISMIN   minimal distance found                                     40.41
 !     XPC1     user coordinate of a computational grid point
@@ -578,8 +594,9 @@ SUBROUTINE CVMESH (XP, YP, XC, YC, KGRPNT, XCGRID ,YCGRID, KGRBND)
 !     YC0      grid coordinate of grid point closest to (XP,YP)
 
    REAL       :: DISMIN
-   REAL       :: XPC1, YPC1, XC0, YC0
-   REAL       :: DISXY, RELDIS, RELLCM, RELLOC, SLEN2, XP1, XP2, YP1, YP2
+   REAL       :: XPC1, YPC1, XC0, YC0, DX_PT, DY_PT, DIS2
+   REAL       :: CXMIN, CXMAX, CYMIN, CYMAX, CPAD, X00, X10, X01, X11, Y00, Y10, Y01, Y11
+   REAL       :: RELDIS, RELLCM, RELLOC, SLEN2, XP1, XP2, YP1, YP2
 
 !  5. SUBROUTINES CALLING
 !
@@ -651,35 +668,89 @@ SUBROUTINE CVMESH (XP, YP, XC, YC, KGRPNT, XCGRID ,YCGRID, KGRBND)
       RETURN
    ELSE
 !       two-dimensional computation
-      XC = 1.
-      YC = 1.
-!       --- First attempt, to find XC,YC with Newton-Raphson method
-      MXITNR = 5
-      CALL NEWTON  (XP, YP, XCGRID, YCGRID, &
-         MXITNR ,ITER, XC ,YC ,FINDXY)
-      IF (FINDXY) CALL CHECK_MESH (XC, YC, FINDXY)
-      IF ((ITEST .GE. 150 .OR. INTES .GE. 20) .AND. FINDXY) THEN
-         WRITE(PRINTF,"(' CVMESH: (XP,YP)=','(',F12.4,',',F12.4, '), (XC,YC)=','(',F9.2,',',F9.2,')')") XP+XOFFS ,YP+YOFFS ,XC ,YC
-      ENDIF
+      FINDXY = .FALSE.
+      USED_IDX = .FALSE.
+      IF (ITEST.LT.120 .AND. INTES.LT.20 .AND. IOUTES.LT.50 .AND. .NOT.LTRACE) THEN
+         IF (.NOT.CVMESH_INDEX_MATCHES(KGRPNT, XCGRID, YCGRID)) THEN
+            !$OMP CRITICAL(CVMESH_IDX)
+            CALL CVMESH_ENSURE_INDEX (KGRPNT, XCGRID, YCGRID)
+            !$OMP END CRITICAL(CVMESH_IDX)
+         END IF
+         IF (cv_idx%valid .AND. cv_idx%nbx.GT.0) THEN
+            USED_IDX = .TRUE.
+            IF (XP.GE.cv_idx%x_min - cv_idx%pad .AND. XP.LE.cv_idx%x_max + cv_idx%pad .AND. &
+                YP.GE.cv_idx%y_min - cv_idx%pad .AND. YP.LE.cv_idx%y_max + cv_idx%pad) THEN
+               BX = MIN(MAX(INT((XP - cv_idx%x_min) * cv_idx%inv_dx) + 1, 1), cv_idx%nbx)
+               BY = MIN(MAX(INT((YP - cv_idx%y_min) * cv_idx%inv_dy) + 1, 1), cv_idx%nby)
+               BIN_ID = (BY - 1) * cv_idx%nbx + BX
+               MXITNR = 8
+               DO P_CELL = cv_idx%bin_head(BIN_ID), cv_idx%bin_head(BIN_ID + 1) - 1
+                  CI = cv_idx%cell_i(P_CELL)
+                  CJ = cv_idx%cell_j(P_CELL)
+                  X00 = XCGRID(CI, CJ);     X10 = XCGRID(CI+1, CJ)
+                  X01 = XCGRID(CI, CJ+1);   X11 = XCGRID(CI+1, CJ+1)
+                  Y00 = YCGRID(CI, CJ);     Y10 = YCGRID(CI+1, CJ)
+                  Y01 = YCGRID(CI, CJ+1);   Y11 = YCGRID(CI+1, CJ+1)
+                  CXMIN = MIN(X00, X10, X01, X11)
+                  CXMAX = MAX(X00, X10, X01, X11)
+                  CYMIN = MIN(Y00, Y10, Y01, Y11)
+                  CYMAX = MAX(Y00, Y10, Y01, Y11)
+                  CPAD  = 0.002 * MAX(CXMAX - CXMIN, CYMAX - CYMIN, 1.E-6)
+                  IF (XP.LT.CXMIN - CPAD .OR. XP.GT.CXMAX + CPAD .OR. &
+                      YP.LT.CYMIN - CPAD .OR. YP.GT.CYMAX + CPAD) CYCLE
+                  XC = REAL(CI) + 0.5
+                  YC = REAL(CJ) + 0.5
+                  CALL NEWTON (XP, YP, XCGRID, YCGRID, MXITNR, ITER, XC, YC, FINDXY)
+                  IF (FINDXY) THEN
+                     IF (XC.LT.REAL(CI-1) - 0.002 .OR. XC.GT.REAL(CI) + 0.002 .OR. &
+                         YC.LT.REAL(CJ-1) - 0.002 .OR. YC.GT.REAL(CJ) + 0.002) THEN
+                        FINDXY = .FALSE.
+                     END IF
+                  END IF
+                  IF (FINDXY) CALL CHECK_MESH (XC, YC, FINDXY)
+                  IF (FINDXY) EXIT
+               END DO
+            END IF
+         END IF
+      END IF
+
+      IF (.NOT.USED_IDX) THEN
+         XC = 1.
+         YC = 1.
+!        --- First attempt, to find XC,YC with Newton-Raphson method
+         MXITNR = 5
+         CALL NEWTON  (XP, YP, XCGRID, YCGRID, &
+            MXITNR ,ITER, XC ,YC ,FINDXY)
+         IF (FINDXY) CALL CHECK_MESH (XC, YC, FINDXY)
+         IF ((ITEST .GE. 150 .OR. INTES .GE. 20) .AND. FINDXY) THEN
+            WRITE(PRINTF,"(' CVMESH: (XP,YP)=','(',F12.4,',',F12.4, '), (XC,YC)=','(',F9.2,',',F9.2,')')") &
+               XP+XOFFS ,YP+YOFFS ,XC ,YC
+         ENDIF
+      END IF
 !     INMESH only for a point that has not been found yet, as upstream
 !     (GOTO 80); Fortran does not promise that the right-hand side of .AND. is
 !     skipped, nor that it is evaluated
       TRYAGN = .FALSE.
       IF (.NOT. FINDXY) TRYAGN = INMESH (XP, YP, XCGRID ,YCGRID, KGRBND)
       IF (TRYAGN) THEN
-!         --- select grid point closest to (XP,YP)
-         DISMIN = 1.E20
-         do IX = 1,MXC
-            do IY = 1,MYC
+!         --- select grid point closest to (XP,YP) in column-major order
+!             using squared distance (avoids SQRT over the full grid)
+         DISMIN = HUGE(1.0)
+         IXMIN = 1
+         IYMIN = 1
+         do IY = 1, MYC
+            do IX = 1, MXC
                K1  = KGRPNT(IX,IY)
                IF (K1.GT.1) THEN
                   XPC1 = XCGRID(IX,IY)
                   YPC1 = YCGRID(IX,IY)
-                  DISXY = SQRT ((XP-XPC1)**2 + (YP-YPC1)**2)
-                  IF (DISXY .LT. DISMIN) THEN
+                  DX_PT = XP - XPC1
+                  DY_PT = YP - YPC1
+                  DIS2 = DX_PT*DX_PT + DY_PT*DY_PT
+                  IF (DIS2 .LT. DISMIN) THEN
                      IXMIN  = IX
                      IYMIN  = IY
-                     DISMIN = DISXY
+                     DISMIN = DIS2
                   ENDIF
                ENDIF
             end do
@@ -718,8 +789,12 @@ SUBROUTINE CVMESH (XP, YP, XC, YC, KGRPNT, XCGRID ,YCGRID, KGRBND)
             ENDIF
          ENDDO
          IF (.NOT. FINDXY) THEN
-            IF (ITER.GE.MXITNR) WRITE (PRINTF, &
-                  "(' search for point with location ', 2F12.4, ' fails in', I3, ' iterations')") XP+XOFFS, YP+YOFFS, MXITNR
+            IF (ITER.GE.MXITNR) THEN
+               !$OMP CRITICAL(CVMESH_IO)
+               WRITE (PRINTF, &
+                     "(' search for point with location ', 2F12.4, ' fails in', I3, ' iterations')") XP+XOFFS, YP+YOFFS, MXITNR
+               !$OMP END CRITICAL(CVMESH_IO)
+            END IF
 !           the point was not found: XC and YC still hold the last,
 !           unconverged estimate, in grid indices counted from 1
             XC = -99.
@@ -774,7 +849,9 @@ SUBROUTINE CVMESH (XP, YP, XC, YC, KGRPNT, XCGRID ,YCGRID, KGRBND)
 !  the point has been found (upstream skipped this test with GOTO 99)
    IF (XC > -90.) THEN
       IF (KGRPNT(INT(XC+3.001)-2,INT(YC+3.001)-2).LE.1) THEN
+         !$OMP CRITICAL(CVMESH_IO)
          WRITE (PRINTF, "(' point with location ',2F12.4,' is not active')") XP+XOFFS, YP+YOFFS
+         !$OMP END CRITICAL(CVMESH_IO)
          XC = -99.
          YC = -99.
       ENDIF
@@ -911,6 +988,263 @@ SUBROUTINE NEWTON_STEP (I, J, XS, YS, DXS, DYS)
    ENDIF
 end subroutine NEWTON_STEP
 end subroutine CVMESH
+!************************************************************************
+!                                                                      *
+SUBROUTINE CVMESH_GRID_FINGERPRINT (KGRPNT, XCGRID, YCGRID, FP_X, FP_Y, FP_K)
+!                                                                      *
+!************************************************************************
+!  Fast sampled fingerprint of a curvilinear grid so CVMESH and SWOEXC
+!  can tell in O(1) whether the cached 2D cell index and point caches
+!  belong to the current grid.
+   USE swan_computational_grid, ONLY: MXC, MYC
+   INTEGER, INTENT(IN)        :: KGRPNT(MXC,MYC)
+   REAL, INTENT(IN)           :: XCGRID(MXC,MYC), YCGRID(MXC,MYC)
+   REAL(real64), INTENT(OUT)  :: FP_X, FP_Y
+   INTEGER(int64), INTENT(OUT):: FP_K
+
+   INTEGER :: SX, SY, IX, IY, I, J
+   REAL(real64) :: WT
+
+   FP_X = 0.0_real64
+   FP_Y = 0.0_real64
+   FP_K = 0_int64
+   IF (MXC.LE.0 .OR. MYC.LE.0) RETURN
+   SX = MAX(1, (MXC - 1) / 31)
+   SY = MAX(1, (MYC - 1) / 31)
+   DO J = 0, 31
+      IY = MIN(MYC, 1 + J * SY)
+      IF (J.EQ.31) IY = MYC
+      DO I = 0, 31
+         IX = MIN(MXC, 1 + I * SX)
+         IF (I.EQ.31) IX = MXC
+         WT = REAL(I + 1 + 33 * J, real64)
+         FP_X = FP_X + WT * REAL(XCGRID(IX, IY), real64)
+         FP_Y = FP_Y + WT * REAL(YCGRID(IX, IY), real64)
+         FP_K = FP_K + INT(I + 1 + 33 * J, int64) * INT(KGRPNT(IX, IY), int64)
+      END DO
+   END DO
+END SUBROUTINE CVMESH_GRID_FINGERPRINT
+
+SUBROUTINE RESET_CVMESH_INDEX ()
+   cv_idx%valid = .FALSE.
+   cv_idx%mxc = 0
+   cv_idx%myc = 0
+   cv_idx%mcgrd = 0
+   cv_idx%nbx = 0
+   cv_idx%nby = 0
+   cv_idx%fp_x = 0.0_real64
+   cv_idx%fp_y = 0.0_real64
+   cv_idx%fp_k = 0_int64
+   IF (ALLOCATED(cv_idx%bin_head)) DEALLOCATE(cv_idx%bin_head)
+   IF (ALLOCATED(cv_idx%cell_i)) DEALLOCATE(cv_idx%cell_i)
+   IF (ALLOCATED(cv_idx%cell_j)) DEALLOCATE(cv_idx%cell_j)
+END SUBROUTINE RESET_CVMESH_INDEX
+
+LOGICAL FUNCTION CVMESH_INDEX_MATCHES (KGRPNT, XCGRID, YCGRID)
+   USE swan_service_interfaces, ONLY: EQREAL
+   USE swan_computational_grid, ONLY: MXC, MYC, MCGRD
+   USE swan_input_grids, ONLY: EXCFLD
+   INTEGER, INTENT(IN) :: KGRPNT(MXC,MYC)
+   REAL, INTENT(IN)    :: XCGRID(MXC,MYC), YCGRID(MXC,MYC)
+   REAL(real64) :: FP_X, FP_Y
+   INTEGER(int64) :: FP_K
+
+   CVMESH_INDEX_MATCHES = .FALSE.
+   IF (.NOT.cv_idx%valid) RETURN
+   IF (cv_idx%mxc.NE.MXC .OR. cv_idx%myc.NE.MYC .OR. cv_idx%mcgrd.NE.MCGRD) RETURN
+   IF (.NOT.EQREAL(cv_idx%exc_x, EXCFLD(8)) .OR. .NOT.EQREAL(cv_idx%exc_y, EXCFLD(9))) RETURN
+   CALL CVMESH_GRID_FINGERPRINT (KGRPNT, XCGRID, YCGRID, FP_X, FP_Y, FP_K)
+   CVMESH_INDEX_MATCHES = (FP_K.EQ.cv_idx%fp_k .AND. FP_X.EQ.cv_idx%fp_x .AND. FP_Y.EQ.cv_idx%fp_y)
+END FUNCTION CVMESH_INDEX_MATCHES
+
+LOGICAL FUNCTION CVMESH_CELL_HAS_GEOM (I, J, KGRPNT, XCGRID, YCGRID, EXC_X, EXC_Y)
+   USE swan_service_interfaces, ONLY: EQREAL
+   USE swan_computational_grid, ONLY: MXC, MYC
+   INTEGER, INTENT(IN) :: I, J, KGRPNT(MXC,MYC)
+   REAL, INTENT(IN)    :: XCGRID(MXC,MYC), YCGRID(MXC,MYC), EXC_X, EXC_Y
+   INTEGER :: IC, JC
+
+   CVMESH_CELL_HAS_GEOM = .TRUE.
+   DO JC = J, MIN(J+1, MYC)
+      DO IC = I, MIN(I+1, MXC)
+         IF (KGRPNT(IC,JC).LE.1) THEN
+            IF (EQREAL(XCGRID(IC,JC), EXC_X) .AND. EQREAL(YCGRID(IC,JC), EXC_Y)) THEN
+               CVMESH_CELL_HAS_GEOM = .FALSE.
+               RETURN
+            END IF
+         END IF
+      END DO
+   END DO
+END FUNCTION CVMESH_CELL_HAS_GEOM
+
+SUBROUTINE CVMESH_ENSURE_INDEX (KGRPNT, XCGRID, YCGRID, FP_X_OUT, FP_Y_OUT, FP_K_OUT)
+!  Ensure the 2D uniform-bucket cell index matches (KGRPNT, XCGRID, YCGRID).
+!  Safe to call before an OpenMP loop over output points; while the index
+!  matches, CVMESH only reads it.
+   USE swan_service_interfaces, ONLY: EQREAL
+   USE swan_computational_grid, ONLY: MXC, MYC, MCGRD
+   USE swan_input_grids, ONLY: EXCFLD
+   INTEGER, INTENT(IN)                  :: KGRPNT(MXC,MYC)
+   REAL, INTENT(IN)                     :: XCGRID(MXC,MYC), YCGRID(MXC,MYC)
+   REAL(real64), INTENT(OUT), OPTIONAL  :: FP_X_OUT, FP_Y_OUT
+   INTEGER(int64), INTENT(OUT), OPTIONAL:: FP_K_OUT
+
+   REAL(real64) :: FP_X, FP_Y
+   INTEGER(int64) :: FP_K
+   INTEGER :: I, J, NVALID, NBX, NBY, NBIN, B, BX1, BX2, BY1, BY2, BX, BY, TOTAL_ENT, PASS
+   REAL :: EXC_X, EXC_Y, GXMIN, GXMAX, GYMIN, GYMAX, DX_G, DY_G, INV_DX, INV_DY
+   REAL :: CXMIN, CXMAX, CYMIN, CYMAX, CPAD, X00, X10, X01, X11, Y00, Y10, Y01, Y11
+   INTEGER, ALLOCATABLE :: COUNTS(:), CURSOR(:)
+
+   EXC_X = EXCFLD(8)
+   EXC_Y = EXCFLD(9)
+   CALL CVMESH_GRID_FINGERPRINT (KGRPNT, XCGRID, YCGRID, FP_X, FP_Y, FP_K)
+   IF (PRESENT(FP_X_OUT)) FP_X_OUT = FP_X
+   IF (PRESENT(FP_Y_OUT)) FP_Y_OUT = FP_Y
+   IF (PRESENT(FP_K_OUT)) FP_K_OUT = FP_K
+
+   IF (cv_idx%valid .AND. cv_idx%mxc.EQ.MXC .AND. cv_idx%myc.EQ.MYC .AND. &
+       cv_idx%mcgrd.EQ.MCGRD .AND. EQREAL(cv_idx%exc_x, EXC_X) .AND. &
+       EQREAL(cv_idx%exc_y, EXC_Y) .AND. cv_idx%fp_k.EQ.FP_K .AND. &
+       cv_idx%fp_x.EQ.FP_X .AND. cv_idx%fp_y.EQ.FP_Y) RETURN
+
+   cv_idx%valid = .FALSE.
+   cv_idx%mxc   = MXC
+   cv_idx%myc   = MYC
+   cv_idx%mcgrd = MCGRD
+   cv_idx%exc_x = EXC_X
+   cv_idx%exc_y = EXC_Y
+   cv_idx%fp_x  = FP_X
+   cv_idx%fp_y  = FP_Y
+   cv_idx%fp_k  = FP_K
+   cv_idx%nbx   = 0
+   cv_idx%nby   = 0
+
+   IF (MXC.LT.2 .OR. MYC.LT.2) THEN
+      cv_idx%valid = .TRUE.
+      RETURN
+   END IF
+
+   GXMIN =  HUGE(1.0)
+   GXMAX = -HUGE(1.0)
+   GYMIN =  HUGE(1.0)
+   GYMAX = -HUGE(1.0)
+   NVALID = 0
+   DO J = 1, MYC - 1
+      DO I = 1, MXC - 1
+         IF (.NOT.CVMESH_CELL_HAS_GEOM(I, J, KGRPNT, XCGRID, YCGRID, EXC_X, EXC_Y)) CYCLE
+         NVALID = NVALID + 1
+         X00 = XCGRID(I, J);   X10 = XCGRID(I+1, J)
+         X01 = XCGRID(I, J+1); X11 = XCGRID(I+1, J+1)
+         Y00 = YCGRID(I, J);   Y10 = YCGRID(I+1, J)
+         Y01 = YCGRID(I, J+1); Y11 = YCGRID(I+1, J+1)
+         GXMIN = MIN(GXMIN, X00, X10, X01, X11)
+         GXMAX = MAX(GXMAX, X00, X10, X01, X11)
+         GYMIN = MIN(GYMIN, Y00, Y10, Y01, Y11)
+         GYMAX = MAX(GYMAX, Y00, Y10, Y01, Y11)
+      END DO
+   END DO
+
+   IF (NVALID.EQ.0 .OR. GXMAX.LE.GXMIN .OR. GYMAX.LE.GYMIN) THEN
+      cv_idx%valid = .TRUE.
+      RETURN
+   END IF
+
+   DX_G = GXMAX - GXMIN
+   DY_G = GYMAX - GYMIN
+   NBX = MIN(128, MAX(1, INT(SQRT(REAL(NVALID) * (DX_G / DY_G)))))
+   NBY = MIN(128, MAX(1, INT(SQRT(REAL(NVALID) * (DY_G / DX_G)))))
+
+   DO PASS = 1, 2
+      NBIN = NBX * NBY
+      INV_DX = REAL(NBX) / DX_G
+      INV_DY = REAL(NBY) / DY_G
+      IF (ALLOCATED(COUNTS)) DEALLOCATE(COUNTS)
+      ALLOCATE(COUNTS(NBIN))
+      COUNTS = 0
+      TOTAL_ENT = 0
+      DO J = 1, MYC - 1
+         DO I = 1, MXC - 1
+            IF (.NOT.CVMESH_CELL_HAS_GEOM(I, J, KGRPNT, XCGRID, YCGRID, EXC_X, EXC_Y)) CYCLE
+            X00 = XCGRID(I, J);   X10 = XCGRID(I+1, J)
+            X01 = XCGRID(I, J+1); X11 = XCGRID(I+1, J+1)
+            Y00 = YCGRID(I, J);   Y10 = YCGRID(I+1, J)
+            Y01 = YCGRID(I, J+1); Y11 = YCGRID(I+1, J+1)
+            CXMIN = MIN(X00, X10, X01, X11)
+            CXMAX = MAX(X00, X10, X01, X11)
+            CYMIN = MIN(Y00, Y10, Y01, Y11)
+            CYMAX = MAX(Y00, Y10, Y01, Y11)
+            CPAD  = 0.002 * MAX(CXMAX - CXMIN, CYMAX - CYMIN, 1.E-6)
+            BX1 = MIN(MAX(INT((CXMIN - CPAD - GXMIN) * INV_DX) + 1, 1), NBX)
+            BX2 = MIN(MAX(INT((CXMAX + CPAD - GXMIN) * INV_DX) + 1, 1), NBX)
+            BY1 = MIN(MAX(INT((CYMIN - CPAD - GYMIN) * INV_DY) + 1, 1), NBY)
+            BY2 = MIN(MAX(INT((CYMAX + CPAD - GYMIN) * INV_DY) + 1, 1), NBY)
+            DO BY = BY1, BY2
+               DO BX = BX1, BX2
+                  B = (BY - 1) * NBX + BX
+                  COUNTS(B) = COUNTS(B) + 1
+               END DO
+            END DO
+            TOTAL_ENT = TOTAL_ENT + (BX2 - BX1 + 1) * (BY2 - BY1 + 1)
+         END DO
+      END DO
+      IF (PASS.EQ.1 .AND. TOTAL_ENT.GT.24 * NVALID + 16384 .AND. (NBX.GT.16 .OR. NBY.GT.16)) THEN
+         NBX = MIN(NBX, 16)
+         NBY = MIN(NBY, 16)
+      ELSE
+         EXIT
+      END IF
+   END DO
+
+   IF (ALLOCATED(cv_idx%bin_head)) DEALLOCATE(cv_idx%bin_head)
+   IF (ALLOCATED(cv_idx%cell_i))   DEALLOCATE(cv_idx%cell_i)
+   IF (ALLOCATED(cv_idx%cell_j))   DEALLOCATE(cv_idx%cell_j)
+   ALLOCATE(cv_idx%bin_head(NBIN + 1), cv_idx%cell_i(TOTAL_ENT), cv_idx%cell_j(TOTAL_ENT))
+   ALLOCATE(CURSOR(NBIN))
+   cv_idx%bin_head(1) = 1
+   DO B = 1, NBIN
+      cv_idx%bin_head(B + 1) = cv_idx%bin_head(B) + COUNTS(B)
+      CURSOR(B) = cv_idx%bin_head(B)
+   END DO
+
+   DO J = 1, MYC - 1
+      DO I = 1, MXC - 1
+         IF (.NOT.CVMESH_CELL_HAS_GEOM(I, J, KGRPNT, XCGRID, YCGRID, EXC_X, EXC_Y)) CYCLE
+         X00 = XCGRID(I, J);   X10 = XCGRID(I+1, J)
+         X01 = XCGRID(I, J+1); X11 = XCGRID(I+1, J+1)
+         Y00 = YCGRID(I, J);   Y10 = YCGRID(I+1, J)
+         Y01 = YCGRID(I, J+1); Y11 = YCGRID(I+1, J+1)
+         CXMIN = MIN(X00, X10, X01, X11)
+         CXMAX = MAX(X00, X10, X01, X11)
+         CYMIN = MIN(Y00, Y10, Y01, Y11)
+         CYMAX = MAX(Y00, Y10, Y01, Y11)
+         CPAD  = 0.002 * MAX(CXMAX - CXMIN, CYMAX - CYMIN, 1.E-6)
+         BX1 = MIN(MAX(INT((CXMIN - CPAD - GXMIN) * INV_DX) + 1, 1), NBX)
+         BX2 = MIN(MAX(INT((CXMAX + CPAD - GXMIN) * INV_DX) + 1, 1), NBX)
+         BY1 = MIN(MAX(INT((CYMIN - CPAD - GYMIN) * INV_DY) + 1, 1), NBY)
+         BY2 = MIN(MAX(INT((CYMAX + CPAD - GYMIN) * INV_DY) + 1, 1), NBY)
+         DO BY = BY1, BY2
+            DO BX = BX1, BX2
+               B = (BY - 1) * NBX + BX
+               cv_idx%cell_i(CURSOR(B)) = I
+               cv_idx%cell_j(CURSOR(B)) = J
+               CURSOR(B) = CURSOR(B) + 1
+            END DO
+         END DO
+      END DO
+   END DO
+
+   cv_idx%x_min  = GXMIN
+   cv_idx%x_max  = GXMAX
+   cv_idx%y_min  = GYMIN
+   cv_idx%y_max  = GYMAX
+   cv_idx%inv_dx = INV_DX
+   cv_idx%inv_dy = INV_DY
+   cv_idx%pad    = 0.01 * MAX(DX_G, DY_G)
+   cv_idx%nbx    = NBX
+   cv_idx%nby    = NBY
+   cv_idx%valid  = .TRUE.
+END SUBROUTINE CVMESH_ENSURE_INDEX
 !************************************************************************
 !                                                                      *
 LOGICAL FUNCTION INMESH (XP, YP, XCGRID ,YCGRID, KGRBND)

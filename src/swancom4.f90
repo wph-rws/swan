@@ -5672,7 +5672,7 @@ end subroutine SWLTA
 !****************************************************************
 
 SUBROUTINE SWDCTA (AC2, DEP2, CGO, SPCSIG, IMATRA, IMATDA, REDC0, REDC1, WINDOW, SIGM, PLTRI, &
-      URSELL, BIPHAS, QTL1, QTL2, IGP, TESTFL, IPTST)
+      URSELL, BIPHAS, TRIADS, IGP, TESTFL, IPTST, STORE_REDS)
 
 !****************************************************************
 
@@ -5784,8 +5784,10 @@ SUBROUTINE SWDCTA (AC2, DEP2, CGO, SPCSIG, IMATRA, IMATDA, REDC0, REDC1, WINDOW,
 !     TESTFL : whether the grid point is a test point
 !     IPTST  : sequence number of that test point
    LOGICAL, INTENT(IN) :: TESTFL
+   LOGICAL, INTENT(IN), OPTIONAL :: STORE_REDS
    INTEGER, INTENT(IN) :: IPTST
    TYPE(spectral_window_t) :: WINDOW
+   TYPE(triad_state_t), INTENT(IN) :: TRIADS
    INTEGER, INTENT(IN) :: IGP
 
    REAL :: SIGM
@@ -5799,7 +5801,6 @@ SUBROUTINE SWDCTA (AC2, DEP2, CGO, SPCSIG, IMATRA, IMATDA, REDC0, REDC1, WINDOW,
    REAL :: BIPHAS(MCGRD)
    REAL :: REDC0 (MDC,MSC,MREDS)
    REAL :: REDC1 (MDC,MSC,MREDS)
-   REAL :: QTL1(:,:), QTL2(:,:)
 
 !  6. Local variables
 !
@@ -5836,10 +5837,11 @@ SUBROUTINE SWDCTA (AC2, DEP2, CGO, SPCSIG, IMATRA, IMATDA, REDC0, REDC1, WINDOW,
 
    INTEGER, SAVE :: IENT = 0
    INTEGER ID, IDDUM, IDFIRST, IDLAST, IS, IS1, IS2, IS3, J
-   REAL    BETA, BIPH, CG, DEP, E1, E2, E3, FT, FT2, &
-      KM, P, SIG1, SIG2, SIG3, SINBPH, &
+   REAL    BCG, BETA, BIPH, CG, DEP, E1, E2, E3, FSIG1, FSIG2, FT, FT2, &
+      KM, OMW, P, Q1, Q2, SIG1, SIG2, SIG3, SINBPH, &
       STRI, STRI1, STRI2, WIS
    REAL    E(MDC,MSC), SAN(MDC,MSC), SAP(MDC,MSC)
+   LOGICAL :: KEEP_REDS
 
 ! 13. Source text
 
@@ -5848,6 +5850,8 @@ SUBROUTINE SWDCTA (AC2, DEP2, CGO, SPCSIG, IMATRA, IMATDA, REDC0, REDC1, WINDOW,
    DEP  = DEP2(IGP)
    BIPH = BIPHAS(IGP)
    P    = PTRIAD(2)
+   KEEP_REDS = .TRUE.
+   IF (PRESENT(STORE_REDS)) KEEP_REDS = STORE_REDS
 
 !     --- compute 3 wave-wave interactions
 
@@ -5867,38 +5871,47 @@ SUBROUTINE SWDCTA (AC2, DEP2, CGO, SPCSIG, IMATRA, IMATDA, REDC0, REDC1, WINDOW,
 !     Each frequency pair uses the same two weights in every direction.
 !     Work along contiguous directions and keep the order in which pairs
 !     contribute to each bin. A sweep can cross the end of the circle.
-      SAN = 0.
-      SAP = 0.
       IDDUM = WINDOW%IDDLOW
       DO WHILE (IDDUM.LE.WINDOW%IDDTOP)
          IDFIRST = MODULO(IDDUM-1,MDC) + 1
          IDLAST = MIN(MDC, IDFIRST + (WINDOW%IDDTOP-IDDUM))
 
          DO IS = 1, MSC
-            E(IDFIRST:IDLAST,IS) = AC2(IDFIRST:IDLAST,IS,IGP) * SPCSIG(IS)
+            !$OMP SIMD
+            DO ID = IDFIRST, IDLAST
+               E(ID,IS)   = AC2(ID,IS,IGP) * SPCSIG(IS)
+               SAN(ID,IS) = 0.
+               SAP(ID,IS) = 0.
+            ENDDO
          ENDDO
 
          J = 0
          DO IS1 = 1, MSC
-            SIG1 = SPCSIG(IS1)
+            SIG1  = SPCSIG(IS1)
+            FSIG1 = FRINTF * SIG1
             DO IS2 = IS1+1, MSC
                SIG2 = SPCSIG(IS2)
                SIG3 = SIG2 - SIG1
                J = J + 1
                IF ( SIG3.GT.SPCSIG(1) ) THEN
-                  WIS = QTL1(J,1)
-                  IS3 = INT(QTL1(J,2))
+                  WIS   = TRIADS%interpolation(J,1)
+                  OMW   = 1. - WIS
+                  IS3   = INT(TRIADS%interpolation(J,2))
+                  Q1    = TRIADS%scaling(J,IGP,1)
+                  Q2    = TRIADS%scaling(J,IGP,2)
+                  FSIG2 = FRINTF * SIG2
+                  !$OMP SIMD PRIVATE(E1, E2, E3, STRI1, STRI2)
                   DO ID = IDFIRST, IDLAST
                      E1 = E(ID,IS1)
                      E2 = E(ID,IS2)
-                     E3 = (1.-WIS) * E(ID,IS3) + WIS * E(ID,IS3+1)
-                     STRI1 = QTL2(J,1) * E3 * E1
-                     STRI2 = QTL2(J,2) * E3 * E2
+                     E3 = OMW * E(ID,IS3) + WIS * E(ID,IS3+1)
+                     STRI1 = (Q1 * E3) * E1
+                     STRI2 = (Q2 * E3) * E2
 
-                     SAN(ID,IS1) = SAN(ID,IS1) + STRI1 * FRINTF * SIG2
-                     SAP(ID,IS1) = SAP(ID,IS1) + STRI2 * FRINTF * SIG2
-                     SAN(ID,IS2) = SAN(ID,IS2) + STRI2 * FRINTF * SIG1
-                     SAP(ID,IS2) = SAP(ID,IS2) + STRI1 * FRINTF * SIG1
+                     SAN(ID,IS1) = SAN(ID,IS1) + STRI1 * FSIG2
+                     SAP(ID,IS1) = SAP(ID,IS1) + STRI2 * FSIG2
+                     SAN(ID,IS2) = SAN(ID,IS2) + STRI2 * FSIG1
+                     SAP(ID,IS2) = SAP(ID,IS2) + STRI1 * FSIG1
                   ENDDO
                ENDIF
             ENDDO
@@ -5909,27 +5922,45 @@ SUBROUTINE SWDCTA (AC2, DEP2, CGO, SPCSIG, IMATRA, IMATDA, REDC0, REDC1, WINDOW,
 !       --- store results in rhs and main diagonal according
 !           to Patankar-rules
 
-      DO IS = 1, WINDOW%ISSTOP
-         CG = CGO(IS,1)
-         DO IDDUM = WINDOW%IDCMIN(IS), WINDOW%IDCMAX(IS)
-            ID = IDDUM
-            IF (ID.LT.1) ID = ID + MDC
-            IF (ID.GT.MDC) ID = ID - MDC
-
-            STRI = BETA * CG * ( SAP(ID,IS) - SAN(ID,IS) )
-            IF(TESTFL) PLTRI(ID,IS,IPTST) = STRI
-
-            STRI = BETA * CG * SAP(ID,IS)
-            IMATRA(ID,IS)  = IMATRA(ID,IS)  + STRI
-            REDC0(ID,IS,2) = REDC0(ID,IS,2) + STRI
-
-            STRI = BETA * CG * SAN(ID,IS) / &
-               MAX(1.E-18,AC2(ID,IS,IGP))
-            IMATDA(ID,IS)  = IMATDA(ID,IS)  + STRI
-            REDC1(ID,IS,2) = REDC1(ID,IS,2) - STRI
-
+      IF (.NOT.TESTFL .AND. .NOT.KEEP_REDS) THEN
+         DO IS = 1, WINDOW%ISSTOP
+            BCG = BETA * CGO(IS,1)
+            IDDUM = WINDOW%IDCMIN(IS)
+            DO WHILE (IDDUM.LE.WINDOW%IDCMAX(IS))
+               IDFIRST = MODULO(IDDUM-1,MDC) + 1
+               IDLAST  = MIN(MDC, IDFIRST + (WINDOW%IDCMAX(IS)-IDDUM))
+               !$OMP SIMD
+               DO ID = IDFIRST, IDLAST
+                  IMATRA(ID,IS) = IMATRA(ID,IS) + BCG * SAP(ID,IS)
+                  IMATDA(ID,IS) = IMATDA(ID,IS) + BCG * SAN(ID,IS) / &
+                     MAX(1.E-18, AC2(ID,IS,IGP))
+               ENDDO
+               IDDUM = IDDUM + (IDLAST-IDFIRST+1)
+            ENDDO
          ENDDO
-      ENDDO
+      ELSE
+         DO IS = 1, WINDOW%ISSTOP
+            CG  = CGO(IS,1)
+            BCG = BETA * CG
+            IDDUM = WINDOW%IDCMIN(IS)
+            DO WHILE (IDDUM.LE.WINDOW%IDCMAX(IS))
+               IDFIRST = MODULO(IDDUM-1,MDC) + 1
+               IDLAST  = MIN(MDC, IDFIRST + (WINDOW%IDCMAX(IS)-IDDUM))
+               DO ID = IDFIRST, IDLAST
+                  IF (TESTFL) PLTRI(ID,IS,IPTST) = BCG * ( SAP(ID,IS) - SAN(ID,IS) )
+
+                  STRI = BCG * SAP(ID,IS)
+                  IMATRA(ID,IS) = IMATRA(ID,IS) + STRI
+                  IF (KEEP_REDS) REDC0(ID,IS,2) = REDC0(ID,IS,2) + STRI
+
+                  STRI = BCG * SAN(ID,IS) / MAX(1.E-18, AC2(ID,IS,IGP))
+                  IMATDA(ID,IS) = IMATDA(ID,IS) + STRI
+                  IF (KEEP_REDS) REDC1(ID,IS,2) = REDC1(ID,IS,2) - STRI
+               ENDDO
+               IDDUM = IDDUM + (IDLAST-IDFIRST+1)
+            ENDDO
+         ENDDO
+      ENDIF
 
    ENDIF
 
@@ -5939,7 +5970,7 @@ end subroutine SWDCTA
 !******************************************************************
 
 SUBROUTINE SWDNCTA (AC2, DEP2, CGO, SPCSIG, SPCDIR, KWAVE, IMATRA, IMATDA, REDC0, REDC1, WINDOW, &
-      ETOT, SIGM, PLTRI, URSELL, BIPHAS, QTL1, QTL2, IGP, TESTFL, IPTST)
+      ETOT, SIGM, PLTRI, URSELL, BIPHAS, TRIADS, IGP, TESTFL, IPTST, STORE_REDS)
 
 !******************************************************************
 
@@ -6060,8 +6091,10 @@ SUBROUTINE SWDNCTA (AC2, DEP2, CGO, SPCSIG, SPCDIR, KWAVE, IMATRA, IMATDA, REDC0
 !     TESTFL : whether the grid point is a test point
 !     IPTST  : sequence number of that test point
    LOGICAL, INTENT(IN) :: TESTFL
+   LOGICAL, INTENT(IN), OPTIONAL :: STORE_REDS
    INTEGER, INTENT(IN) :: IPTST
    TYPE(spectral_window_t) :: WINDOW
+   TYPE(triad_state_t), INTENT(IN) :: TRIADS
    INTEGER, INTENT(IN) :: IGP
 
    REAL :: ETOT, SIGM
@@ -6076,7 +6109,6 @@ SUBROUTINE SWDNCTA (AC2, DEP2, CGO, SPCSIG, SPCDIR, KWAVE, IMATRA, IMATDA, REDC0
    REAL :: BIPHAS(MCGRD)
    REAL :: REDC0 (MDC,MSC,MREDS)
    REAL :: REDC1 (MDC,MSC,MREDS)
-   REAL :: QTL1(:,:), QTL2(:,:)
 
 !  6. Local variables
 !
@@ -6163,7 +6195,8 @@ SUBROUTINE SWDNCTA (AC2, DEP2, CGO, SPCSIG, SPCDIR, KWAVE, IMATRA, IMATDA, REDC0
    REAL    COSINE(0:MDC-1), SINE(0:MDC-1), WEIGHT(0:MDC-1)
    REAL    ANGULAR_COS(0:MDC-1), ANGULAR_FACTOR(0:MDC-1)
    LOGICAL EVALUATED(0:MDC-1)
-   LOGICAL OUTSID
+   LOGICAL OUTSID, KEEP_REDS
+   REAL    Q1, Q2
 
 !  9. Subroutines calling
 !
@@ -6178,6 +6211,8 @@ SUBROUTINE SWDNCTA (AC2, DEP2, CGO, SPCSIG, SPCDIR, KWAVE, IMATRA, IMATDA, REDC0
    BIPH  = BIPHAS(IGP)
    P     = PTRIAD(2)
    ETRSH = 1.E-4 * ETOT
+   KEEP_REDS = .TRUE.
+   IF (PRESENT(STORE_REDS)) KEEP_REDS = STORE_REDS
 
    IF ( .NOT.URSELL(IGP).LT.PTRIAD(5) ) THEN
       SAN = 0.
@@ -6222,8 +6257,10 @@ SUBROUTINE SWDNCTA (AC2, DEP2, CGO, SPCSIG, SPCDIR, KWAVE, IMATRA, IMATDA, REDC0
             SIG3 = ABS(SIG2-SIG1)
             IF (SIG3.LE.SPCSIG(1)) CYCLE
 
-            WIS = QTL1(J,1)
-            IS3 = INT(QTL1(J,2))
+            WIS = TRIADS%interpolation(J,1)
+            IS3 = INT(TRIADS%interpolation(J,2))
+            Q1  = TRIADS%scaling(J,IGP,1)
+            Q2  = TRIADS%scaling(J,IGP,2)
 !           E3 is a sum of four products. Each angular weight is at most
 !           one. Replace both by one and each energy by its frequency
 !           maximum to bound each product, also after rounding.
@@ -6283,8 +6320,8 @@ SUBROUTINE SWDNCTA (AC2, DEP2, CGO, SPCSIG, SPCDIR, KWAVE, IMATRA, IMATDA, REDC0
                            EVALUATED(REL) = .TRUE.
                         ENDIF
                         FT2 = ANGULAR_FACTOR(REL)
-                        STRI1 = QTL2(J,1)*FT2*E3*E1
-                        STRI2 = QTL2(J,2)*FT2*E3*E(ID2,IS2)
+                        STRI1 = Q1*FT2*E3*E1
+                        STRI2 = Q2*FT2*E3*E(ID2,IS2)
                         SAN(ID1,IS1) = SAN(ID1,IS1) + STRI1*DS2DD
                         SAP(ID1,IS1) = SAP(ID1,IS1) + STRI2*DS2DD
                      ENDIF
@@ -6383,8 +6420,8 @@ SUBROUTINE SWDNCTA (AC2, DEP2, CGO, SPCSIG, SPCDIR, KWAVE, IMATRA, IMATDA, REDC0
 
 !                         --- assemble the triad contributions
 
-                     STRI1 = QTL2(J,1) * FT2 * E3 * E1
-                     STRI2 = QTL2(J,2) * FT2 * E3 * E2
+                     STRI1 = Q1 * FT2 * E3 * E1
+                     STRI2 = Q2 * FT2 * E3 * E2
 
                      SAN(ID1,IS1) = SAN(ID1,IS1) + STRI1 * DS2DD
                      SAP(ID1,IS1) = SAP(ID1,IS1) + STRI2 * DS2DD
@@ -6412,12 +6449,12 @@ SUBROUTINE SWDNCTA (AC2, DEP2, CGO, SPCSIG, SPCDIR, KWAVE, IMATRA, IMATDA, REDC0
 
             STRI = BETA * CG * SAP(ID,IS)
             IMATRA(ID,IS)  = IMATRA(ID,IS)  + STRI
-            REDC0(ID,IS,2) = REDC0(ID,IS,2) + STRI
+            IF (KEEP_REDS) REDC0(ID,IS,2) = REDC0(ID,IS,2) + STRI
 
             STRI = BETA * CG * SAN(ID,IS) / &
                MAX(1.E-18,AC2(ID,IS,IGP))
             IMATDA(ID,IS)  = IMATDA(ID,IS)  + STRI
-            REDC1(ID,IS,2) = REDC1(ID,IS,2) - STRI
+            IF (KEEP_REDS) REDC1(ID,IS,2) = REDC1(ID,IS,2) - STRI
 
          ENDDO
       ENDDO
