@@ -172,8 +172,10 @@ What a recording is not:
 - **A short run gives few samples.** VTune takes about one sample every
   10 ms per thread, so a deck of a few seconds is the shortest that gives a
   usable picture.
-- **Windows routines have no names.** VTune warns "Cannot locate debugging
-  information" for `ntdll.dll`, `ucrtbase.dll` and the other DLLs of
-  Windows, and lists their time under the DLL. The Windows heap and its lock
-  live in `ntdll`. To see that lock by name, VTune would need the symbol
-  server of Microsoft, which has not been tried.
+- **Windows routines and symbols.** By default VTune warns "Cannot locate
+  debugging information" for `ntdll.dll`, `ucrtbase.dll` and other Windows
+  DLLs, and lists their time under the DLL. Setting `_NT_SYMBOL_PATH` to
+  `srv*C:\Symbols*https://msdl.microsoft.com/download/symbols` at Machine
+  scope (now configured on this machine) lets both `vtune-gui.exe` and the
+  scheduled task `\SWAN\VTune` download and cache Microsoft's `.pdb` files so
+  Windows heap and lock functions appear by name.

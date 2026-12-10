@@ -24,6 +24,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import math
 import random
 import shutil
 import sys
@@ -184,6 +185,68 @@ OUTPUT_POINTS = """POINTS 'MANY' FILE 'points.loc'
 TABLE 'MANY' NOHEADER 'many.tbl' HSIGN TM01 DIR OUTPUT 20260101.000000 3 MIN"""
 
 
+# --------------------------------------------------------------- curvilinear
+
+CURV_MXC = 101
+CURV_MYC = 111
+
+CURV_GRID = f"""CGRID CURVILINEAR {CURV_MXC - 1} {CURV_MYC - 1} EXCEPTION 0.0 0.0 &
+      CIRCLE 36 0.04 1.0 24
+READGRID COORD 1.0 'curv.grd' 3 0 0 FREE
+INPGRID BOTTOM REGULAR 20000.0 380000.0 0.0 260 280 250.0 250.0 &
+        EXCEPTION -999.0
+READINP BOTTOM 1.0 'voordelta.dep' 3 0 FREE"""
+
+CURV_FORCING = f"""WIND 15.0 270.0
+BOUND SHAPESPEC JONSWAP 3.3 PEAK DSPR DEGREES
+BOUNDSPEC SEGMENT IJ 0 5 0 {CURV_MYC - 1} CONSTANT PAR 2.0 7.5 270.0 25.0"""
+
+
+def curvilinear_stationary(physics: str = PHYSICS, extra: str = "", numeric: str = "",
+                           output: str = "", project: str = "SUITEC") -> str:
+    return f"""$ Speed suite: curved Voordelta grid, {CURV_MXC} x {CURV_MYC} points,
+$ 36 directions, 25 frequencies, stationary. Written by benchmarks/speed_decks.py.
+PROJECT '{project}' '001'
+SET LEVEL 0.0 NAUTICAL
+MODE STATIONARY TWODIMENSIONAL
+COORDINATES CARTESIAN
+{CURV_GRID}
+{extra}
+{CURV_FORCING}
+{physics}
+{numeric}
+BLOCK 'COMPGRID' NOHEADER 'hs.blk' LAYOUT 3 HSIGN
+{SITES}
+TABLE 'SITES' HEADER 'sites.tbl' XP YP DEPTH HSIGN TM01 DIR
+{output}
+COMPUTE
+STOP
+"""
+
+
+def curvilinear_nonstationary(extra: str = "", physics: str = PHYSICS, numeric: str = "",
+                              output: str = "", minutes: int = 15, every: int = 5) -> str:
+    end = f"20260101.{minutes // 60:02d}{minutes % 60:02d}00"
+    return f"""$ Speed suite: curved Voordelta grid, {CURV_MXC} x {CURV_MYC} points,
+$ nonstationary, {minutes} steps of 1 minute. Written by benchmarks/speed_decks.py.
+PROJECT 'SUITECN' '001'
+SET LEVEL 0.0 NAUTICAL
+MODE NONSTATIONARY TWODIMENSIONAL
+COORDINATES CARTESIAN
+{CURV_GRID}
+{extra}
+{CURV_FORCING}
+{physics}
+{numeric}
+BLOCK 'COMPGRID' NOHEADER 'hs.blk' LAYOUT 3 HSIGN OUTPUT 20260101.000000 {every} MIN
+{SITES}
+TABLE 'SITES' HEADER 'sites.tbl' XP YP DEPTH HSIGN TM01 DIR OUTPUT 20260101.000000 {every} MIN
+{output}
+COMPUTE NONSTATIONARY 20260101.000000 1 MIN {end}
+STOP
+"""
+
+
 # -------------------------------------------------------------- unstructured
 
 def unstructured(mesh: str, mode: str) -> str:
@@ -309,6 +372,27 @@ deck("n_out_points", 2, "output: 1,000 points between the grid points (SWIPOL)",
      ["8586b3b"], nonstationary(output=OUTPUT_POINTS), data=["points.loc"],
      blocks=["hs.blk", "many.tbl"])
 
+#  curvilinear, structured
+deck("c_triad_dcta", 23, "curvilinear grid with 41.51 defaults (GEN3 WESTHUYSEN + default TRIAD DCTA)",
+     [], curvilinear_stationary(
+         physics=PHYSICS.replace("GEN3 KOMEN", "GEN3 WESTHUYSEN") + "\nTRIAD"),
+     data=["curv.grd"])
+deck("c_bkd_dissip", 23, "curvilinear grid with BREAKING BKD, DISS output and 500 POINTS (TABLE + SPECOUT)",
+     [], curvilinear_stationary(
+         physics=PHYSICS.replace("BREAKING CONSTANT 1.0 0.73", "BREAKING BKD"),
+         output="POINTS 'MANY' FILE 'curv_points.loc'\n"
+                "TABLE 'MANY' HEADER 'many.tbl' XP YP DEPTH HSIGN TM01 DIR DISS\n"
+                "SPECOUT 'MANY' SPEC1D ABSOLUTE 'many.sp1'"),
+     data=["curv.grd", "curv_points.loc"], blocks=["hs.blk", "many.tbl"])
+deck("cn_sl_wlev_out", 23, "curvilinear nonstationary S&L with DYNDEP water level and 500 POINTS every 3 min",
+     [], curvilinear_nonstationary(
+         extra=WLEVEL,
+         numeric=STOPC_NONSTAT,
+         output="POINTS 'MANY' FILE 'curv_points.loc'\n"
+                "TABLE 'MANY' HEADER 'many.tbl' XP YP DEPTH HSIGN TM01 DIR DISS OUTPUT 20260101.000000 3 MIN",
+         minutes=15, every=5),
+     data=["curv.grd", "wlev.dat", "curv_points.loc"], blocks=["hs.blk", "many.tbl"])
+
 #  unstructured
 deck("u_500", 16, "unstructured, 500 m mesh (about 18,000 vertices), stationary",
      ["eac0131", "d1325b3", "ea1111f"], unstructured("500 m", "stationary"),
@@ -319,6 +403,39 @@ deck("u_200", 16, "unstructured, 200 m mesh (114,426 vertices), stationary",
 deck("un_500", 13, "unstructured, 500 m mesh, nonstationary, 10 steps",
      ["eac0131", "d1325b3", "ea1111f"], unstructured("500 m", "nonstationary"),
      data=["mesh:500"])
+
+
+def write_curv_grid(path: Path) -> None:
+    """Write a curved, slightly non-orthogonal Voordelta grid with (0, 0) exception in corner (1..5, 1..5)."""
+    xs: list[str] = []
+    ys: list[str] = []
+    for iy in range(CURV_MYC):
+        v = iy / (CURV_MYC - 1)
+        row_x: list[str] = []
+        row_y: list[str] = []
+        for ix in range(CURV_MXC):
+            u = ix / (CURV_MXC - 1)
+            if ix < 5 and iy < 5:
+                x, y = 0.0, 0.0
+            else:
+                x = 24000.0 + 52000.0 * u + 3200.0 * math.sin(math.pi * v) + 2000.0 * u * v
+                y = 384000.0 + 58000.0 * v + 2800.0 * math.sin(math.pi * u) - 1800.0 * u * (1.0 - v)
+            row_x.append(f"{x:.2f}")
+            row_y.append(f"{y:.2f}")
+        xs.append(" ".join(row_x))
+        ys.append(" ".join(row_y))
+    path.write_text("\n".join(xs + ys) + "\n")
+
+
+def write_curv_points(path: Path) -> None:
+    """500 points inside the curved Voordelta domain."""
+    rng = random.Random(20261209)
+    lines = []
+    for _ in range(500):
+        x = 28000.0 + rng.random() * 28000.0
+        y = 392000.0 + rng.random() * 46000.0
+        lines.append(f"{x:.1f} {y:.1f}")
+    path.write_text("\n".join(lines) + "\n")
 
 
 def write_points(path: Path) -> None:
@@ -353,6 +470,10 @@ def write_deck(d: Deck, text: str, data: tuple, out: Path) -> None:
             shutil.copy(NONSTAT / "voordelta_nonstat_wlev" / item, target / item)
         elif item == "points.loc":
             write_points(target / item)
+        elif item == "curv.grd":
+            write_curv_grid(target / item)
+        elif item == "curv_points.loc":
+            write_curv_points(target / item)
         elif item.startswith("mesh:"):
             mesh_module().generate_mesh(target, float(item.split(":")[1]))
         else:

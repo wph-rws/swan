@@ -85,6 +85,7 @@ The decks are those of `benchmarks/speed_decks.py --list`.
 | 20 | Van der Westhuysen (the default of 41.51), Janssen and swell drag (`SWIND5`, `SWCAP` IWCAP=7, `SWIND4`, `WINDP1`) | `1d6976d` | WSL only, on decks outside git | `s_westhuysen`, `s_janssen`, `s_swelldrag` | 1 |
 | 21 | Wave-induced set-up (`SETUPP`, `SETUP2D`, the caches kept on with set-up) | `6cfde02` | WSL only, on decks outside git; no deck in the repo timed it | `s_setup` | 1 |
 | 22 | Unstructured with MPI and METIS: one exchange per iteration instead of one per bin | `ea1111f` | WSL only | `u_500` and `u_200` on 2, 4 and 6 processes. MSYS2 here has no METIS: install `mingw-w64-ucrt-x86_64-metis`, or leave the route out under Windows and say so | 2 |
+| 23 | Curvilinear grids: DCTA triads, BKD breaking and dissipation output, curvilinear 500-point interpolation (`CVMESH`), nonstationary `DYNDEP` S&L sweep cache and AVX2 kernels | `sorp_grid_type` | Timed under Windows on 1, 2, 4 and 6 P-cores | `c_triad_dcta`, `c_bkd_dissip`, `cn_sl_wlev_out` | 1 |
 
 Not in the plan: the exact quadruplets and QCM, whose routes were not
 sped up (Areas 5 and 6 of

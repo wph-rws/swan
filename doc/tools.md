@@ -17,8 +17,9 @@ use `command -v TOOL` to find the executable on your `PATH`.
 | Ninja and GNU make | `~/.venv/bin/ninja`, `/usr/bin/ninja` and `/usr/bin/make` | `C:\msys64\ucrt64\bin\ninja.exe` | Run the build. The Windows benchmark helper uses Ninja. |
 | Python 3 and pytest | `~/.venv/bin/python3`, `~/.venv/bin/pytest` | | Run project scripts and Python tests from WSL. NumPy and SciPy are in the same environment. |
 | FFTW3 | `/usr/lib/x86_64-linux-gnu/libfftw3.so` | `C:\msys64\ucrt64\bin\libfftw3-3.dll` | Required for SWAN builds. |
+| METIS | `/usr/lib/x86_64-linux-gnu/libmetis.so` | `C:\msys64\ucrt64\bin\libmetis.dll` | Optional unstructured MPI mesh partitioning (`-DMETIS=ON`). |
 | Open MPI / MS-MPI | `/usr/bin/mpifort`, `/usr/bin/mpiexec` | `C:\msys64\ucrt64\bin\mpif90.exe` and `C:\Program Files\Microsoft MPI\Bin\mpiexec.exe` | Build and run MPI variants. |
-| netCDF-Fortran | `/usr/bin/nf-config`, `/usr/include/netcdf.mod`, `/usr/lib/x86_64-linux-gnu/libnetcdff.so` | | Optional netCDF output. `nf-config --fflags` and `nf-config --flibs` show the compiler and linker flags. |
+| netCDF-Fortran | `/usr/bin/nf-config`, `/usr/include/netcdf.mod`, `/usr/lib/x86_64-linux-gnu/libnetcdff.so` | `C:\msys64\ucrt64\bin\nf-config`, `C:\msys64\ucrt64\include\netcdf.mod`, `C:\msys64\ucrt64\bin\libnetcdff-7.dll` | Optional netCDF output (`-DNETCDF=ON`). `nf-config --fflags` and `nf-config --flibs` show the compiler and linker flags. |
 | Git and GitHub CLI | `/usr/bin/git`, `~/.local/bin/gh` | | Work with revisions, GitHub and CI runs. |
 | PowerShell, Command Prompt and WSL path conversion | `/usr/bin/wslpath` | `C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe` and `C:\Windows\System32\cmd.exe` | Launch native builds, timings and VTune from WSL. Windows drive `C:` is mounted at `/mnt/c`. |
 
@@ -43,13 +44,15 @@ mode exports files tracked by Git. [Windows build helper](../benchmarks/windows/
 
 | Tool | Local path | What it measures or shows |
 | --- | --- | --- |
-| Intel VTune 2026.3 | `C:\Program Files (x86)\Intel\oneAPI\vtune\latest\bin64\vtune.exe` and `vtune-gui.exe` in the same folder | CPU time per routine, where threads wait and hardware counter samples for a native Windows build. |
+| Intel VTune 2026.3 | `C:\Program Files (x86)\Intel\oneAPI\vtune\latest\bin64\vtune.exe` and `vtune-gui.exe` in the same folder | CPU time per routine, where threads wait and hardware counter samples for a native Windows build. `_NT_SYMBOL_PATH` is set machine-wide to `srv*C:\Symbols*https://msdl.microsoft.com/download/symbols` for Windows DLL symbols. |
 | `perf` | `/usr/bin/perf` | Samples CPU time on WSL with `perf record -e cpu-clock:u`. This WSL setup exposes software events. |
 | Valgrind / Callgrind | `/usr/bin/valgrind`, `/usr/bin/callgrind_annotate` | `valgrind --tool=callgrind` counts executed instructions. `callgrind_annotate` reads the `callgrind.out.*` file. |
 | Valgrind / Memcheck | `/usr/bin/valgrind` | `valgrind --tool=memcheck` checks invalid memory accesses, uses of uninitialised values and leaks. |
 | hyperfine | `/usr/bin/hyperfine` | Repeats a command and reports elapsed time and spread. |
 | CPU affinity | `/usr/bin/taskset` in WSL and `start /affinity` in Windows `cmd.exe` | Selects logical CPUs. On this laptop, use the native Windows benchmark scripts to pin runs to performance cores. |
 | GNU binutils and GDB | `/usr/bin/addr2line`, `/usr/bin/readelf`, `/usr/bin/objdump`, `/usr/bin/nm`, `/usr/bin/gdb` | Map profile addresses to source, inspect symbols and instructions, check build metadata and debug a run. |
+| LLVM 22 (`llvm-mca`) | `/usr/bin/llvm-mca-22` (full toolchain in `/usr/lib/llvm-22/bin`) | Static pipeline and throughput model for assembly loops (`llvm-mca-22 -mcpu=meteorlake`); the package also provides `llvm-objdump-22`, `llvm-nm-22` and `llvm-readelf-22`. |
+| Heap-allocation tracer | [`doc/measurements/malloc_sites.c`](measurements/malloc_sites.c) | `LD_PRELOAD` wrapper on WSL that counts heap allocations per call site, helping catch allocations that contend on the Windows heap lock. |
 
 Run the VTune wrapper from the repository root in WSL. Set `DECKDIR` to a
 case folder with an `INPUT` file or a single `.swn` file. Use `--input` to
