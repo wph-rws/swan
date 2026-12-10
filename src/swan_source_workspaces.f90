@@ -130,6 +130,7 @@ module swan_source_workspaces
       real, pointer, contiguous :: memqcb(:,:,:) => null()
       real, pointer, contiguous :: memsina(:,:,:) => null()
       real, pointer, contiguous :: memsinb(:,:,:) => null()
+      logical, pointer, contiguous :: st6_done(:) => null()
 !     The wind of WINDP1 where it is the same at every grid point (see
 !     SWOMPU): speed, direction, PM frequency, friction velocity and the
 !     first and last direction with wind input, and the wind physics

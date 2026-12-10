@@ -970,6 +970,7 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
    REAL, DIMENSION(:,:,:), ALLOCATABLE, TARGET :: MEMQCB
    REAL, DIMENSION(:,:,:), ALLOCATABLE, TARGET :: MEMSINA
    REAL, DIMENSION(:,:,:), ALLOCATABLE, TARGET :: MEMSINB
+   LOGICAL, DIMENSION(:), ALLOCATABLE, TARGET :: ST6_DONE
 
    REAL, DIMENSION(:,:,:), ALLOCATABLE :: FBD
 
@@ -1369,6 +1370,7 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
       ISTAT=0
       ALLOCATE(MEMSINA(0,0,0))
       ALLOCATE(MEMSINB(MDC,MSC,MCGRD),STAT=ISTAT)
+      IF ( ISTAT.EQ.0 ) ALLOCATE(ST6_DONE(MCGRD),STAT=ISTAT)
       IF ( ISTAT.NE.0 ) THEN
          CHARS(1) = NUMSTR(ISTAT,RNAN,'(I6)')
          CALL TXPBLA(CHARS(1),IF1,IL1)
@@ -1381,6 +1383,7 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
    ELSE
       ALLOCATE(MEMSINA(0,0,0))
       ALLOCATE(MEMSINB(0,0,0))
+      ALLOCATE(ST6_DONE(0))
    END IF
 
 !     *** Padded per-row progress counter and tile wavefront buffers      40.22
@@ -1463,7 +1466,10 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
    IF ( IBRAG.EQ.3 ) MEMBRG = 0.
    IF ( IQCM .GT.0 ) MEMQCM = 0.
    IF ( ISURF.GT.0 .AND. IGEN.EQ.4 ) MEMQCB = 0.
-   IF ( IWIND.EQ.8 ) MEMSINB = 0.
+   IF ( IWIND.EQ.8 ) THEN
+      MEMSINB = 0.
+      ST6_DONE = .FALSE.
+   END IF
    IF ( LSETUP.GT.0 ) SETPDA = 0.
 
 !----------------------------------------------------------------------   40.31
@@ -1576,6 +1582,7 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
    ITERATION_CACHE%MEMQCB => MEMQCB
    ITERATION_CACHE%MEMSINA => MEMSINA
    ITERATION_CACHE%MEMSINB => MEMSINB
+   ITERATION_CACHE%st6_done => ST6_DONE
    ITERATION_CACHE%wind_valid = .FALSE.
    ITERATION_CACHE%wind_vec_valid = .FALSE.
    ITERATION_CACHE%sw_ns_valid = .FALSE.
@@ -1967,6 +1974,7 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
 
       IF ( IWIND .EQ. 8 ) THEN
          DO IP = I1GRD,I2GRD
+            ST6_DONE(IP) = .FALSE.
             DO ISC = 1,MSC
                DO IDC = 1,MDC
                   MEMSINB(IDC,ISC,IP)=0.
@@ -3152,6 +3160,7 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
    DEALLOCATE(MEMQCB)
    DEALLOCATE(MEMSINA)
    DEALLOCATE(MEMSINB)
+   DEALLOCATE(ST6_DONE)
    !$ DEALLOCATE(ROW_DONE)
    !$ DEALLOCATE(TILE_DEPS)
    !$ DEALLOCATE(TILE_ACTIVE)
@@ -4861,7 +4870,8 @@ SUBROUTINE SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, DT, XIS, SWTSDA, INOCNV, 
                COMPDA(1,JFRC2), IT, COMPDA(1,JNPLA2), COMPDA(1,JTURB2), COMPDA(1,JMUDL2), COMPDA(1, &
                JAICE2), COMPDA(1,JHICE2), LSWMAT(1,1,JABIN), REFLSO, URMSTOP, TRIADS, SNL4, &
                SPECTRAL_POWERS, WCAP_WORKSPACE, st_kc(1), st_kc, st_nm, TESTFL, IPTST, RDFSIN, &
-               HAS_REFL=OBST_DIRTY, XNL_S1_DONE=ITERATION_CACHE%xnl_s1_done)
+               HAS_REFL=OBST_DIRTY, XNL_S1_DONE=ITERATION_CACHE%xnl_s1_done, &
+               ST6_DONE=ITERATION_CACHE%st6_done)
       ENDIF
       IF ( IQCM.GT.0 .OR. IGEN.EQ.4 ) THEN
          CALL QCSOURCE (SWMATR(1,1,JMATR), SWMATR(1,1,JMATD), ITER, AC2, COMPDA(1,JDP2), COMPDA(1, &
@@ -8520,7 +8530,7 @@ SUBROUTINE SOURCE (ITER, IX, IY, SWPDIR, KWAVE, SPCSIG, ECOS, ESIN, AC2, DEP2, I
       MEMNL4, CGO, SPCDIR, ANYWND, DMW, FBD, MEMBRG, CAS, QTL1, QTL2, MEMSINA, MEMSINB, &
       SOURCE_BUDGET, XIS, FRCOEF, IT, NPLA2, TURBV2, MUDL2, AICE2, HICE2, ANYBIN, REFLSO, URMSTOP, &
       TRIADS, SNL4, SPECTRAL_POWERS, WCAP_WORKSPACE, IGP, st_kc, st_n, TESTFL, IPTST, RDFSIN, &
-      HAS_REFL, XNL_S1_DONE)
+      HAS_REFL, XNL_S1_DONE, ST6_DONE)
 
 !****************************************************************
 
@@ -8681,8 +8691,11 @@ SUBROUTINE SOURCE (ITER, IX, IY, SWPDIR, KWAVE, SPCSIG, ECOS, ESIN, AC2, DEP2, I
 !     IPTST  : sequence number of that test point
 !     RDFSIN : reduction factor per frequency for the ST6 wind input of
 !              the thread that calls; SWIND_DBYB computes it
+!     ST6_DONE: per-point flag marking whether ST6 wind input has already
+!              been computed for this iteration on a structured grid
    LOGICAL, INTENT(IN) :: TESTFL
    LOGICAL, INTENT(IN), OPTIONAL :: HAS_REFL, XNL_S1_DONE
+   LOGICAL, INTENT(INOUT), OPTIONAL :: ST6_DONE(:)
    INTEGER, INTENT(IN) :: IPTST
    REAL, INTENT(INOUT) :: RDFSIN(MSC+100)
    TYPE(point_integrals_t) :: POINT_INTEGRALS
@@ -9146,17 +9159,26 @@ SUBROUTINE SOURCE (ITER, IX, IY, SWPDIR, KWAVE, SPCSIG, ECOS, ESIN, AC2, DEP2, I
 !       *** wind according to Rogers et al. (JTECH 2012)
 !           based on work of Donelan, Babanin, Tsagareli and others
 !       *** Linear wind input (SWIND0_NRL) and exponential wind input
-!           (SWIND_DBYB) are computed together on the same sweep condition,
-!           merged into MEMSINB, and applied once per sweep by FILSIN.
+!           (SWIND_DBYB) are computed together once per wet point per
+!           iteration on its first active visit, merged into MEMSINB,
+!           and applied in every sweep by FILSIN. On a structured grid
+!           ST6_DONE tracks that first visit directly; relying on
+!           SWPDIR == 1 or outer indices IX == 1 / IY == 1 skips wet
+!           points next to interior land and recomputes twice in 1D.
 
       BLOCK
          REAL :: SINA_LOC(MDC,MSC), TAUX_LIN, TAUY_LIN
          LOGICAL :: HAS_SINA, DO_ST6_WIND
 
-         DO_ST6_WIND = ( SWPDIR .EQ. 1 .OR. &
-            (SWPDIR .EQ. 2 .AND. IX .EQ. 1) .OR. &
-            (SWPDIR .EQ. 3 .AND. IY .EQ. 1) .OR. &
-            (SWPDIR .EQ. 4 .AND. (IX.EQ.MXC .AND. IY.EQ.1)) )
+         IF (PRESENT(ST6_DONE)) THEN
+            DO_ST6_WIND = .NOT. ST6_DONE(IGP)
+            IF (DO_ST6_WIND) ST6_DONE(IGP) = .TRUE.
+         ELSE
+            DO_ST6_WIND = ( SWPDIR .EQ. 1 .OR. &
+               (SWPDIR .EQ. 2 .AND. IX .EQ. 1) .OR. &
+               (SWPDIR .EQ. 3 .AND. IY .EQ. 1) .OR. &
+               (SWPDIR .EQ. 4 .AND. (IX.EQ.MXC .AND. IY.EQ.1)) )
+         END IF
          IF (DO_ST6_WIND) THEN
             HAS_SINA = (PWIND(31) .GT. 1.E-20)
             IF (HAS_SINA) THEN

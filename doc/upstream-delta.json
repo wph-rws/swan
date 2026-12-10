@@ -557,11 +557,12 @@
       "status": "differs",
       "measured": "differs in: st6_testpoints.tbl, st6_testpoints_sources.spc",
       "fork_output": {
-        "st6_testpoints.tbl": "6f055b3ea3ced732ab2918bc47e5ee1c203f305c587cdff3548fef0be3e15bb0",
-        "st6_testpoints_sources.spc": "24ee7a25e71bb5c8cc7d524a8a9c5b37f0e5d7ed4fa470c3a842ed503949e7d4"
+        "st6_testpoints.tbl": "6be921d1219d5151422948b650b5d3b4e6d311e8eecf0b0c9a2c70ec5cf34829",
+        "st6_testpoints_sources.spc": "7aa1138c1948e5cfbf795f6bfa3e81cd251cf00201161d700a3a4ee9aedcbeeb"
       },
+      "bugfix": "BF-85",
       "deliberate": "sums in ST6",
-      "note": "Differs from upstream in the table and in the test-point source-term spectra, through the order of three sums in the ST6 source terms (see deliberate_differences): up to 2.0 mm in Hsig and 0.0006 s in Tm01 at the end of the deck. The smallest values of the spectra also differ through abrupt underflow, as before."
+      "note": "Differs from upstream in the table and in the test-point source-term spectra through BF-85 (this 1D deck has IY = 1 everywhere, so upstream recomputed ST6 wind input a second time in sweep 3; computing it once per iteration shifts the unconverged 50-iteration table by up to 5.43 mm in Hsig and 0.0205 s in Tm01 against upstream 43e9bbb, while a converged 80-iteration run agrees within 0.15 mm) and through the order of three sums in the ST6 source terms (see deliberate_differences). The smallest values of the spectra also differ through abrupt underflow, as before."
     },
     {
       "deck": "spherical/spherical.swn",

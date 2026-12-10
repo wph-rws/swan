@@ -690,6 +690,14 @@ if( BUILD_TESTING )
             ${CMAKE_SOURCE_DIR}/tests/test_breaking_off.py -q
   )
 
+  # BF-85: ST6 wind input must run on wet points skipped by sweep 1.
+  add_test(
+    NAME st6_land_boundary
+    COMMAND ${CMAKE_COMMAND} -E env ${SWAN_PYTEST_ENVIRONMENT}
+            ${Python3_EXECUTABLE} -m pytest
+            ${CMAKE_SOURCE_DIR}/tests/test_st6_land_boundary.py -q
+  )
+
   # BF-72: a dry point gave the DCTA triads a NaN that wave set-up can wake.
   add_test(
     NAME dcta_dry_points
