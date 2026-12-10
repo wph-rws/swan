@@ -2240,6 +2240,93 @@ for its upwind neighbours. The script is
 the runs are in
 [`windows/results/tile-size-2026-12-03/`](windows/results/tile-size-2026-12-03/).
 
+## On a 16-core Linux server, 10 December 2026
+
+All other times in this file come from a laptop with six fast cores. Here
+the fork and upstream ran on a Linux server with one Intel Xeon Gold 6444Y:
+16 cores (32 threads with hyperthreading), up to 4.0 GHz, 45 MB of L3
+cache. The question was whether the lead of the fork holds on more cores,
+and how each program gains from them.
+
+### How it was measured
+
+- **Programs.** The fork at `1daad6e`, Release with link-time optimisation,
+  without profile-guided optimisation; upstream at `43e9bbb`. Both built
+  under Linux with gfortran 16.2 at `-O3`, with OpenMP, statically linked
+  and for any x86-64 processor. Apart from the source, only the link-time
+  optimisation of the fork's Release build differs.
+- **Four models**, each taking another route through the code:
+  - Eastern Scheldt: the corrected so-rp template at the reference
+    condition (20 m/s from 310°, NAP +3.00 m, barrier open); stationary, on
+    a curvilinear grid of 249 × 578 points.
+  - Columbia River: for each hour a chain of four nested stationary decks;
+    the first 3 of its 21 hours, so 12 runs. The time is their sum.
+  - La Parguera, Puerto Rico: 12 hours nonstationary, 24 steps of 30
+    minutes, on a curvilinear grid of 284 × 450 points.
+  - Voordelta: stationary, on an unstructured mesh of 114,426 vertices.
+- **In turn.** For each model and thread count the fork ran first and then
+  upstream, one run each. One thread per core (`OMP_PLACES=cores`,
+  `OMP_PROC_BIND=close`).
+- **Two series.** In the first series, in the afternoon, the runs on one
+  thread of the Eastern Scheldt and Columbia River overlapped with other
+  jobs on the shared server. They came out too slow: the fork by 82% and
+  14%, upstream by 7% and 9%. That made the fork look 6.9 times as fast on
+  4 cores as on one, which cannot be. The table below is the second
+  series, from 17:35 to 19:01. Its runs on 4, 8 and 16 threads agree with
+  those of the first series within 2%. The 1-minute load average before a
+  run in the second series goes up to 12.7, but that is the tail of the
+  16-thread run just before it; the average lags by about a minute.
+
+The script is [`linux-server/run_speed.sh`](linux-server/run_speed.sh);
+the times of both series, with the load before each run and the number of
+iterations of the second series, are in
+[`linux-server/results-2026-12-10.csv`](linux-server/results-2026-12-10.csv).
+
+### The times
+
+| Model | Threads | Upstream (s) | Fork (s) | Fork faster by | Fork against 1 thread | Upstream against 1 thread |
+|---|--:|--:|--:|--:|--:|--:|
+| Eastern Scheldt | 1 | 928.4 | 71.6 | 13.0× | 1.0× | 1.0× |
+| Eastern Scheldt | 4 | 237.9 | 18.9 | 12.6× | 3.8× | 3.9× |
+| Eastern Scheldt | 8 | 120.6 | 9.9 | 12.2× | 7.2× | 7.7× |
+| Eastern Scheldt | 16 | 62.5 | 5.8 | 10.7× | 12.3× | 14.9× |
+| Columbia River | 1 | 1521.2 | 135.6 | 11.2× | 1.0× | 1.0× |
+| Columbia River | 4 | 391.0 | 40.6 | 9.6× | 3.3× | 3.9× |
+| Columbia River | 8 | 200.9 | 24.7 | 8.1× | 5.5× | 7.6× |
+| Columbia River | 16 | 106.4 | 17.2 | 6.2× | 7.9× | 14.3× |
+| La Parguera | 1 | 316.3 | 39.5 | 8.0× | 1.0× | 1.0× |
+| La Parguera | 4 | 82.7 | 10.7 | 7.8× | 3.7× | 3.8× |
+| La Parguera | 8 | 42.8 | 5.8 | 7.4× | 6.9× | 7.4× |
+| La Parguera | 16 | 22.9 | 3.4 | 6.8× | 11.7× | 13.8× |
+| Voordelta | 1 | 319.5 | 28.4 | 11.2× | 1.0× | 1.0× |
+| Voordelta | 4 | 155.5 | 8.4 | 18.4× | 3.4× | 2.1× |
+| Voordelta | 8 | 113.3 | 4.9 | 22.9× | 5.7× | 2.8× |
+| Voordelta | 16 | 88.0 | 3.3 | 26.9× | 8.7× | 3.6× |
+
+### What it shows
+
+- On one core the fork is 8 to 13 times as fast as upstream. On 16 cores
+  it is 6 to 27 times as fast.
+- On the three structured grids upstream gains more from extra cores: on
+  16 cores it runs 14 to 15 times as fast as on one, the fork 8 to 12
+  times. Columbia River gains the least for the fork (7.9 times against
+  14.3). Why was not measured. A likely reason is that the fork does much
+  less work per grid point, so the parts that do not shrink with more
+  threads weigh more: the waiting at the end of a sweep, reading input and
+  writing output, and for Columbia River the start of 12 short runs. A
+  profile on the server would tell.
+- On the Voordelta mesh it is the other way round. Upstream gets 2.1 times
+  as fast on 4 cores and 3.6 times on 16; the fork 3.4 and 8.7 times. The
+  lead of the fork grows from 11 times on one core to 27 times on 16.
+- **Output.** In both series the fork gave one output for each model, at
+  every thread count, identical to the bit to a reference made on the
+  machine that built the programs (4 threads). Upstream gave one output
+  for each of the three structured grids, but four different outputs on
+  the Voordelta mesh, once with 21 iterations instead of 20 (BF-17).
+- There was one run per configuration. The differences between the models
+  are much larger than the spread between the two series, but a
+  difference of a few percent in one row is not to be read.
+
 ## Windows against Linux
 
 The Windows build does not give the output of the Linux build bit for bit.
@@ -2314,6 +2401,12 @@ every argument with a hyphen as an option and never ends.
 - `windows/build_timg_1124.cmd` and `windows/bench_timg_1124.ps1` build
   upstream `43e9bbb`, `14c4d25` and `22fedc8` with their timers and time
   the spectral solve on the Puerto Rico 12-hour deck on one thread.
+
+- `linux-server/run_speed.sh` runs the series of 10 December 2026 on a
+  Linux machine. It expects the programs in `bin/fork/swan` and
+  `bin/upstream/swan` and the decks in `models/<model>/` beside it; `-h`
+  lists the options. The decks of the Eastern Scheldt need the grid and
+  the bottom of `so-rp_swan/`, which are not in git.
 
 `benchmark_parallel.py` and `residual_cost.py` in this directory do the same
 kind of measurement under Linux, pinned to CPU numbers. Use them to compare
