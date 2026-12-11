@@ -2991,7 +2991,7 @@ SUBROUTINE SWIND4 (WINDOW, SPCSIG, WIND10, THETAW, XIS, DD, KWAVE, IMATRA, GENC0
 
       UFRIC2 = UFRIC * UFRIC
 
-      IF (MSC.GE.2 .AND. MSC.LE.256 .AND. MDC.LE.256 .AND. &
+      IF (MSC.GE.2 .AND. MSC.LE.64 .AND. MDC.LE.72 .AND. &
          .NOT.(ITEST.GE.40 .AND. TESTFL) .AND. ITEST.LT.45) THEN
 !        Fast path for Janssen's wave-stress integral and high-frequency tail.
 !        In the scalar ELSE branch below, the trapezoidal loop over IS=1..MSC-1
@@ -3013,8 +3013,8 @@ SUBROUTINE SWIND4 (WINDOW, SPCSIG, WIND10, THETAW, XIS, DD, KWAVE, IMATRA, GENC0
 !           the direction sum runs once and the tail is a 1D loop over J=1..50.
          BLOCK
             INTEGER :: NSEG_W, ISEG, WFIRST(2), WLAST(2), ID_FIRST
-            REAL :: W_COS1(256), W_CX(256), W_CY(256)
-            REAL :: W_TRAP(256), ZCN_V(256), UZ_V(256), F1X_W(256)
+            REAL :: W_COS1(72), W_CX(72), W_CY(72)
+            REAL :: W_TRAP(64), ZCN_V(64), UZ_V(64), F1X_W(64)
             REAL :: CW_L, UZ_L, ZCN_IS, UZ_IS, SX, SY, ZLOG_L, ZN, BVAL, AVAL
             REAL :: TX_BASE, TY_BASE, TAIL_COEF, TAIL_SCALE, FIRST_COS1
             REAL :: INV_SIGMAX, INV_GRAV, GZE, UFRIC_SIGMAX_G
@@ -3331,8 +3331,8 @@ SUBROUTINE SWIND4 (WINDOW, SPCSIG, WIND10, THETAW, XIS, DD, KWAVE, IMATRA, GENC0
 
    UFRIC2 = UFRIC * UFRIC
 
-   IF (.NOT.TESTFL .AND. .NOT.esmf_coupling_enabled .AND. MDC.LE.256 .AND. &
-      WINDOW%ISSTOP.GE.1 .AND. WINDOW%ISSTOP.LE.256) THEN
+   IF (.NOT.TESTFL .AND. .NOT.esmf_coupling_enabled .AND. MDC.LE.72 .AND. &
+      WINDOW%ISSTOP.GE.1 .AND. WINDOW%ISSTOP.LE.64) THEN
 !     Vectorised Janssen source-term pass (runs after USTAR/ZELEN/TAUWV have
 !     already been updated above):
 !     - When all frequencies share one sweep sector (same_range) and no active
@@ -3347,8 +3347,8 @@ SUBROUTINE SWIND4 (WINDOW, SPCSIG, WIND10, THETAW, XIS, DD, KWAVE, IMATRA, GENC0
       BLOCK
          INTEGER :: NSEG, ISEG, IDFIRST(2), IDLAST(2), DLO, DHI
          LOGICAL :: STORE_GEN, HAS_WND
-         REAL :: W_COS2(256), W_COS1(256)
-         REAL :: ZCN_V(256), UZ_V(256), FAC_IS(256)
+         REAL :: W_COS2(72), W_COS1(72)
+         REAL :: ZCN_V(64), UZ_V(64), FAC_IS(64)
          REAL :: GZE, ICE_FAC, CW_L, UZ_L, ZCN_IS, UZ_IS, FAC_L, ZLOG_L, ZN, SRC_VAL
 
          STORE_GEN = BUDGET_AT(IGP) .OR. IDRAG.EQ.6

@@ -99,7 +99,9 @@ module swan_computation
    public :: PHILIM, RESCALE, SWSIP, SWSIP_WORKSPACE, SWDEPCHK
    public :: CLEAR_SWSIP_WORKSPACE, SWSIP_WORKSPACE_IS_CLEAR
 !  Work arrays of SWSIP, one set for every OpenMP thread (SWSIP_WORKSPACE)
-   REAL, ALLOCATABLE :: SIP_WORK(:,:,:,:), SIP_ROWS(:,:,:), SIP_PACK(:,:)
+   REAL, ALLOCATABLE :: SIP_WORK(:,:,:,:), SIP_ROWS(:,:,:)
+   REAL, ALLOCATABLE, TARGET :: SIP_PACK(:,:)
+   INTEGER :: SIP_PACK_OFF = 1, SIP_PACK_LEN = 0
    INTEGER, ALLOCATABLE :: SIP_BOUNDS(:,:,:)
 contains
 
@@ -166,7 +168,7 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
    USE m_xnldata
    USE m_fileio
    USE m_propcache, ONLY: prop_cache_reset, swp_cache_reset, prop_cache_valid, prop_kwave, prop_cgo, &
-      swp_cache_valid, swp_win, SWP_FLAG_SKIP
+      swp_cache_valid, swp_win, SWP_FLAG_SKIP, ensure_strssi_weights
    USE swan_fftw_compat, ONLY: cfft2i
    USE swan_esmf_coupling_backend, ONLY: esmf_coupling_enabled, reset_exponential_wind_input
    USE swan_wind_source, ONLY: WINDP1
@@ -1065,6 +1067,7 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
 
    IF (LTRACE) CALL STRACE (IENT,'SWCOMP')
    CALL init_avx2_kernels()
+   CALL ensure_strssi_weights(MSC, SPCSIG, PNUMS(PNUMS_CSS))
 
    KWIND  = 0
    KWCAP  = 0
@@ -3169,8 +3172,7 @@ SUBROUTINE SWCOMP (AC1        ,AC2        , &
    !$ DEALLOCATE(SKIP_TX)
    !$ DEALLOCATE(SKIP_TY)
    DEALLOCATE(SWTSDA)
-   IF (NSTATC.EQ.0 .OR. LSETUP.GT.0 .OR. IT.GE.MTC .OR. IMUD.NE.0 .OR. &
-      (DYNDEP .AND. ICUR.NE.0)) CALL swp_cache_reset()
+   IF (NSTATC.EQ.0 .OR. LSETUP.GT.0 .OR. IT.GE.MTC .OR. IMUD.NE.0) CALL swp_cache_reset()
    IF (LSETUP.GT.0) CALL cleanup_setup_workspace()
    IF (timing_enabled) CALL SWTSTO(101)
 !----------------------------------------------------------------------   40.22
@@ -4024,7 +4026,9 @@ SUBROUTINE SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, DT, XIS, SWTSDA, INOCNV, 
             ID_CAS = WINDOW%seg_first(1)
             IF (IAND(SWP_FLAGS, SWP_FLAG_ALL5_WET).NE.0) THEN
                CAST2_C = REAL(DBLE(COMPDA(st_kc(1),JDP2) - COMPDA(st_kc(1),JDP1)) * (1.D0 / DT))
-               IF (ALLOCATED(prop_sinh2kd)) THEN
+               IF (CAST2_C.EQ.0.) THEN
+                  CAS(ID_CAS,1:MSC,1) = 0.
+               ELSE IF (ALLOCATED(prop_sinh2kd)) THEN
                   !$OMP SIMD
                   DO IS = 1, MSC
                      CAS(ID_CAS,IS,1) = (KWAVE(IS,1) * (SPCSIG(IS) / prop_sinh2kd(IS, st_kc(1)))) * CAST2_C
@@ -4087,7 +4091,9 @@ SUBROUTINE SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, DT, XIS, SWTSDA, INOCNV, 
                CAS_FAC_C = CAST2_C + COMPDA(st_kc(1),JVX2)*DHDX_C + COMPDA(st_kc(1),JVY2)*DHDY_C
                IF (.NOT.HAS_SHEAR_PT) THEN
                   CAS_IS_1D_PT = .TRUE.
-                  IF (ALLOCATED(prop_sinh2kd)) THEN
+                  IF (CAS_FAC_C.EQ.0.) THEN
+                     CAS(1, 1:MSC, 1) = 0.
+                  ELSE IF (ALLOCATED(prop_sinh2kd)) THEN
                      !$OMP SIMD
                      DO IS = 1, MSC
                         CAS(1,IS,1) = (KWAVE(IS,1) * (SPCSIG(IS) / prop_sinh2kd(IS, st_kc(1)))) * CAS_FAC_C
@@ -4447,7 +4453,8 @@ SUBROUTINE SWOMPU (SWPDIR, KSX, KSY, IX, IY, DDX, DDY, DT, XIS, SWTSDA, INOCNV, 
       SL_SAME_LEVELS = PROPSL.EQ.3 .AND. NSTATC.GT.0 .AND. OLD_DEP_SAME .AND. &
          ICUR.EQ.0 .AND. .NOT.TESTFL
       DIRECT_ADV = .NOT.FULL_SPROXY .AND. IDIFFR.EQ.0 .AND. &
-         MDC.LE.256 .AND. .NOT.BUDGET_AT(st_kc(1)) .AND. &
+         MDC.LE.MERGE(40, 72, PROPSL.EQ.3 .AND. (KSPHER.GT.0 .OR. WAVAGE.GT.0.0)) .AND. &
+         .NOT.BUDGET_AT(st_kc(1)) .AND. &
          (PROPSL.EQ.3 .OR. PROPSL.EQ.2 .OR. PROPSL.EQ.1)
       NEED_OLD_CGO = PROPSL.EQ.3 .AND. NSTATC.GT.0 .AND. .NOT.SL_SAME_LEVELS .AND. &
          (.NOT.OLD_DEP_SAME .OR. TESTFL)
@@ -6663,7 +6670,7 @@ SUBROUTINE ACTION (WINDOW, SPCSIG, AC2, CAX, CAY, CAS, CAD, SYSTEM_MATRIX, ANYBL
    IF (PRESENT(FULL_IS)) IS_FULL_IS = IS_FULL_IS .OR. FULL_IS
 
    OVERWRITE_D = IREFR.NE.0 .AND. PROPFL.EQ.0 .AND. FULCIR .AND. WINDOW%exact_sector .AND. &
-      .NOT.WANT_TRAN .AND. MDC.LE.256 .AND. &
+      .NOT.WANT_TRAN .AND. MDC.LE.72 .AND. &
       (ICUR.EQ.0 .OR. IS_FULL_IS)
    OVERWRITE_S = (DYNDEP .OR. ICUR.EQ.1) .AND. ITFRE.NE.0 .AND. &
       INT(PNUMS(PNUMS_SCHEMEFR)).EQ.1 .AND. &
@@ -9167,7 +9174,7 @@ SUBROUTINE SOURCE (ITER, IX, IY, SWPDIR, KWAVE, SPCSIG, ECOS, ESIN, AC2, DEP2, I
 !           points next to interior land and recomputes twice in 1D.
 
       BLOCK
-         REAL :: SINA_LOC(MDC,MSC), TAUX_LIN, TAUY_LIN
+         REAL :: TAUX_LIN, TAUY_LIN
          LOGICAL :: HAS_SINA, DO_ST6_WIND
 
          IF (PRESENT(ST6_DONE)) THEN
@@ -9181,18 +9188,23 @@ SUBROUTINE SOURCE (ITER, IX, IY, SWPDIR, KWAVE, SPCSIG, ECOS, ESIN, AC2, DEP2, I
          END IF
          IF (DO_ST6_WIND) THEN
             HAS_SINA = (PWIND(31) .GT. 1.E-20)
+            CALL WCAP_WORKSPACE%ensure_st6(MDC, MSC)
             IF (HAS_SINA) THEN
                CALL SWIND0_NRL (SPCSIG, THETAW, ANYWND, UFRIC, &
-                  POINT_INTEGRALS%fpm, SINA_LOC, TAUX_LIN, TAUY_LIN, &
-                  SPCDIR, KWAVE, IGP, TESTFL)
+                  POINT_INTEGRALS%fpm, WCAP_WORKSPACE%st6_sina, TAUX_LIN, TAUY_LIN, &
+                  SPCDIR, KWAVE, IGP, TESTFL, &
+                  WCAP_WORKSPACE%st6_dbuf, WCAP_WORKSPACE%st6_fbuf(:,1))
             ELSE
                TAUX_LIN = 0.0
                TAUY_LIN = 0.0
             END IF
-            CALL SWIND_DBYB (SPCSIG, THETAW, KWAVE, SINA_LOC, HAS_SINA, &
+            CALL SWIND_DBYB (SPCSIG, THETAW, KWAVE, WCAP_WORKSPACE%st6_sina, HAS_SINA, &
                TAUX_LIN, TAUY_LIN, MEMSINB, AC2, UFRIC, &
                POINT_INTEGRALS%wind10, SPCDIR, ANYWND, CGO, &
-               POINT_INTEGRALS%zelen, IGP, st_n, TESTFL, RDFSIN)
+               POINT_INTEGRALS%zelen, IGP, st_n, TESTFL, RDFSIN, &
+               WCAP_WORKSPACE%st6_sin, WCAP_WORKSPACE%st6_lfac, &
+               WCAP_WORKSPACE%st6_fbuf(:,1), WCAP_WORKSPACE%st6_fbuf(:,2), &
+               WCAP_WORKSPACE%st6_dbuf)
          END IF
 
          CALL FILSIN(MEMSINB, WINDOW, IMATRA, ANYWND, TEST_OUTPUT%plwnds, SOURCE_BUDGET%genc0, AICELOC, IGP, TESTFL, IPTST)
@@ -9246,24 +9258,33 @@ SUBROUTINE SOURCE (ITER, IX, IY, SWPDIR, KWAVE, SPCSIG, ECOS, ESIN, AC2, DEP2, I
 
          IF (ITRIAD.EQ.1.OR.ITRIAD.EQ.11) THEN
 !             LTA
+            CALL DIA_WORKSPACE%ensure_triad(64, MAX(64, MDC))
             CALL SWLTA (AC2, DEP2, CGO, SPCSIG, IMATRA, IMATDA, SOURCE_BUDGET%redc0, &
                   SOURCE_BUDGET%redc1, WINDOW, POINT_INTEGRALS%smebrk, TEST_OUTPUT%pltri, &
-                  POINT_INTEGRALS%ursell, POINT_INTEGRALS%biphas, TRIADS, IGP, TESTFL, IPTST)
+                  POINT_INTEGRALS%ursell, POINT_INTEGRALS%biphas, TRIADS, IGP, TESTFL, IPTST, &
+                  64, DIA_WORKSPACE%tri_b1, DIA_WORKSPACE%tri_b2)
          ELSEIF (ITRIAD.EQ.2 .OR. ITRIAD.EQ.3) THEN
 !             SPB or FTIM
             IF (.NOT. POINT_INTEGRALS%ursell(IGP).LT.PTRIAD(5)) THEN
+               CALL DIA_WORKSPACE%ensure_triad(64, 64)
                CALL SWFTIM (AC2, SPCSIG, IMATRA, IMATDA, SOURCE_BUDGET%redc0, SOURCE_BUDGET%redc1, &
                      WINDOW, TEST_OUTPUT%pltri, POINT_INTEGRALS%ursell, POINT_INTEGRALS%biphas, TRIADS, &
-                     IGP, TESTFL, IPTST, STORE_REDS=WANT_REDS)
+                     IGP, TESTFL, IPTST, STORE_REDS=WANT_REDS, E_ALL_S=DIA_WORKSPACE%tri_b1)
             ENDIF
          ELSEIF (ITRIAD.EQ.5) THEN
 !             DCTA
             IF (.NOT. POINT_INTEGRALS%ursell(IGP).LT.PTRIAD(5)) THEN
                IF ( TRIADS%collinear ) THEN
-                  CALL SWDCTA (AC2, DEP2, CGO, SPCSIG, IMATRA, IMATDA, SOURCE_BUDGET%redc0, &
-                        SOURCE_BUDGET%redc1, WINDOW, POINT_INTEGRALS%smebrk, TEST_OUTPUT%pltri, &
-                        POINT_INTEGRALS%ursell, POINT_INTEGRALS%biphas, TRIADS, IGP, TESTFL, IPTST, &
-                        STORE_REDS=WANT_REDS)
+                  BLOCK
+                     INTEGER :: E_LD_T
+                     E_LD_T = ((MDC + 7) / 8) * 8
+                     CALL DIA_WORKSPACE%ensure_triad(E_LD_T, MSC)
+                     CALL SWDCTA (AC2, DEP2, CGO, SPCSIG, IMATRA, IMATDA, SOURCE_BUDGET%redc0, &
+                           SOURCE_BUDGET%redc1, WINDOW, POINT_INTEGRALS%smebrk, TEST_OUTPUT%pltri, &
+                           POINT_INTEGRALS%ursell, POINT_INTEGRALS%biphas, TRIADS, IGP, TESTFL, IPTST, &
+                           STORE_REDS=WANT_REDS, E_LD=E_LD_T, E_BUF=DIA_WORKSPACE%tri_b1, &
+                           SAN_BUF=DIA_WORKSPACE%tri_b2, SAP_BUF=DIA_WORKSPACE%tri_b3)
+                  END BLOCK
                ELSE
                   CALL SWDNCTA (AC2, DEP2, CGO, SPCSIG, SPCDIR, KWAVE, IMATRA, IMATDA, &
                         SOURCE_BUDGET%redc0, SOURCE_BUDGET%redc1, WINDOW, POINT_INTEGRALS%etot, &
@@ -9333,20 +9354,26 @@ SUBROUTINE SOURCE (ITER, IX, IY, SWPDIR, KWAVE, SPCSIG, ECOS, ESIN, AC2, DEP2, I
 !           *** point for the first iteration to ensure stable      ***
 !           *** behaviour of the model                              ***
 
+            CALL DIA_WORKSPACE%ensure_snl3()
             CALL SWSNL3 (                  WWINTL  ,DIA_WORKSPACE%WWAWG   , &
                DIA_WORKSPACE%UE      ,DIA_WORKSPACE%SA1     ,DIA_WORKSPACE%SA2     ,SPCSIG  ,DIA_WORKSPACE%SNLC1   , &
                DIA_WORKSPACE%DAL1    ,DIA_WORKSPACE%DAL2    ,DIA_WORKSPACE%DAL3    ,DIA_WORKSPACE%SFNL    ,DEP2    , &
-               AC2     ,POINT_INTEGRALS%kmespc  ,MEMNL4  ,FACHFR, SNL4%frequency_power_11 , IGP, TESTFL)
+               AC2     ,POINT_INTEGRALS%kmespc  ,MEMNL4  ,FACHFR, SNL4%frequency_power_11 , IGP, TESTFL, &
+               DIA_WORKSPACE%snl3_up ,DIA_WORKSPACE%snl3_um ,DIA_WORKSPACE%snl3_sp1,DIA_WORKSPACE%snl3_sp2, &
+               DIA_WORKSPACE%snl3_sm1,DIA_WORKSPACE%snl3_sm2)
 
          ELSE IF ( ITER .GT. 1 .AND. ( SWPDIR .EQ. 1 .OR. &
             ( SWPDIR .EQ. 2 .AND. IX .EQ. 1) .OR. &
             ( SWPDIR .EQ. 3 .AND. IY .EQ. 1) .OR. &
             ( SWPDIR .EQ. 4 .AND. (IX.EQ.MXC .AND. IY.EQ.1)) )) THEN
 
+            CALL DIA_WORKSPACE%ensure_snl3()
             CALL SWSNL3 (                  WWINTL  ,DIA_WORKSPACE%WWAWG   , &
                DIA_WORKSPACE%UE      ,DIA_WORKSPACE%SA1     ,DIA_WORKSPACE%SA2     ,SPCSIG  ,DIA_WORKSPACE%SNLC1   , &
                DIA_WORKSPACE%DAL1    ,DIA_WORKSPACE%DAL2    ,DIA_WORKSPACE%DAL3    ,DIA_WORKSPACE%SFNL    ,DEP2    , &
-               AC2     ,POINT_INTEGRALS%kmespc  ,MEMNL4  ,FACHFR, SNL4%frequency_power_11 , IGP, TESTFL)
+               AC2     ,POINT_INTEGRALS%kmespc  ,MEMNL4  ,FACHFR, SNL4%frequency_power_11 , IGP, TESTFL, &
+               DIA_WORKSPACE%snl3_up ,DIA_WORKSPACE%snl3_um ,DIA_WORKSPACE%snl3_sp1,DIA_WORKSPACE%snl3_sp2, &
+               DIA_WORKSPACE%snl3_sm1,DIA_WORKSPACE%snl3_sm2)
 
          ENDIF
 
@@ -9364,6 +9391,7 @@ SUBROUTINE SOURCE (ITER, IX, IY, SWPDIR, KWAVE, SPCSIG, ECOS, ESIN, AC2, DEP2, I
             ( SWPDIR .EQ. 2 .AND. IX .EQ. 1) .OR. &
             ( SWPDIR .EQ. 3 .AND. IY .EQ. 1) .OR. &
             ( SWPDIR .EQ. 4 .AND. (IX.EQ.MXC .AND. IY.EQ.1))))) THEN
+            CALL DIA_WORKSPACE%ensure_snl3()
             DO IDIA=1,SNL4%quadruplet_count
 !             --- restore the coefficients of this quadruplet from the
 !                 cache filled by SWPRE4W into thread-local copies;
@@ -9381,7 +9409,9 @@ SUBROUTINE SOURCE (ITER, IX, IY, SWPDIR, KWAVE, SPCSIG, ECOS, ESIN, AC2, DEP2, I
                   AC2     ,POINT_INTEGRALS%kmespc  ,MEMNL4  ,FACHFR  , &
                   IDIA    ,ITER    ,DIA_WORKSPACE%UE      ,DIA_WORKSPACE%SA1     , &
                   DIA_WORKSPACE%SA2     ,DIA_WORKSPACE%SFNL    ,SNL4%frequency_power_11, SNL4%coefficient_1, &
-                  SNL4%coefficient_2, IGP, TESTFL)
+                  SNL4%coefficient_2, IGP, TESTFL, &
+                  DIA_WORKSPACE%snl3_up ,DIA_WORKSPACE%snl3_um ,DIA_WORKSPACE%snl3_sp1,DIA_WORKSPACE%snl3_sp2, &
+                  DIA_WORKSPACE%snl3_sm1,DIA_WORKSPACE%snl3_sm2)
             END DO
          ENDIF
 
@@ -10716,26 +10746,34 @@ SUBROUTINE SWSIP_WORKSPACE
 !  threads of a program wait for one lock there. SWCOMP and SwanCompUnstruc
 !  call this before their parallel region.
 
+   USE, INTRINSIC :: ISO_C_BINDING, ONLY: C_INTPTR_T, C_LOC
    USE swan_spectral_grid
 
    IMPLICIT NONE(TYPE, EXTERNAL)
 
-   INTEGER :: NT, PACK_LEN
+   INTEGER :: NT, NS_LD_MAX, PACK_LEN
+   INTEGER(C_INTPTR_T) :: ADDR, REM
    !$ INTEGER, EXTERNAL :: OMP_GET_MAX_THREADS
 
    NT = 1
    !$ NT = OMP_GET_MAX_THREADS()
-   PACK_LEN = 11 * (MDC + 2) * (MSC + 2)
+   NS_LD_MAX = ((MSC + 2 + 7) / 8) * 8
+   PACK_LEN = 11 * (MDC + 2) * NS_LD_MAX
    IF (ALLOCATED(SIP_WORK)) THEN
       IF (SIZE(SIP_WORK,1).EQ.MDC .AND. SIZE(SIP_WORK,2).EQ.MSC .AND. &
          SIZE(SIP_WORK,4).GE.NT .AND. ALLOCATED(SIP_PACK)) THEN
-         IF (SIZE(SIP_PACK,1).GE.PACK_LEN .AND. SIZE(SIP_PACK,2).GE.NT) RETURN
+         IF (SIP_PACK_LEN.GE.PACK_LEN .AND. SIZE(SIP_PACK,2).GE.NT) RETURN
       END IF
       DEALLOCATE(SIP_WORK, SIP_ROWS, SIP_BOUNDS)
       IF (ALLOCATED(SIP_PACK)) DEALLOCATE(SIP_PACK)
    END IF
    ALLOCATE(SIP_WORK(MDC,MSC,4,NT), SIP_ROWS(MSC,2,NT), SIP_BOUNDS(MSC,2,NT), &
-      SIP_PACK(PACK_LEN,NT))
+      SIP_PACK(PACK_LEN + 16,NT))
+   ADDR = TRANSFER(C_LOC(SIP_PACK(1,1)), 0_C_INTPTR_T)
+   REM = MOD(ADDR, 64_C_INTPTR_T)
+   IF (REM.LT.0_C_INTPTR_T) REM = REM + 64_C_INTPTR_T
+   SIP_PACK_OFF = 1 + INT(MOD(64_C_INTPTR_T - REM, 64_C_INTPTR_T) / 4_C_INTPTR_T)
+   SIP_PACK_LEN = PACK_LEN
 
 end subroutine SWSIP_WORKSPACE
 
@@ -10752,6 +10790,8 @@ SUBROUTINE CLEAR_SWSIP_WORKSPACE
    IF (ALLOCATED(SIP_ROWS)) DEALLOCATE(SIP_ROWS)
    IF (ALLOCATED(SIP_BOUNDS)) DEALLOCATE(SIP_BOUNDS)
    IF (ALLOCATED(SIP_PACK)) DEALLOCATE(SIP_PACK)
+   SIP_PACK_OFF = 1
+   SIP_PACK_LEN = 0
 
 end subroutine CLEAR_SWSIP_WORKSPACE
 
@@ -10804,12 +10844,13 @@ SUBROUTINE SWSIP (AC2, SYSTEM_MATRIX, AC2OLD, REPS, MAXIT, IAMOUT, INOCNV, WINDO
             SYSTEM_MATRIX%imat6u, AC2OLD, REPS, MAXIT, IAMOUT, INOCNV, WINDOW, IGP, &
             st_ix1, st_iy1, TESTFL, SIP_WORK(:,:,1,T), SIP_WORK(:,:,2,T), &
             SIP_WORK(:,:,3,T), SIP_WORK(:,:,4,T), SIP_ROWS(:,1,T), SIP_ROWS(:,2,T), &
-            SIP_BOUNDS(:,1,T), SIP_BOUNDS(:,2,T), SIP_PACK(:,T), NEG_MASK=NEG_MASK)
+            SIP_BOUNDS(:,1,T), SIP_BOUNDS(:,2,T), &
+            SIP_PACK(SIP_PACK_OFF:SIP_PACK_OFF+SIP_PACK_LEN-1,T), NEG_MASK=NEG_MASK)
          RETURN
       END IF
    END IF
    BLOCK
-      REAL :: W(MDC,MSC,4), R(MSC,2), P(11*(MDC+2)*(MSC+2))
+      REAL :: W(MDC,MSC,4), R(MSC,2), P(11*(MDC+2)*(((MSC+2+7)/8)*8))
       INTEGER :: B(MSC,2)
       CALL SWSIP_SOLVE (AC2, SYSTEM_MATRIX%imatla, SYSTEM_MATRIX%imatda, &
          SYSTEM_MATRIX%imatua, SYSTEM_MATRIX%imatra, SYSTEM_MATRIX%imat5l, &
@@ -10822,7 +10863,7 @@ end subroutine SWSIP
 
 !************************************************************************
 
-SUBROUTINE SWSIP_SAME_RANGE (ND, NS, ID_MIN, ID_MAX, KLO, KHI, AC2, IMATLA, IMATDA, IMATUA, &
+SUBROUTINE SWSIP_SAME_RANGE (ND, NS, NS_LD, ID_MIN, ID_MAX, KLO, KHI, AC2, IMATLA, IMATDA, IMATUA, &
       IMATRA, IMAT5L, IMAT6U, REPS, MAXIT, INOCNV, IGP, &
       DA, LA, UA, L5, U6, RA, X, CD, CU, C6, R, UNIFORM_RANGE, FREQ_1D, NEG_MASK)
 
@@ -10852,17 +10893,17 @@ SUBROUTINE SWSIP_SAME_RANGE (ND, NS, ID_MIN, ID_MAX, KLO, KHI, AC2, IMATLA, IMAT
 
    IMPLICIT NONE(TYPE, EXTERNAL)
 
-   INTEGER, INTENT(IN) :: ND, NS, ID_MIN, ID_MAX, MAXIT, IGP
+   INTEGER, INTENT(IN) :: ND, NS, NS_LD, ID_MIN, ID_MAX, MAXIT, IGP
    INTEGER, INTENT(IN) :: KLO(NS), KHI(NS)
    REAL, INTENT(IN) :: REPS
    INTEGER, INTENT(INOUT) :: INOCNV
    REAL, INTENT(INOUT) :: AC2(MDC,MSC,MCGRD)
    REAL, INTENT(IN) :: IMATLA(MDC,MSC), IMATDA(MDC,MSC), IMATUA(MDC,MSC), &
       IMATRA(MDC,MSC), IMAT5L(MDC,MSC), IMAT6U(MDC,MSC)
-   REAL, INTENT(OUT) :: DA(0:NS+1,0:ND+1), LA(0:NS+1,0:ND+1), UA(0:NS+1,0:ND+1), &
-      L5(0:NS+1,0:ND+1), U6(0:NS+1,0:ND+1), RA(0:NS+1,0:ND+1), &
-      X(0:NS+1,0:ND+1), CD(0:NS+1,0:ND+1), CU(0:NS+1,0:ND+1), &
-      C6(0:NS+1,0:ND+1), R(0:NS+1,0:ND+1)
+   REAL, INTENT(OUT) :: DA(0:NS_LD-1,0:ND+1), LA(0:NS_LD-1,0:ND+1), UA(0:NS_LD-1,0:ND+1), &
+      L5(0:NS_LD-1,0:ND+1), U6(0:NS_LD-1,0:ND+1), RA(0:NS_LD-1,0:ND+1), &
+      X(0:NS_LD-1,0:ND+1), CD(0:NS_LD-1,0:ND+1), CU(0:NS_LD-1,0:ND+1), &
+      C6(0:NS_LD-1,0:ND+1), R(0:NS_LD-1,0:ND+1)
    LOGICAL, INTENT(IN) :: UNIFORM_RANGE, FREQ_1D
    INTEGER(INT64), INTENT(OUT), OPTIONAL :: NEG_MASK
 
@@ -10886,12 +10927,12 @@ SUBROUTINE SWSIP_SAME_RANGE (ND, NS, ID_MIN, ID_MAX, KLO, KHI, AC2, IMATLA, IMAT
    END IF
 
    IF (avx2_enabled) THEN
-      CALL swsip_same_range_avx2(MDC, MSC, MCGRD, ND, NS, NSEG, IDFIRST, IDLAST, OFF, SEG_LEN, &
+      CALL swsip_same_range_avx2(MDC, MSC, MCGRD, ND, NS, NS_LD, NSEG, IDFIRST, IDLAST, OFF, SEG_LEN, &
          KLO, KHI, AC2, IMATLA, IMATDA, IMATUA, IMATRA, IMAT5L, IMAT6U, &
          REPS, MAXIT, INOCNV, IGP, UNIFORM_RANGE, FREQ_1D, &
          X, R, DA, LA, UA, L5, U6, RA, CD, CU, C6, PRESENT(NEG_MASK), MASK_L)
    ELSE
-      CALL swsip_same_range_sse2(MDC, MSC, MCGRD, ND, NS, NSEG, IDFIRST, IDLAST, OFF, SEG_LEN, &
+      CALL swsip_same_range_sse2(MDC, MSC, MCGRD, ND, NS, NS_LD, NSEG, IDFIRST, IDLAST, OFF, SEG_LEN, &
          KLO, KHI, AC2, IMATLA, IMATDA, IMATUA, IMATRA, IMAT5L, IMAT6U, &
          REPS, MAXIT, INOCNV, IGP, UNIFORM_RANGE, FREQ_1D, &
          X, R, DA, LA, UA, L5, U6, RA, CD, CU, C6, PRESENT(NEG_MASK), MASK_L)
@@ -11057,7 +11098,7 @@ SUBROUTINE SWSIP_SOLVE (AC2, IMATLA, IMATDA, IMATUA, IMATRA, IMAT5L, IMAT6U, AC2
 
    INTEGER, SAVE :: IENT = 0
    INTEGER ICONV, ID, IDDL, IDDT, IDDUM, IDM, IDP, &
-      IS, ISM, ISP, IT, NS, ND, ID_MIN, ID_MAX, STRIDE, SHIFT, CREF
+      IS, ISM, ISP, IT, NS, NS_LD, ND, ID_MIN, ID_MAX, STRIDE, SHIFT, CREF
    LOGICAL :: ANY_PERIODIC, SAME_RANGE, UNIFORM_RANGE, FREQ_1D
 !     IDMIN, IDMAX, RES, CMATDA, CMAT6U, CMATUA, LOPERI and UPPERI are
 !     work arrays of the calling thread (see SWSIP)
@@ -11110,7 +11151,7 @@ SUBROUTINE SWSIP_SOLVE (AC2, IMATLA, IMATDA, IMATUA, IMATRA, IMAT5L, IMAT6U, AC2
    ID_MIN = WINDOW%IDCMIN(1)
    ID_MAX = WINDOW%IDCMAX(1)
    ND = ID_MAX - ID_MIN + 1
-   UNIFORM_RANGE = NS.GE.2 .AND. MAXIT.GE.1 .AND. IAMOUT.EQ.0 .AND. &
+   UNIFORM_RANGE = NS.GE.2 .AND. NS.LE.64 .AND. MAXIT.GE.1 .AND. IAMOUT.EQ.0 .AND. &
       .NOT.(TESTFL .AND. ITEST.GE.120) .AND. &
       ND.GE.2 .AND. ND.LT.MDC .AND. .NOT.(ID_MIN.EQ.1 .AND. ID_MAX.EQ.MDC)
    IF (UNIFORM_RANGE .AND. .NOT.WINDOW%same_range) THEN
@@ -11124,8 +11165,9 @@ SUBROUTINE SWSIP_SOLVE (AC2, IMATLA, IMATDA, IMATUA, IMATRA, IMAT5L, IMAT6U, AC2
    IF (UNIFORM_RANGE) THEN
       FREQ_1D = ICUR.EQ.0 .AND. INT(PNUMS(PNUMS_LCSON)).NE.1 .AND. &
          WINDOW%exact_sector .AND. NS.EQ.MSC
-      STRIDE = (ND + 2) * (NS + 2)
-      CALL SWSIP_SAME_RANGE (ND, NS, ID_MIN, ID_MAX, IDMIN, IDMAX, AC2, IMATLA, IMATDA, &
+      NS_LD = ((NS + 2 + 7) / 8) * 8
+      STRIDE = (ND + 2) * NS_LD
+      CALL SWSIP_SAME_RANGE (ND, NS, NS_LD, ID_MIN, ID_MAX, IDMIN, IDMAX, AC2, IMATLA, IMATDA, &
          IMATUA, IMATRA, IMAT5L, IMAT6U, REPS, MAXIT, INOCNV, IGP, &
          PACK_BUF(1           :  STRIDE), &
          PACK_BUF(STRIDE+1    :2*STRIDE), &
@@ -11164,7 +11206,7 @@ SUBROUTINE SWSIP_SOLVE (AC2, IMATLA, IMATDA, IMATUA, IMATRA, IMAT5L, IMAT6U, AC2
 !     The packed solver takes every system whose frequencies each have a
 !     range of at least two directions, none of them the full circle, and
 !     whose ranges together cover less than the circle.
-   SAME_RANGE = (.NOT.ANY_PERIODIC) .AND. NS.GE.2 .AND. MAXIT.GE.1 .AND. &
+   SAME_RANGE = (.NOT.ANY_PERIODIC) .AND. NS.GE.2 .AND. NS.LE.64 .AND. MAXIT.GE.1 .AND. &
       IAMOUT.EQ.0 .AND. .NOT.(TESTFL .AND. ITEST.GE.120)
    ID_MIN = IDMIN(1)
    ID_MAX = IDMAX(1)
@@ -11205,8 +11247,9 @@ SUBROUTINE SWSIP_SOLVE (AC2, IMATLA, IMATDA, IMATUA, IMATRA, IMAT5L, IMAT6U, AC2
          IDMAX(IS) = IDMAX(IS) - SHIFT - ID_MIN + 1
          IDMIN(IS) = IDMIN(IS) - SHIFT - ID_MIN + 1
       END DO
-      STRIDE = (ND + 2) * (NS + 2)
-      CALL SWSIP_SAME_RANGE (ND, NS, ID_MIN, ID_MAX, IDMIN, IDMAX, AC2, IMATLA, IMATDA, &
+      NS_LD = ((NS + 2 + 7) / 8) * 8
+      STRIDE = (ND + 2) * NS_LD
+      CALL SWSIP_SAME_RANGE (ND, NS, NS_LD, ID_MIN, ID_MAX, IDMIN, IDMAX, AC2, IMATLA, IMATDA, &
          IMATUA, IMATRA, IMAT5L, IMAT6U, REPS, MAXIT, INOCNV, IGP, &
          PACK_BUF(1           :  STRIDE), &
          PACK_BUF(STRIDE+1    :2*STRIDE), &
@@ -11839,10 +11882,9 @@ SUBROUTINE SWSTPC ( HSACC0, HSACC1, HSACC2, SACC0 , SACC1, &
    INTEGER IACCURt, WETGRDt, IARR(2)
    REAL    ACS2, ACS3, HSREL ,HSABS, HSCURV, HSDIFO, TMABS, &
       TMREL, TMCURV, TMDIFO, XMOM0, XMOM1
-!     WETLIST : the wet points of one grid line; PK the group of four
-!     summed at once, XM0 and XM1 their moments
-   INTEGER, ALLOCATABLE :: WETLIST(:)
-   INTEGER :: NWET, IW, NK, K, PK(4)
+!     Fixed 4-point stack chunk avoids per-iteration heap allocation
+!     while keeping the exact bit-identical 4-point sum order.
+   INTEGER :: NK, K, PK(4)
    REAL    :: SIG1, SIG2, XM0(4), XM1(4)
    LOGICAL LCONV, LHEAD, TSTFL
 
@@ -11928,63 +11970,53 @@ SUBROUTINE SWSTPC ( HSACC0, HSACC1, HSACC2, SACC0 , SACC1, &
 
 !     --- compute new values of Hs and Tm
 
-!     Each moment is one long sum over the spectrum, in which every
-!     addition waits for the one before it. Four wet points are summed at
-!     once, each in its own sum and in the same order as one point alone,
-!     so that the processor can do the four additions side by side and
-!     every point gets the same value, bit for bit. On so-rp this loop took
-!     2% of the run.
-
-   ALLOCATE(WETLIST(MAX(1,IY2-IY1+1)))
+!     Batch wet points four at a time on the stack (no heap ALLOCATE)
+!     and sum each point in its own accumulator in the exact order of
+!     one point alone.
+   NK = 0
    DO IX = IX1, IX2
-      NWET = 0
       DO IY = IY1, IY2
          INDX = KGRPNT(IX,IY)
          IF ( DEP2(INDX).GT.DEPMIN ) THEN
-            NWET = NWET + 1
-            WETLIST(NWET) = INDX
+            NK = NK + 1
+            PK(NK) = INDX
          END IF
-      END DO
-
-      DO IW = 1, NWET, 4
-         NK = MIN(4, NWET-IW+1)
-!        a group of fewer than four repeats its first point
-         PK(:) = WETLIST(IW)
-         PK(1:NK) = WETLIST(IW:IW+NK-1)
-         XM0(:) = 0.
-         XM1(:) = 0.
-         DO IS = 1, MSC
-            SIG1 = SPCSIG(IS)
-            SIG2 = SPCSIG(IS)**2
-            DO ID = 1, MDC
-               DO K = 1, 4
-                  ACS2   = SIG2 * AC2(ID,IS,PK(K))
-                  ACS3   = SIG1 * ACS2
-                  XM0(K) = XM0(K) + ACS2
-                  XM1(K) = XM1(K) + ACS3
+         IF ( NK.EQ.4 .OR. (IX.EQ.IX2 .AND. IY.EQ.IY2 .AND. NK.GT.0) ) THEN
+            IF (NK.LT.4) PK(NK+1:4) = PK(1)
+            XM0(:) = 0.
+            XM1(:) = 0.
+            DO IS = 1, MSC
+               SIG1 = SPCSIG(IS)
+               SIG2 = SPCSIG(IS)**2
+               DO ID = 1, MDC
+                  DO K = 1, 4
+                     ACS2   = SIG2 * AC2(ID,IS,PK(K))
+                     ACS3   = SIG1 * ACS2
+                     XM0(K) = XM0(K) + ACS2
+                     XM1(K) = XM1(K) + ACS3
+                  END DO
                END DO
             END DO
-         END DO
+            DO K = 1, NK
+               INDX  = PK(K)
+               XMOM0 = XM0(K) * FRINTF * DDIR
+               XMOM1 = XM1(K) * FRINTF * DDIR
 
-         DO K = 1, NK
-            INDX  = PK(K)
-            XMOM0 = XM0(K) * FRINTF * DDIR
-            XMOM1 = XM1(K) * FRINTF * DDIR
-
-            IF ( XMOM0.GT.0. ) THEN
-               HSACC2(INDX) = MAX ( 1.E-20 , 4.*SQRT(XMOM0) )
-               SACC2 (INDX) = MAX ( 1.E-20 , (XMOM1/XMOM0) )
-            ELSEIF ( IQCM.NE.0 .AND. XMOM0.LT.0. ) THEN
-               HSACC2(INDX) = -1.
-               WETGRDt = WETGRDt - 1
-            ELSE
-               HSACC2(INDX) = 1.E-20
-               SACC2 (INDX) = 1.E-20
-            END IF
-         END DO
+               IF ( XMOM0.GT.0. ) THEN
+                  HSACC2(INDX) = MAX ( 1.E-20 , 4.*SQRT(XMOM0) )
+                  SACC2 (INDX) = MAX ( 1.E-20 , (XMOM1/XMOM0) )
+               ELSEIF ( IQCM.NE.0 .AND. XMOM0.LT.0. ) THEN
+                  HSACC2(INDX) = -1.
+                  WETGRDt = WETGRDt - 1
+               ELSE
+                  HSACC2(INDX) = 1.E-20
+                  SACC2 (INDX) = 1.E-20
+               END IF
+            END DO
+            NK = 0
+         END IF
       END DO
    END DO
-   DEALLOCATE(WETLIST)
 
    IACCURt = 0
 

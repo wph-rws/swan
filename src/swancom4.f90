@@ -2104,45 +2104,20 @@ SUBROUTINE SWSNL2 (WINDOW, WWINT, WWAWG, UE, SA1, SA2, SPCSIG, SNLC1, DAL1, DAL2
                NSEG = WINDOW%nseg
                IDFIRST = WINDOW%seg_first
                IDLAST = WINDOW%seg_last
-               IF (WINDOW%ISSTOP.LE.64) THEN
-                  BLOCK
-                     REAL :: SIGPI_A(64), INV_SIGPI_A(64)
-                     !$OMP SIMD
-                     DO I = 1, WINDOW%ISSTOP
-                        SIGPI_A(I) = SPCSIG(I) * JACOBI
-                        INV_SIGPI_A(I) = 1. / SIGPI_A(I)
-                     END DO
-                     DO ISEG = 1, NSEG
-                        DO I = 1, WINDOW%ISSTOP
-                           SIGPI = SIGPI_A(I)
-                           INV_SIGPI = INV_SIGPI_A(I)
-                           !$OMP SIMD PRIVATE(SF_V, GAIN, LOSS)
-                           DO ID = IDFIRST(ISEG), IDLAST(ISEG)
-                              SF_V = SFNL(I,ID)
-                              GAIN = IMATRA(ID,I) + SF_V * INV_SIGPI
-                              LOSS = IMATDA(ID,I) - SF_V / MAX(1.E-18, AC2(ID,I,IGP)*SIGPI)
-                              IMATRA(ID,I) = MERGE(GAIN, IMATRA(ID,I), SF_V.GT.0.)
-                              IMATDA(ID,I) = MERGE(IMATDA(ID,I), LOSS, SF_V.GT.0.)
-                           END DO
-                        END DO
-                     END DO
-                  END BLOCK
-               ELSE
-                  DO I = 1, WINDOW%ISSTOP
-                     SIGPI = SPCSIG(I) * JACOBI
-                     INV_SIGPI = 1. / SIGPI
-                     DO ISEG = 1, NSEG
-                        !$OMP SIMD PRIVATE(SF_V, GAIN, LOSS)
-                        DO ID = IDFIRST(ISEG), IDLAST(ISEG)
-                           SF_V = SFNL(I,ID)
-                           GAIN = IMATRA(ID,I) + SF_V * INV_SIGPI
-                           LOSS = IMATDA(ID,I) - SF_V / MAX(1.E-18, AC2(ID,I,IGP)*SIGPI)
-                           IMATRA(ID,I) = MERGE(GAIN, IMATRA(ID,I), SF_V.GT.0.)
-                           IMATDA(ID,I) = MERGE(IMATDA(ID,I), LOSS, SF_V.GT.0.)
-                        END DO
+               DO I = 1, WINDOW%ISSTOP
+                  SIGPI = SPCSIG(I) * JACOBI
+                  INV_SIGPI = 1. / SIGPI
+                  DO ISEG = 1, NSEG
+                     !$OMP SIMD PRIVATE(SF_V, GAIN, LOSS)
+                     DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                        SF_V = SFNL(I,ID)
+                        GAIN = IMATRA(ID,I) + SF_V * INV_SIGPI
+                        LOSS = IMATDA(ID,I) - SF_V / MAX(1.E-18, AC2(ID,I,IGP)*SIGPI)
+                        IMATRA(ID,I) = MERGE(GAIN, IMATRA(ID,I), SF_V.GT.0.)
+                        IMATDA(ID,I) = MERGE(IMATDA(ID,I), LOSS, SF_V.GT.0.)
                      END DO
                   END DO
-               END IF
+               END DO
             ELSE
                DO I = 1, WINDOW%ISSTOP
                   SIGPI = SPCSIG(I) * JACOBI
@@ -2225,7 +2200,8 @@ end subroutine SWSNL2
 SUBROUTINE SWSNL3 (                  WWINT   ,WWAWG   , &
    UE      ,SA1     ,SA2     ,SPCSIG  ,SNLC1   , &
    DAL1    ,DAL2    ,DAL3    ,SFNL    ,DEP2    , &
-   AC2     ,KMESPC  ,MEMNL4  ,FACHFR, AF11     ,IGP, TESTFL)
+   AC2     ,KMESPC  ,MEMNL4  ,FACHFR, AF11     ,IGP, TESTFL, &
+   UP, UM, SP1, SP2, SM1, SM2)
 
 !*******************************************************************
 
@@ -2383,6 +2359,8 @@ SUBROUTINE SWSNL3 (                  WWINT   ,WWAWG   , &
    REAL    SA2(MSC4MI:MSC4MA,MDC4MI:MDC4MA)
    REAL    SFNL(MSC4MI:MSC4MA,MDC4MI:MDC4MA)
    REAL    SPCSIG(MSC)
+   REAL, INTENT(INOUT) :: UP(64, 96), UM(64, 96)
+   REAL, INTENT(INOUT) :: SP1(64, 64), SP2(64, 64), SM1(64, 64), SM2(64, 64)
    REAL    UE(MSC4MI:MSC4MA,MDC4MI:MDC4MA)
    REAL    WWAWG(*)
 
@@ -2486,14 +2464,16 @@ SUBROUTINE SWSNL3 (                  WWINT   ,WWAWG   , &
             ISP, ISP1, ISM, ISM1, IDP, IDP1, IDM, IDM1, &
             CONS * PQUAD(2), DAL1, DAL2, DAL3, JACOBI, FACHFR, &
             AWG1, AWG2, AWG3, AWG4, AWG5, AWG6, AWG7, AWG8, &
-            AF11, SPCSIG, AC2, UE, SA1, SA2, SFNL, MEMNL4)
+            AF11, SPCSIG, AC2, UE, SA1, SA2, SFNL, MEMNL4, &
+            UP, UM, SP1, SP2, SM1, SM2)
       ELSE
          CALL swsnl3_fast_sse2(MDC, MSC, MCGRD, IGP, MSC4MI, MSC4MA, MDC4MI, MDC4MA, &
             IDLOW, IDHGH, ISCLW, ISCHG, ISHGH, ISCHG - ISCLW + 1, &
             ISP, ISP1, ISM, ISM1, IDP, IDP1, IDM, IDM1, &
             CONS * PQUAD(2), DAL1, DAL2, DAL3, JACOBI, FACHFR, &
             AWG1, AWG2, AWG3, AWG4, AWG5, AWG6, AWG7, AWG8, &
-            AF11, SPCSIG, AC2, UE, SA1, SA2, SFNL, MEMNL4)
+            AF11, SPCSIG, AC2, UE, SA1, SA2, SFNL, MEMNL4, &
+            UP, UM, SP1, SP2, SM1, SM2)
       END IF
       RETURN
    END IF
@@ -2522,7 +2502,6 @@ SUBROUTINE SWSNL3 (                  WWINT   ,WWAWG   , &
       INTEGER :: J_MP1, J_MP, J_PP1, J_PP, J_PM1, J_PM, J_MM1, J_MM
       INTEGER :: ID_MAP(96)
       REAL :: TAIL_FAC(64), FAC_IS(64), INV_SIGPI(64)
-      REAL :: UP(64, 96), UM(64, 96)
       REAL :: WISP, WISP1, WIDP, WIDP1, WISM, WISM1, WIDM, WIDM1
       REAL :: SIG_J, U_TOP, CONS_PQ, INV_SI
       LOGICAL :: FACTORED_OK
@@ -2707,7 +2686,6 @@ SUBROUTINE SWSNL3 (                  WWINT   ,WWAWG   , &
 
       IF (MSC.LE.64 .AND. MDC.LE.64) THEN
          BLOCK
-            REAL :: SP1(64, 64), SP2(64, 64), SM1(64, 64), SM2(64, 64)
             DO J = 1, MDC
                !$OMP SIMD
                DO I = 1, MSC
@@ -2812,7 +2790,8 @@ SUBROUTINE SWSNL4 (WWINT   ,WWAWG   , &
    DAL1    ,DAL2    ,DAL3    ,DEP2    , &
    AC2     ,KMESPC  ,MEMNL4  ,FACHFR  , &
    IDIA    ,ITER    ,UE      ,SA1     , &
-   SA2     ,SFNL    ,AF11, CNL4_1, CNL4_2,IGP, TESTFL)
+   SA2     ,SFNL    ,AF11, CNL4_1, CNL4_2,IGP, TESTFL, &
+   UP, UM, SP1, SP2, SM1, SM2)
 
 !*******************************************************************
 
@@ -2976,6 +2955,8 @@ SUBROUTINE SWSNL4 (WWINT   ,WWAWG   , &
    REAL    SA2(MSC4MI:MSC4MA,MDC4MI:MDC4MA)
    REAL    SFNL(MSC4MI:MSC4MA,MDC4MI:MDC4MA)
    REAL    SPCSIG(MSC)
+   REAL, INTENT(INOUT) :: UP(64, 96), UM(64, 96)
+   REAL, INTENT(INOUT) :: SP1(64, 64), SP2(64, 64), SM1(64, 64), SM2(64, 64)
    REAL    UE(MSC4MI:MSC4MA,MDC4MI:MDC4MA)
    REAL    WWAWG(*)
 
@@ -3094,7 +3075,6 @@ SUBROUTINE SWSNL4 (WWINT   ,WWAWG   , &
       INTEGER :: J_MP1, J_MP, J_PP1, J_PP, J_PM1, J_PM, J_MM1, J_MM
       INTEGER :: ID_MAP(96)
       REAL :: TAIL_FAC(64), FAC_IS(64)
-      REAL :: UP(64, 96), UM(64, 96)
       REAL :: WISP, WISP1, WIDP, WIDP1, WISM, WISM1, WIDM, WIDM1
       REAL :: SIG_J, U_TOP, C1_VAL, C2_VAL, DAL1_C1, DAL2_C1, DAL3_C2, INV_SI
       LOGICAL :: FACTORED_OK
@@ -3285,7 +3265,6 @@ SUBROUTINE SWSNL4 (WWINT   ,WWAWG   , &
 
       IF (MSC.LE.64 .AND. MDC.LE.64) THEN
          BLOCK
-            REAL :: SP1(64, 64), SP2(64, 64), SM1(64, 64), SM2(64, 64)
             DO J = 1, MDC
                !$OMP SIMD
                DO I = 1, MSC
@@ -5022,10 +5001,12 @@ end subroutine FAC3WW
 !****************************************************************
 
 SUBROUTINE SWLTA (AC2, DEP2, CGO, SPCSIG, IMATRA, IMATDA, REDC0, REDC1, WINDOW, SMEBRK, PLTRI, &
-      URSELL, BIPHAS, TRIADS, IGP, TESTFL, IPTST)
+      URSELL, BIPHAS, TRIADS, IGP, TESTFL, IPTST, SA_LD, SA_BUF, SA3_BUF)
 
 !****************************************************************
 
+   USE swan_avx2_kernels, ONLY: avx2_enabled, swlta_fast_avx2
+   USE swan_sse2_kernels, ONLY: swlta_fast_sse2
    USE swan_service_interfaces, ONLY: STRACE
    USE swan_budget_points, ONLY: BUDGET_AT
    USE swan_diagnostics_level
@@ -5194,6 +5175,8 @@ SUBROUTINE SWLTA (AC2, DEP2, CGO, SPCSIG, IMATRA, IMATDA, REDC0, REDC1, WINDOW, 
    REAL :: BIPHAS(MCGRD)
    REAL :: REDC0 (MDC,MSC,MREDS)
    REAL :: REDC1 (MDC,MSC,MREDS)
+   INTEGER, INTENT(IN), OPTIONAL :: SA_LD
+   REAL, INTENT(INOUT), OPTIONAL :: SA_BUF(:,:), SA3_BUF(:,:)
 
 !  6. Local variables
 !
@@ -5289,19 +5272,18 @@ SUBROUTINE SWLTA (AC2, DEP2, CGO, SPCSIG, IMATRA, IMATDA, REDC0, REDC1, WINDOW, 
 !     --- compute 3 wave-wave interactions
 
       IF ( .NOT.URSELL(IGP).LT.PTRIAD(5) ) THEN
-         IF (.NOT.TESTFL .AND. MDC.LE.64 .AND. MSC + MAX(ISP1(2), ISP1(3)).LE.64) THEN
-!           Fixed-size stack buffers in (IS, ID) layout eliminate per-point
-!           heap allocation (and Windows heap lock contention), keep SA/SA3
-!           stores unit-stride in frequency, skip SA3 when ITRIAD == 11, and
-!           skip REDC0/REDC1 writes when budgets are not requested at IGP.
+         IF (.NOT.TESTFL .AND. PRESENT(SA_BUF) .AND. PRESENT(SA3_BUF) .AND. PRESENT(SA_LD) .AND. &
+            MDC.LE.64 .AND. MSC + MAX(ISP1(2), ISP1(3)).LE.64) THEN
+!           Caller-supplied per-thread buffers in (IS, ID) layout eliminate
+!           both per-point heap allocation and 33 KB stack probing on Windows,
+!           keep SA/SA3 stores unit-stride in frequency, skip SA3 when
+!           ITRIAD == 11, and skip REDC0/REDC1 writes when budgets are not
+!           requested at IGP.
             BLOCK
-               REAL :: E_L(64), ED_L(64), SA_L(64, 64), SA3_L(64, 64)
-               REAL :: STR_G, STR_L, DEN_S
-               INTEGER :: NS2, NS3, ID_S, NSEG_L, ISEG_L, IDFIRST_L(2), IDLAST_L(2)
+               INTEGER :: N_SCALE_L
                LOGICAL :: DO_BUDGET_L, DO_THIRD
 
-               NS2 = MSC + ISP1(2)
-               NS3 = MSC + ISP1(3)
+               N_SCALE_L = SIZE(TRIADS%scaling, 1)
                DO_BUDGET_L = BUDGET_AT(IGP)
                DO_THIRD = (ITRIAD.NE.11)
                SINBPH = SIN(-BIPH)
@@ -5313,157 +5295,24 @@ SUBROUTINE SWLTA (AC2, DEP2, CGO, SPCSIG, IMATRA, IMATDA, REDC0, REDC1, WINDOW, 
                   IDW = -1
                ENDIF
 
-               IF ( IDW.EQ.-1 ) THEN
-                  DO IS = 1, MSC
-                     ED_L(IS) = SUM(AC2(1:MDC,IS,IGP)) * 2.*PI*SPCSIG(IS) * DDIR
-                  END DO
-               ENDIF
-
                FIRST_FULL = MAX(1, 1 - MIN(ISM1(2,1), ISM1(3,1), ISM1(3,2)))
-               DO II = WINDOW%IDDLOW, WINDOW%IDDTOP
-                  ID = MOD ( II - 1 + MDC , MDC ) + 1
-                  !$OMP SIMD
-                  DO IS = 1, MSC
-                     E_L(IS) = AC2(ID,IS,IGP) * 2. * PI * SPCSIG(IS)
-                  END DO
-                  IF ( IDW.NE.-1 ) THEN
-                     ID1 = II - IDW
-                     ID2 = II + IDW
-                     IF ( .NOT.FULCIR ) THEN
-                        ID1 = MAX(ID1,  1)
-                        ID2 = MIN(ID2,MDC)
-                     ENDIF
-                     ED_L(1:MSC) = 0.
-                     DO IDDUM = ID1, ID2
-                        IDD = MOD( IDDUM - 1 + MDC , MDC ) + 1
-                        !$OMP SIMD
-                        DO IS = 1, MSC
-                           ED_L(IS) = ED_L(IS) + AC2(IDD,IS,IGP)
-                        END DO
-                     ENDDO
-                     !$OMP SIMD
-                     DO IS = 1, MSC
-                        ED_L(IS) = ED_L(IS) * 2. * PI * SPCSIG(IS)
-                     END DO
-                     IF ( IDW.NE.0 ) THEN
-                        !$OMP SIMD
-                        DO IS = 1, MSC
-                           ED_L(IS) = ED_L(IS) * DDIR
-                        END DO
-                     END IF
-                  ENDIF
-
-                  IF (ISMAX.LT.NS2) SA_L(ISMAX+1:NS2, ID) = 0.
-                  IF (DO_THIRD .AND. ISMAX.LT.NS3) SA3_L(ISMAX+1:NS3, ID) = 0.
-
-                  IF (.NOT.DO_THIRD) THEN
-                     DO BAND = 1, 2
-                        IF (BAND.EQ.1) THEN
-                           FIRST = 1
-                           LAST = MIN(ISMAX, FIRST_FULL-1)
-                        ELSE
-                           FIRST = FIRST_FULL
-                           LAST = ISMAX
-                        END IF
-                        !$OMP SIMD PRIVATE(E0, ED0, EM, EDM, FT)
-                        DO IS = FIRST, LAST
-                           E0  = E_L(IS)
-                           ED0 = ED_L(IS)
-                           IF ( BAND.EQ.2 .OR. IS.GT.-ISM1(2,1) ) THEN
-                              EM  = WISM (2,1) * E_L (IS+ISM1(2,1)) + WISM1(2,1) * E_L (IS+ISM (2,1))
-                              EDM = WISM (2,1) * ED_L(IS+ISM1(2,1)) + WISM1(2,1) * ED_L(IS+ISM (2,1))
-                           ELSE
-                              EM  = 0.
-                              EDM = 0.
-                           END IF
-                           FT = TRIADS%scaling(IS,IGP,1) * SINBPH
-                           SA_L(IS,ID) = MAX(0., FT * ( EDM * (EM - E0) - ED0 * EM ))
-                        END DO
-                     END DO
-                  ELSE
-                     DO BAND = 1, 2
-                        IF (BAND.EQ.1) THEN
-                           FIRST = 1
-                           LAST = MIN(ISMAX, FIRST_FULL-1)
-                        ELSE
-                           FIRST = FIRST_FULL
-                           LAST = ISMAX
-                        END IF
-                        !$OMP SIMD PRIVATE(E0, ED0, EM, EDM, EPM, EDPM, FT, EE1, EE2, EE3)
-                        DO IS = FIRST, LAST
-                           E0  = E_L(IS)
-                           ED0 = ED_L(IS)
-                           IF ( BAND.EQ.2 .OR. IS.GT.-ISM1(2,1) ) THEN
-                              EM  = WISM (2,1) * E_L (IS+ISM1(2,1)) + WISM1(2,1) * E_L (IS+ISM (2,1))
-                              EDM = WISM (2,1) * ED_L(IS+ISM1(2,1)) + WISM1(2,1) * ED_L(IS+ISM (2,1))
-                           ELSE
-                              EM  = 0.
-                              EDM = 0.
-                           END IF
-                           FT = TRIADS%scaling(IS,IGP,1) * SINBPH
-                           SA_L(IS,ID) = MAX(0., FT * ( EDM * (EM - E0) - ED0 * EM ))
-                           IF ( BAND.EQ.2 .OR. IS.GT.-ISM1(3,1) ) THEN
-                              EPM  = WISM (3,1) * E_L (IS+ISM1(3,1)) + WISM1(3,1) * E_L (IS+ISM (3,1))
-                              EDPM = WISM (3,1) * ED_L(IS+ISM1(3,1)) + WISM1(3,1) * ED_L(IS+ISM (3,1))
-                           ELSE
-                              EPM  = 0.
-                              EDPM = 0.
-                           END IF
-                           IF ( BAND.EQ.2 .OR. IS.GT.-ISM1(3,2) ) THEN
-                              EM  = WISM (3,2) * E_L (IS+ISM1(3,2)) + WISM1(3,2) * E_L (IS+ISM (3,2))
-                              EDM = WISM (3,2) * ED_L(IS+ISM1(3,2)) + WISM1(3,2) * ED_L(IS+ISM (3,2))
-                           ELSE
-                              EM  = 0.
-                              EDM = 0.
-                           END IF
-                           EE1 = 0.5 * ( EM*EDPM + EDM*EPM )
-                           EE2 = 0.5 * ( E0*EDPM + ED0*EPM )
-                           EE3 = 0.5 * ( EM*ED0  + EDM*E0  )
-                           FT = TRIADS%scaling(IS,IGP,2) * SINBPH
-                           SA3_L(IS,ID) = MAX(0., FT * ( EE1 - EE2 - EE3 ))
-                        END DO
-                     END DO
-                  END IF
-               END DO
-
-               DO IS = 1, WINDOW%ISSTOP
-                  SIGPI = SPCSIG(IS) * 2. * PI
-                  IF (DO_THIRD) CG = CGO(IS,1)
-                  IF (WINDOW%same_range) THEN
-                     NSEG_L = WINDOW%nseg
-                     IDFIRST_L = WINDOW%seg_first
-                     IDLAST_L = WINDOW%seg_last
-                  ELSE
-                     CALL direction_segments(WINDOW%IDCMIN(IS), WINDOW%IDCMAX(IS), NSEG_L, IDFIRST_L, IDLAST_L)
-                  END IF
-                  DO ISEG_L = 1, NSEG_L
-                     !$OMP SIMD PRIVATE(STRI, STR_G, STR_L, DEN_S)
-                     DO ID_S = IDFIRST_L(ISEG_L), IDLAST_L(ISEG_L)
-                        STRI = SA_L(IS,ID_S) - 2.*(WISP (2) * SA_L(IS+ISP1(2),ID_S) + &
-                           WISP1(2) * SA_L(IS+ISP (2),ID_S))
-                        IF (DO_THIRD) THEN
-                           IF (LTA_CONSERVE) THEN
-                              STRI = STRI + SA3_L(IS,ID_S) &
-                                 - (WISP (3) * SA3_L(IS+ISP1(3),ID_S) + WISP1(3) * SA3_L(IS+ISP (3),ID_S)) &
-                                 - (WISH     * SA3_L(IS+ISH1   ,ID_S) + WISH1    * SA3_L(IS+ISH    ,ID_S))
-                           ELSE
-                              STRI = STRI + SA3_L(IS,ID_S) &
-                                 - 2.*(WISP (3) * SA3_L(IS+ISP1(3),ID_S) + WISP1(3) * SA3_L(IS+ISP (3),ID_S))
-                           END IF
-                        END IF
-                        STRI = CG * STRI
-                        DEN_S = MAX(1.E-18, AC2(ID_S,IS,IGP) * SIGPI)
-                        STR_G = MERGE(STRI / SIGPI, 0., STRI.GT.0.)
-                        STR_L = MERGE(0., STRI / DEN_S, STRI.GT.0.)
-                        IMATRA(ID_S,IS) = IMATRA(ID_S,IS) + STR_G
-                        IMATDA(ID_S,IS) = IMATDA(ID_S,IS) - STR_L
-                        IF (DO_BUDGET_L) THEN
-                           REDC0(ID_S,IS,2) = REDC0(ID_S,IS,2) + STR_G
-                           REDC1(ID_S,IS,2) = REDC1(ID_S,IS,2) + STR_L
-                        END IF
-                     END DO
-                  END DO
-               END DO
+               IF (avx2_enabled) THEN
+                  CALL swlta_fast_avx2(MDC, MSC, MCGRD, N_SCALE_L, IGP, WINDOW%ISSTOP, ISMAX, &
+                     WINDOW%IDDLOW, WINDOW%IDDTOP, IDW, FIRST_FULL, &
+                     FULCIR, WINDOW%same_range, DO_BUDGET_L, DO_THIRD, LTA_CONSERVE, &
+                     WINDOW%nseg, WINDOW%seg_first, WINDOW%seg_last, WINDOW%IDCMIN, WINDOW%IDCMAX, &
+                     ISM, ISM1, ISP, ISP1, ISH, ISH1, WISM, WISM1, WISP, WISP1, WISH, WISH1, &
+                     PI, DDIR, SINBPH, SPCSIG, CGO(1,1), TRIADS%scaling(1,IGP,1), TRIADS%scaling(1,IGP,2), &
+                     AC2, IMATRA, IMATDA, REDC0(1,1,2), REDC1(1,1,2), SA_LD, SA_BUF, SA3_BUF)
+               ELSE
+                  CALL swlta_fast_sse2(MDC, MSC, MCGRD, N_SCALE_L, IGP, WINDOW%ISSTOP, ISMAX, &
+                     WINDOW%IDDLOW, WINDOW%IDDTOP, IDW, FIRST_FULL, &
+                     FULCIR, WINDOW%same_range, DO_BUDGET_L, DO_THIRD, LTA_CONSERVE, &
+                     WINDOW%nseg, WINDOW%seg_first, WINDOW%seg_last, WINDOW%IDCMIN, WINDOW%IDCMAX, &
+                     ISM, ISM1, ISP, ISP1, ISH, ISH1, WISM, WISM1, WISP, WISP1, WISH, WISH1, &
+                     PI, DDIR, SINBPH, SPCSIG, CGO(1,1), TRIADS%scaling(1,IGP,1), TRIADS%scaling(1,IGP,2), &
+                     AC2, IMATRA, IMATDA, REDC0(1,1,2), REDC1(1,1,2), SA_LD, SA_BUF, SA3_BUF)
+               END IF
             END BLOCK
          ELSE
             BLOCK
@@ -5672,10 +5521,12 @@ end subroutine SWLTA
 !****************************************************************
 
 SUBROUTINE SWDCTA (AC2, DEP2, CGO, SPCSIG, IMATRA, IMATDA, REDC0, REDC1, WINDOW, SIGM, PLTRI, &
-      URSELL, BIPHAS, TRIADS, IGP, TESTFL, IPTST, STORE_REDS)
+      URSELL, BIPHAS, TRIADS, IGP, TESTFL, IPTST, STORE_REDS, E_LD, E_BUF, SAN_BUF, SAP_BUF)
 
 !****************************************************************
 
+   USE swan_avx2_kernels, ONLY: avx2_enabled, swdcta_fast_avx2
+   USE swan_sse2_kernels, ONLY: swdcta_fast_sse2
    USE swan_service_interfaces, ONLY: STRACE
    USE swan_diagnostics_level
    USE swan_stencil, ONLY: MICMAX
@@ -5785,12 +5636,13 @@ SUBROUTINE SWDCTA (AC2, DEP2, CGO, SPCSIG, IMATRA, IMATDA, REDC0, REDC1, WINDOW,
 !     IPTST  : sequence number of that test point
    LOGICAL, INTENT(IN) :: TESTFL
    LOGICAL, INTENT(IN), OPTIONAL :: STORE_REDS
-   INTEGER, INTENT(IN) :: IPTST
+   INTEGER, INTENT(IN) :: IPTST, E_LD
    TYPE(spectral_window_t) :: WINDOW
    TYPE(triad_state_t), INTENT(IN) :: TRIADS
    INTEGER, INTENT(IN) :: IGP
 
    REAL :: SIGM
+   REAL, INTENT(INOUT) :: E_BUF(E_LD, MSC), SAN_BUF(E_LD, MSC), SAP_BUF(E_LD, MSC)
    REAL :: AC2(MDC,MSC,MCGRD)
    REAL :: CGO(MSC,MICMAX)
    REAL :: DEP2(MCGRD)
@@ -5840,7 +5692,6 @@ SUBROUTINE SWDCTA (AC2, DEP2, CGO, SPCSIG, IMATRA, IMATDA, REDC0, REDC1, WINDOW,
    REAL    BCG, BETA, BIPH, CG, DEP, E1, E2, E3, FSIG1, FSIG2, FT, FT2, &
       KM, OMW, P, Q1, Q2, SIG1, SIG2, SIG3, SINBPH, &
       STRI, STRI1, STRI2, WIS
-   REAL    E(MDC,MSC), SAN(MDC,MSC), SAP(MDC,MSC)
    LOGICAL :: KEEP_REDS
 
 ! 13. Source text
@@ -5868,99 +5719,119 @@ SUBROUTINE SWDCTA (AC2, DEP2, CGO, SPCSIG, IMATRA, IMATDA, REDC0, REDC1, WINDOW,
       FT2  = FT * FT
       BETA = PTRIAD(1) / FT2 * SINBPH * KM**(2.-P)
 
+      IF (.NOT.TESTFL .AND. .NOT.KEEP_REDS) THEN
+         IF (avx2_enabled) THEN
+            CALL swdcta_fast_avx2(MDC, MSC, MCGRD, SIZE(TRIADS%interpolation, 1), IGP, &
+               WINDOW%ISSTOP, WINDOW%IDDLOW, WINDOW%IDDTOP, E_LD, WINDOW%IDCMIN, WINDOW%IDCMAX, &
+               BETA, FRINTF, SPCSIG, CGO(1,1), TRIADS%interpolation, &
+               TRIADS%scaling(1,IGP,1), TRIADS%scaling(1,IGP,2), AC2, IMATRA, IMATDA, &
+               E_BUF, SAN_BUF, SAP_BUF)
+         ELSE
+            CALL swdcta_fast_sse2(MDC, MSC, MCGRD, SIZE(TRIADS%interpolation, 1), IGP, &
+               WINDOW%ISSTOP, WINDOW%IDDLOW, WINDOW%IDDTOP, E_LD, WINDOW%IDCMIN, WINDOW%IDCMAX, &
+               BETA, FRINTF, SPCSIG, CGO(1,1), TRIADS%interpolation, &
+               TRIADS%scaling(1,IGP,1), TRIADS%scaling(1,IGP,2), AC2, IMATRA, IMATDA, &
+               E_BUF, SAN_BUF, SAP_BUF)
+         END IF
+         RETURN
+      END IF
+
 !     Each frequency pair uses the same two weights in every direction.
 !     Work along contiguous directions and keep the order in which pairs
 !     contribute to each bin. A sweep can cross the end of the circle.
-      IDDUM = WINDOW%IDDLOW
-      DO WHILE (IDDUM.LE.WINDOW%IDDTOP)
-         IDFIRST = MODULO(IDDUM-1,MDC) + 1
-         IDLAST = MIN(MDC, IDFIRST + (WINDOW%IDDTOP-IDDUM))
+      BLOCK
+         REAL :: E(MDC,MSC), SAN(MDC,MSC), SAP(MDC,MSC)
+         IDDUM = WINDOW%IDDLOW
+         DO WHILE (IDDUM.LE.WINDOW%IDDTOP)
+            IDFIRST = MODULO(IDDUM-1,MDC) + 1
+            IDLAST = MIN(MDC, IDFIRST + (WINDOW%IDDTOP-IDDUM))
 
-         DO IS = 1, MSC
-            !$OMP SIMD
-            DO ID = IDFIRST, IDLAST
-               E(ID,IS)   = AC2(ID,IS,IGP) * SPCSIG(IS)
-               SAN(ID,IS) = 0.
-               SAP(ID,IS) = 0.
+            DO IS = 1, MSC
+               !$OMP SIMD
+               DO ID = IDFIRST, IDLAST
+                  E(ID,IS)   = AC2(ID,IS,IGP) * SPCSIG(IS)
+                  SAN(ID,IS) = 0.
+                  SAP(ID,IS) = 0.
+               ENDDO
             ENDDO
-         ENDDO
 
-         J = 0
-         DO IS1 = 1, MSC
-            SIG1  = SPCSIG(IS1)
-            FSIG1 = FRINTF * SIG1
-            DO IS2 = IS1+1, MSC
-               SIG2 = SPCSIG(IS2)
-               SIG3 = SIG2 - SIG1
-               J = J + 1
-               IF ( SIG3.GT.SPCSIG(1) ) THEN
-                  WIS   = TRIADS%interpolation(J,1)
-                  OMW   = 1. - WIS
-                  IS3   = INT(TRIADS%interpolation(J,2))
-                  Q1    = TRIADS%scaling(J,IGP,1)
-                  Q2    = TRIADS%scaling(J,IGP,2)
-                  FSIG2 = FRINTF * SIG2
-                  !$OMP SIMD PRIVATE(E1, E2, E3, STRI1, STRI2)
-                  DO ID = IDFIRST, IDLAST
-                     E1 = E(ID,IS1)
-                     E2 = E(ID,IS2)
-                     E3 = OMW * E(ID,IS3) + WIS * E(ID,IS3+1)
-                     STRI1 = (Q1 * E3) * E1
-                     STRI2 = (Q2 * E3) * E2
+            J = 0
+            DO IS1 = 1, MSC
+               SIG1  = SPCSIG(IS1)
+               FSIG1 = FRINTF * SIG1
+               DO IS2 = IS1+1, MSC
+                  SIG2 = SPCSIG(IS2)
+                  SIG3 = SIG2 - SIG1
+                  J = J + 1
+                  IF ( SIG3.GT.SPCSIG(1) ) THEN
+                     WIS   = TRIADS%interpolation(J,1)
+                     OMW   = 1. - WIS
+                     IS3   = INT(TRIADS%interpolation(J,2))
+                     Q1    = TRIADS%scaling(J,IGP,1)
+                     Q2    = TRIADS%scaling(J,IGP,2)
+                     FSIG2 = FRINTF * SIG2
+                     !$OMP SIMD PRIVATE(E1, E2, E3, STRI1, STRI2)
+                     DO ID = IDFIRST, IDLAST
+                        E1 = E(ID,IS1)
+                        E2 = E(ID,IS2)
+                        E3 = OMW * E(ID,IS3) + WIS * E(ID,IS3+1)
+                        STRI1 = (Q1 * E3) * E1
+                        STRI2 = (Q2 * E3) * E2
 
-                     SAN(ID,IS1) = SAN(ID,IS1) + STRI1 * FSIG2
-                     SAP(ID,IS1) = SAP(ID,IS1) + STRI2 * FSIG2
-                     SAN(ID,IS2) = SAN(ID,IS2) + STRI2 * FSIG1
-                     SAP(ID,IS2) = SAP(ID,IS2) + STRI1 * FSIG1
-                  ENDDO
-               ENDIF
+                        SAN(ID,IS1) = SAN(ID,IS1) + STRI1 * FSIG2
+                        SAP(ID,IS1) = SAP(ID,IS1) + STRI2 * FSIG2
+                        SAN(ID,IS2) = SAN(ID,IS2) + STRI2 * FSIG1
+                        SAP(ID,IS2) = SAP(ID,IS2) + STRI1 * FSIG1
+                     ENDDO
+                  ENDIF
+               ENDDO
             ENDDO
+            IDDUM = IDDUM + (IDLAST-IDFIRST+1)
          ENDDO
-         IDDUM = IDDUM + (IDLAST-IDFIRST+1)
-      ENDDO
 
 !       --- store results in rhs and main diagonal according
 !           to Patankar-rules
 
-      IF (.NOT.TESTFL .AND. .NOT.KEEP_REDS) THEN
-         DO IS = 1, WINDOW%ISSTOP
-            BCG = BETA * CGO(IS,1)
-            IDDUM = WINDOW%IDCMIN(IS)
-            DO WHILE (IDDUM.LE.WINDOW%IDCMAX(IS))
-               IDFIRST = MODULO(IDDUM-1,MDC) + 1
-               IDLAST  = MIN(MDC, IDFIRST + (WINDOW%IDCMAX(IS)-IDDUM))
-               !$OMP SIMD
-               DO ID = IDFIRST, IDLAST
-                  IMATRA(ID,IS) = IMATRA(ID,IS) + BCG * SAP(ID,IS)
-                  IMATDA(ID,IS) = IMATDA(ID,IS) + BCG * SAN(ID,IS) / &
-                     MAX(1.E-18, AC2(ID,IS,IGP))
+         IF (.NOT.TESTFL .AND. .NOT.KEEP_REDS) THEN
+            DO IS = 1, WINDOW%ISSTOP
+               BCG = BETA * CGO(IS,1)
+               IDDUM = WINDOW%IDCMIN(IS)
+               DO WHILE (IDDUM.LE.WINDOW%IDCMAX(IS))
+                  IDFIRST = MODULO(IDDUM-1,MDC) + 1
+                  IDLAST  = MIN(MDC, IDFIRST + (WINDOW%IDCMAX(IS)-IDDUM))
+                  !$OMP SIMD
+                  DO ID = IDFIRST, IDLAST
+                     IMATRA(ID,IS) = IMATRA(ID,IS) + BCG * SAP(ID,IS)
+                     IMATDA(ID,IS) = IMATDA(ID,IS) + BCG * SAN(ID,IS) / &
+                        MAX(1.E-18, AC2(ID,IS,IGP))
+                  ENDDO
+                  IDDUM = IDDUM + (IDLAST-IDFIRST+1)
                ENDDO
-               IDDUM = IDDUM + (IDLAST-IDFIRST+1)
             ENDDO
-         ENDDO
-      ELSE
-         DO IS = 1, WINDOW%ISSTOP
-            CG  = CGO(IS,1)
-            BCG = BETA * CG
-            IDDUM = WINDOW%IDCMIN(IS)
-            DO WHILE (IDDUM.LE.WINDOW%IDCMAX(IS))
-               IDFIRST = MODULO(IDDUM-1,MDC) + 1
-               IDLAST  = MIN(MDC, IDFIRST + (WINDOW%IDCMAX(IS)-IDDUM))
-               DO ID = IDFIRST, IDLAST
-                  IF (TESTFL) PLTRI(ID,IS,IPTST) = BCG * ( SAP(ID,IS) - SAN(ID,IS) )
+         ELSE
+            DO IS = 1, WINDOW%ISSTOP
+               CG  = CGO(IS,1)
+               BCG = BETA * CG
+               IDDUM = WINDOW%IDCMIN(IS)
+               DO WHILE (IDDUM.LE.WINDOW%IDCMAX(IS))
+                  IDFIRST = MODULO(IDDUM-1,MDC) + 1
+                  IDLAST  = MIN(MDC, IDFIRST + (WINDOW%IDCMAX(IS)-IDDUM))
+                  DO ID = IDFIRST, IDLAST
+                     IF (TESTFL) PLTRI(ID,IS,IPTST) = BCG * ( SAP(ID,IS) - SAN(ID,IS) )
 
-                  STRI = BCG * SAP(ID,IS)
-                  IMATRA(ID,IS) = IMATRA(ID,IS) + STRI
-                  IF (KEEP_REDS) REDC0(ID,IS,2) = REDC0(ID,IS,2) + STRI
+                     STRI = BCG * SAP(ID,IS)
+                     IMATRA(ID,IS) = IMATRA(ID,IS) + STRI
+                     IF (KEEP_REDS) REDC0(ID,IS,2) = REDC0(ID,IS,2) + STRI
 
-                  STRI = BCG * SAN(ID,IS) / MAX(1.E-18, AC2(ID,IS,IGP))
-                  IMATDA(ID,IS) = IMATDA(ID,IS) + STRI
-                  IF (KEEP_REDS) REDC1(ID,IS,2) = REDC1(ID,IS,2) - STRI
+                     STRI = BCG * SAN(ID,IS) / MAX(1.E-18, AC2(ID,IS,IGP))
+                     IMATDA(ID,IS) = IMATDA(ID,IS) + STRI
+                     IF (KEEP_REDS) REDC1(ID,IS,2) = REDC1(ID,IS,2) - STRI
+                  ENDDO
+                  IDDUM = IDDUM + (IDLAST-IDFIRST+1)
                ENDDO
-               IDDUM = IDDUM + (IDLAST-IDFIRST+1)
             ENDDO
-         ENDDO
-      ENDIF
+         ENDIF
+      END BLOCK
 
    ENDIF
 
@@ -6584,7 +6455,8 @@ end subroutine SWDNCTA
 
 !****************************************************************
 
-SUBROUTINE SWFTIM (AC2, SPCSIG, IMATRA, IMATDA, REDC0, REDC1, WINDOW, PLTRI, URSELL, BIPHAS, TRIADS, IGP, TESTFL, IPTST, STORE_REDS)
+SUBROUTINE SWFTIM (AC2, SPCSIG, IMATRA, IMATDA, REDC0, REDC1, WINDOW, PLTRI, URSELL, BIPHAS, &
+      TRIADS, IGP, TESTFL, IPTST, STORE_REDS, E_ALL_S)
 
 !****************************************************************
 
@@ -6698,6 +6570,7 @@ SUBROUTINE SWFTIM (AC2, SPCSIG, IMATRA, IMATDA, REDC0, REDC1, WINDOW, PLTRI, URS
    REAL :: URSELL(MCGRD)
    REAL :: BIPHAS(MCGRD)
    REAL :: REDC0 (MDC,MSC,MREDS)
+   REAL, INTENT(INOUT) :: E_ALL_S(64, 64)
    REAL :: REDC1 (MDC,MSC,MREDS)
 
    INTEGER, SAVE :: IENT = 0
@@ -6749,11 +6622,11 @@ SUBROUTINE SWFTIM (AC2, SPCSIG, IMATRA, IMATDA, REDC0, REDC1, WINDOW, PLTRI, URS
 !     difference integrals reduce to a branchless sequential scan of the
 !     packed per-point coefficients followed by a contiguous SIMD pass over
 !     the active directions.
-      IF ( IDW.EQ.-1 .AND. ND.LE.64 .AND. MSC.LE.64 .AND. MDC.LE.256 ) THEN
+      IF ( IDW.EQ.-1 .AND. ND.LE.64 .AND. MSC.LE.64 .AND. MDC.LE.72 ) THEN
          BLOCK
-            INTEGER :: ID_LIST(64), K_OF_ID(256), P_OFF, SCUT, DCUT
+            INTEGER :: ID_LIST(64), K_OF_ID(72), P_OFF, SCUT, DCUT
             INTEGER :: ID_LO, ID_HI, NSEG, ISEG, SEG_LO(2), SEG_HI(2)
-            REAL :: ED_S(64), W_COL(64), STRI_K(64), E_ALL_S(64, 64)
+            REAL :: ED_S(64), W_COL(64), STRI_K(64)
             REAL :: SIG2P, E_SUM, WIP, C1, C2, C3, GAIN, LOSS
 
             K_OF_ID(1:MDC) = 0

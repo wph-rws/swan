@@ -130,7 +130,7 @@ subroutine SwanCompUnstruc ( ac2, ac1, compda, spcsig, spcdir, xytst, cross, it,
    use swan_nonlinear_interactions, only: FAC3WW, FAC4WW, SWBIPM, SWPRE4W
    use swan_propagation, only: SPREDT, ADDDIS, SWAPRE, BUDGET_USE
    use m_propcache, only: prop_cache_reset, prop_cache_valid, prop_kwave, &
-      prop_cgo, prop_dmw, prop_sinh2kd
+      prop_cgo, prop_dmw, prop_sinh2kd, ensure_strssi_weights
    use swan_coordinate_offset
    use swan_run_mode
    use swan_stencil, only: MICMAX, RDFSIN_MASTER
@@ -660,6 +660,7 @@ subroutine SwanCompUnstruc ( ac2, ac1, compda, spcsig, spcdir, xytst, cross, it,
    endif
 
    call init_avx2_kernels()
+   call ensure_strssi_weights(MSC, SPCSIG, PNUMS(PNUMS_CSS))
 
    ! spawn a parallel region
    !

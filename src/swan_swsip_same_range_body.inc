@@ -2,7 +2,11 @@
 !     Compiled twice from this single source: once with baseline SSE2
 !     (swan_sse2_kernels.f90) and once with 256-bit AVX2 without FMA
 !     (swan_avx2_kernels.f90).
-   integer, intent(in) :: mdc, msc, mcgrd, nd, ns, nseg
+!
+!     Caller guarantees 2 <= ns <= 64 and ns_ld is a multiple of 8 floats
+!     (32 bytes) so columns stay compact in L1D with 32-byte stride and all
+!     local stack vectors stay well under 4 KB (no Windows ___chkstk_ms).
+   integer, intent(in) :: mdc, msc, mcgrd, nd, ns, ns_ld, nseg
    integer, intent(in) :: idfirst(2), idlast(2), off(2), seg_len(2)
    integer, intent(in) :: klo(ns), khi(ns), maxit, igp
    logical, intent(in) :: uniform_range, freq_1d, has_neg_mask
@@ -11,20 +15,19 @@
    real, intent(in) :: imatla(mdc, msc), imatda(mdc, msc), imatua(mdc, msc)
    real, intent(in) :: imatra(mdc, msc), imat5l(mdc, msc), imat6u(mdc, msc)
    integer, intent(inout) :: inocnv
-   real, intent(inout) :: x(0:ns + 1, 0:nd + 1), r(0:ns + 1, 0:nd + 1)
-   real, intent(inout) :: da(0:ns + 1, 0:nd + 1), la(0:ns + 1, 0:nd + 1), ua(0:ns + 1, 0:nd + 1)
-   real, intent(inout) :: l5(0:ns + 1, 0:nd + 1), u6(0:ns + 1, 0:nd + 1), ra(0:ns + 1, 0:nd + 1)
-   real, intent(inout) :: cd(0:ns + 1, 0:nd + 1), cu(0:ns + 1, 0:nd + 1), c6(0:ns + 1, 0:nd + 1)
+   real, intent(inout) :: x(0:ns_ld - 1, 0:nd + 1), r(0:ns_ld - 1, 0:nd + 1)
+   real, intent(inout) :: da(0:ns_ld - 1, 0:nd + 1), la(0:ns_ld - 1, 0:nd + 1), ua(0:ns_ld - 1, 0:nd + 1)
+   real, intent(inout) :: l5(0:ns_ld - 1, 0:nd + 1), u6(0:ns_ld - 1, 0:nd + 1), ra(0:ns_ld - 1, 0:nd + 1)
+   real, intent(inout) :: cd(0:ns_ld - 1, 0:nd + 1), cu(0:ns_ld - 1, 0:nd + 1), c6(0:ns_ld - 1, 0:nd + 1)
    integer(int64), intent(out) :: neg_mask
 
    real, parameter :: small = 1.e-15, undflw = 1.e-15
-   integer :: iseg, s, k, k1, k2, w, it, iconv, id, kk, k_lo4, k_hi4, k_end4
+   integer :: iseg, s, k, k1, k2, w, it, iconv, id
    real :: bnorm, epslin, ueps, rnorm, rnorm_prev, p3, cd_val, rv, sig_max, cd_max, dx_max, dx_sum, xmin
-   real :: xmin0, xmin1, xmin2, xmin3, t0, t1, t2, t3
    real :: l5_1d(64), u6_1d(64)
-   real :: rsum_v(64), smax_v(64), dxmax_v(64), dxsum_v(64)
+   real :: rsum_v(64), smax_v(64), dxmax_v(64), dxsum_v(64), xmin_v(64)
    integer(int64) :: mask_l
-   logical :: line_ok, aborted, converged, verified_res, any_neg, use_freq_1d, use_vec, any_pad
+   logical :: line_ok, aborted, converged, verified_res, any_neg, use_freq_1d, any_pad
 
    x(0, 1:nd) = 0.
    x(ns + 1, 1:nd) = 0.
@@ -33,8 +36,7 @@
 
    bnorm = 0.
    sig_max = 0.
-   use_vec = ns .le. 64
-   use_freq_1d = uniform_range .and. freq_1d .and. use_vec
+   use_freq_1d = uniform_range .and. freq_1d
    if (use_freq_1d) then
       id = idfirst(1)
       !$omp simd reduction(max:sig_max)
@@ -46,55 +48,9 @@
       end do
       l5_1d(1) = 0.
       u6_1d(ns) = 0.
-      if (nseg .eq. 1) then
-         id = idfirst(1) - 1
-         do k = 1, nd - 3, 4
-            !$omp simd private(t0, t1, t2, t3)
-            do s = 1, ns
-               x(s, k)     = ac2(id + k, s, igp);     x(s, k + 1)  = ac2(id + k + 1, s, igp)
-               x(s, k + 2) = ac2(id + k + 2, s, igp); x(s, k + 3)  = ac2(id + k + 3, s, igp)
-               da(s, k)    = imatda(id + k, s);       da(s, k + 1) = imatda(id + k + 1, s)
-               da(s, k + 2) = imatda(id + k + 2, s);  da(s, k + 3) = imatda(id + k + 3, s)
-               la(s, k)    = imatla(id + k, s);       la(s, k + 1) = imatla(id + k + 1, s)
-               la(s, k + 2) = imatla(id + k + 2, s);  la(s, k + 3) = imatla(id + k + 3, s)
-               ua(s, k)    = imatua(id + k, s);       ua(s, k + 1) = imatua(id + k + 1, s)
-               ua(s, k + 2) = imatua(id + k + 2, s);  ua(s, k + 3) = imatua(id + k + 3, s)
-               t0 = imatra(id + k, s);     t1 = imatra(id + k + 1, s)
-               t2 = imatra(id + k + 2, s); t3 = imatra(id + k + 3, s)
-               ra(s, k) = t0; ra(s, k + 1) = t1; ra(s, k + 2) = t2; ra(s, k + 3) = t3
-               rsum_v(s) = rsum_v(s) + (t0 * t0 + t1 * t1) + (t2 * t2 + t3 * t3)
-            end do
-         end do
-         do k = 4 * (nd / 4) + 1, nd
-            !$omp simd private(t0)
-            do s = 1, ns
-               x(s, k)  = ac2(id + k, s, igp)
-               da(s, k) = imatda(id + k, s)
-               la(s, k) = imatla(id + k, s)
-               ua(s, k) = imatua(id + k, s)
-               t0 = imatra(id + k, s)
-               ra(s, k) = t0
-               rsum_v(s) = rsum_v(s) + t0 * t0
-            end do
-         end do
-      else
-         do iseg = 1, nseg
-            id = idfirst(iseg) - 1
-            do k = 1, seg_len(iseg)
-               kk = off(iseg) + k
-               !$omp simd private(t0)
-               do s = 1, ns
-                  x(s, kk)  = ac2(id + k, s, igp)
-                  da(s, kk) = imatda(id + k, s)
-                  la(s, kk) = imatla(id + k, s)
-                  ua(s, kk) = imatua(id + k, s)
-                  t0 = imatra(id + k, s)
-                  ra(s, kk) = t0
-                  rsum_v(s) = rsum_v(s) + t0 * t0
-               end do
-            end do
-         end do
-      end if
+      call kern_swsip_gather5(mdc, ns, ns_ld, nseg, idfirst, off, seg_len, &
+         ac2(1, 1, igp), imatda, imatla, imatua, imatra, &
+         x(1, 1), da(1, 1), la(1, 1), ua(1, 1), ra(1, 1), rsum_v)
       la(1:ns, 1) = 0.
       ua(1:ns, nd) = 0.
       !$omp simd reduction(+:bnorm)
@@ -102,205 +58,33 @@
          bnorm = bnorm + rsum_v(s)
       end do
    else if (uniform_range) then
-      if (use_vec) then
+      !$omp simd
+      do s = 1, ns
+         rsum_v(s) = 0.
+         smax_v(s) = 0.
+      end do
+      call kern_swsip_gather7(mdc, ns, ns_ld, nseg, 1, idfirst, off, seg_len, &
+         ac2(1, 1, igp), imatda, imatla, imatua, imat5l, imat6u, imatra, &
+         x(1, 1), da(1, 1), la(1, 1), ua(1, 1), l5(1, 1), u6(1, 1), ra(1, 1), rsum_v)
+      do k = 1, nd
          !$omp simd
          do s = 1, ns
-            rsum_v(s) = 0.
-            smax_v(s) = 0.
+            smax_v(s) = max(smax_v(s), abs(l5(s, k)), abs(u6(s, k)))
          end do
-      end if
-      if (nseg .eq. 1) then
-         id = idfirst(1) - 1
-         if (use_vec) then
-            do k = 1, nd - 3, 4
-               !$omp simd private(t0, t1, t2, t3)
-               do s = 1, ns
-                  x(s, k)      = ac2(id + k, s, igp);     x(s, k + 1)  = ac2(id + k + 1, s, igp)
-                  x(s, k + 2)  = ac2(id + k + 2, s, igp); x(s, k + 3)  = ac2(id + k + 3, s, igp)
-                  da(s, k)     = imatda(id + k, s);       da(s, k + 1) = imatda(id + k + 1, s)
-                  da(s, k + 2) = imatda(id + k + 2, s);   da(s, k + 3) = imatda(id + k + 3, s)
-                  la(s, k)     = imatla(id + k, s);       la(s, k + 1) = imatla(id + k + 1, s)
-                  la(s, k + 2) = imatla(id + k + 2, s);   la(s, k + 3) = imatla(id + k + 3, s)
-                  ua(s, k)     = imatua(id + k, s);       ua(s, k + 1) = imatua(id + k + 1, s)
-                  ua(s, k + 2) = imatua(id + k + 2, s);   ua(s, k + 3) = imatua(id + k + 3, s)
-                  l5(s, k)     = imat5l(id + k, s);       l5(s, k + 1) = imat5l(id + k + 1, s)
-                  l5(s, k + 2) = imat5l(id + k + 2, s);   l5(s, k + 3) = imat5l(id + k + 3, s)
-                  u6(s, k)     = imat6u(id + k, s);       u6(s, k + 1) = imat6u(id + k + 1, s)
-                  u6(s, k + 2) = imat6u(id + k + 2, s);   u6(s, k + 3) = imat6u(id + k + 3, s)
-                  t0 = imatra(id + k, s);     t1 = imatra(id + k + 1, s)
-                  t2 = imatra(id + k + 2, s); t3 = imatra(id + k + 3, s)
-                  ra(s, k) = t0; ra(s, k + 1) = t1; ra(s, k + 2) = t2; ra(s, k + 3) = t3
-                  rsum_v(s) = rsum_v(s) + (t0 * t0 + t1 * t1) + (t2 * t2 + t3 * t3)
-                  smax_v(s) = max(smax_v(s), &
-                     max(abs(l5(s, k)), abs(u6(s, k))), &
-                     max(abs(l5(s, k + 1)), abs(u6(s, k + 1))), &
-                     max(abs(l5(s, k + 2)), abs(u6(s, k + 2))), &
-                     max(abs(l5(s, k + 3)), abs(u6(s, k + 3))))
-               end do
-            end do
-            do k = 4 * (nd / 4) + 1, nd
-               !$omp simd private(t0)
-               do s = 1, ns
-                  x(s, k)  = ac2(id + k, s, igp)
-                  da(s, k) = imatda(id + k, s)
-                  la(s, k) = imatla(id + k, s)
-                  ua(s, k) = imatua(id + k, s)
-                  l5(s, k) = imat5l(id + k, s)
-                  u6(s, k) = imat6u(id + k, s)
-                  t0 = imatra(id + k, s)
-                  ra(s, k) = t0
-                  rsum_v(s) = rsum_v(s) + t0 * t0
-                  smax_v(s) = max(smax_v(s), abs(l5(s, k)), abs(u6(s, k)))
-               end do
-            end do
-         else
-            do k = 1, nd - 3, 4
-               !$omp simd reduction(max:sig_max) reduction(+:bnorm) private(t0, t1, t2, t3)
-               do s = 1, ns
-                  x(s, k)      = ac2(id + k, s, igp);     x(s, k + 1)  = ac2(id + k + 1, s, igp)
-                  x(s, k + 2)  = ac2(id + k + 2, s, igp); x(s, k + 3)  = ac2(id + k + 3, s, igp)
-                  da(s, k)     = imatda(id + k, s);       da(s, k + 1) = imatda(id + k + 1, s)
-                  da(s, k + 2) = imatda(id + k + 2, s);   da(s, k + 3) = imatda(id + k + 3, s)
-                  la(s, k)     = imatla(id + k, s);       la(s, k + 1) = imatla(id + k + 1, s)
-                  la(s, k + 2) = imatla(id + k + 2, s);   la(s, k + 3) = imatla(id + k + 3, s)
-                  ua(s, k)     = imatua(id + k, s);       ua(s, k + 1) = imatua(id + k + 1, s)
-                  ua(s, k + 2) = imatua(id + k + 2, s);   ua(s, k + 3) = imatua(id + k + 3, s)
-                  l5(s, k)     = imat5l(id + k, s);       l5(s, k + 1) = imat5l(id + k + 1, s)
-                  l5(s, k + 2) = imat5l(id + k + 2, s);   l5(s, k + 3) = imat5l(id + k + 3, s)
-                  u6(s, k)     = imat6u(id + k, s);       u6(s, k + 1) = imat6u(id + k + 1, s)
-                  u6(s, k + 2) = imat6u(id + k + 2, s);   u6(s, k + 3) = imat6u(id + k + 3, s)
-                  t0 = imatra(id + k, s);     t1 = imatra(id + k + 1, s)
-                  t2 = imatra(id + k + 2, s); t3 = imatra(id + k + 3, s)
-                  ra(s, k) = t0; ra(s, k + 1) = t1; ra(s, k + 2) = t2; ra(s, k + 3) = t3
-                  bnorm = bnorm + (t0 * t0 + t1 * t1) + (t2 * t2 + t3 * t3)
-                  sig_max = max(sig_max, abs(l5(s, k)), abs(u6(s, k)), &
-                     abs(l5(s, k + 1)), abs(u6(s, k + 1)), &
-                     abs(l5(s, k + 2)), abs(u6(s, k + 2)), &
-                     abs(l5(s, k + 3)), abs(u6(s, k + 3)))
-               end do
-            end do
-            do k = 4 * (nd / 4) + 1, nd
-               !$omp simd reduction(max:sig_max) reduction(+:bnorm) private(t0)
-               do s = 1, ns
-                  x(s, k)  = ac2(id + k, s, igp)
-                  da(s, k) = imatda(id + k, s)
-                  la(s, k) = imatla(id + k, s)
-                  ua(s, k) = imatua(id + k, s)
-                  l5(s, k) = imat5l(id + k, s)
-                  u6(s, k) = imat6u(id + k, s)
-                  t0 = imatra(id + k, s)
-                  ra(s, k) = t0
-                  bnorm = bnorm + t0 * t0
-                  sig_max = max(sig_max, abs(l5(s, k)), abs(u6(s, k)))
-               end do
-            end do
-         end if
-      else
-         if (use_vec) then
-            do iseg = 1, nseg
-               id = idfirst(iseg) - 1
-               do k = 1, seg_len(iseg)
-                  kk = off(iseg) + k
-                  !$omp simd private(t0)
-                  do s = 1, ns
-                     x(s, kk)  = ac2(id + k, s, igp)
-                     da(s, kk) = imatda(id + k, s)
-                     la(s, kk) = imatla(id + k, s)
-                     ua(s, kk) = imatua(id + k, s)
-                     l5(s, kk) = imat5l(id + k, s)
-                     u6(s, kk) = imat6u(id + k, s)
-                     t0 = imatra(id + k, s)
-                     ra(s, kk) = t0
-                     rsum_v(s) = rsum_v(s) + t0 * t0
-                     smax_v(s) = max(smax_v(s), abs(l5(s, kk)), abs(u6(s, kk)))
-                  end do
-               end do
-            end do
-         else
-            do iseg = 1, nseg
-               id = idfirst(iseg) - 1
-               do k = 1, seg_len(iseg)
-                  kk = off(iseg) + k
-                  !$omp simd reduction(max:sig_max) reduction(+:bnorm) private(t0)
-                  do s = 1, ns
-                     x(s, kk)  = ac2(id + k, s, igp)
-                     da(s, kk) = imatda(id + k, s)
-                     la(s, kk) = imatla(id + k, s)
-                     ua(s, kk) = imatua(id + k, s)
-                     l5(s, kk) = imat5l(id + k, s)
-                     u6(s, kk) = imat6u(id + k, s)
-                     t0 = imatra(id + k, s)
-                     ra(s, kk) = t0
-                     bnorm = bnorm + t0 * t0
-                     sig_max = max(sig_max, abs(l5(s, kk)), abs(u6(s, kk)))
-                  end do
-               end do
-            end do
-         end if
-      end if
+      end do
       la(1:ns, 1) = 0.
       ua(1:ns, nd) = 0.
       l5(1, 1:nd) = 0.
       u6(ns, 1:nd) = 0.
-      if (use_vec) then
-         !$omp simd reduction(+:bnorm) reduction(max:sig_max)
-         do s = 1, ns
-            bnorm = bnorm + rsum_v(s)
-            sig_max = max(sig_max, smax_v(s))
-         end do
-      end if
+      !$omp simd reduction(+:bnorm) reduction(max:sig_max)
+      do s = 1, ns
+         bnorm = bnorm + rsum_v(s)
+         sig_max = max(sig_max, smax_v(s))
+      end do
    else
-      if (nseg .eq. 1) then
-         id = idfirst(1) - 1
-         do k = 1, nd - 3, 4
-            !$omp simd
-            do s = 1, ns
-               x(s, k)      = ac2(id + k, s, igp);     x(s, k + 1)  = ac2(id + k + 1, s, igp)
-               x(s, k + 2)  = ac2(id + k + 2, s, igp); x(s, k + 3)  = ac2(id + k + 3, s, igp)
-               da(s, k)     = imatda(id + k, s);       da(s, k + 1) = imatda(id + k + 1, s)
-               da(s, k + 2) = imatda(id + k + 2, s);   da(s, k + 3) = imatda(id + k + 3, s)
-               la(s, k)     = imatla(id + k, s);       la(s, k + 1) = imatla(id + k + 1, s)
-               la(s, k + 2) = imatla(id + k + 2, s);   la(s, k + 3) = imatla(id + k + 3, s)
-               ua(s, k)     = imatua(id + k, s);       ua(s, k + 1) = imatua(id + k + 1, s)
-               ua(s, k + 2) = imatua(id + k + 2, s);   ua(s, k + 3) = imatua(id + k + 3, s)
-               l5(s, k)     = imat5l(id + k, s);       l5(s, k + 1) = imat5l(id + k + 1, s)
-               l5(s, k + 2) = imat5l(id + k + 2, s);   l5(s, k + 3) = imat5l(id + k + 3, s)
-               u6(s, k)     = imat6u(id + k, s);       u6(s, k + 1) = imat6u(id + k + 1, s)
-               u6(s, k + 2) = imat6u(id + k + 2, s);   u6(s, k + 3) = imat6u(id + k + 3, s)
-               ra(s, k)     = imatra(id + k, s);       ra(s, k + 1) = imatra(id + k + 1, s)
-               ra(s, k + 2) = imatra(id + k + 2, s);   ra(s, k + 3) = imatra(id + k + 3, s)
-            end do
-         end do
-         do k = 4 * (nd / 4) + 1, nd
-            !$omp simd
-            do s = 1, ns
-               x(s, k)  = ac2(id + k, s, igp)
-               da(s, k) = imatda(id + k, s)
-               la(s, k) = imatla(id + k, s)
-               ua(s, k) = imatua(id + k, s)
-               l5(s, k) = imat5l(id + k, s)
-               u6(s, k) = imat6u(id + k, s)
-               ra(s, k) = imatra(id + k, s)
-            end do
-         end do
-      else
-         do iseg = 1, nseg
-            id = idfirst(iseg) - 1
-            do k = 1, seg_len(iseg)
-               kk = off(iseg) + k
-               !$omp simd
-               do s = 1, ns
-                  x(s, kk)  = ac2(id + k, s, igp)
-                  da(s, kk) = imatda(id + k, s)
-                  la(s, kk) = imatla(id + k, s)
-                  ua(s, kk) = imatua(id + k, s)
-                  l5(s, kk) = imat5l(id + k, s)
-                  u6(s, kk) = imat6u(id + k, s)
-                  ra(s, kk) = imatra(id + k, s)
-               end do
-            end do
-         end do
-      end if
+      call kern_swsip_gather7(mdc, ns, ns_ld, nseg, 0, idfirst, off, seg_len, &
+         ac2(1, 1, igp), imatda, imatla, imatua, imat5l, imat6u, imatra, &
+         x(1, 1), da(1, 1), la(1, 1), ua(1, 1), l5(1, 1), u6(1, 1), ra(1, 1), rsum_v)
       any_pad = .false.
       do s = 1, ns
          if (klo(s) .gt. 1) then
@@ -330,33 +114,23 @@
       end do
       l5(1, 1:nd) = 0.
       u6(ns, 1:nd) = 0.
-      if (use_vec) then
+      !$omp simd
+      do s = 1, ns
+         rsum_v(s) = ra(s, 1) * ra(s, 1)
+         smax_v(s) = max(abs(l5(s, 1)), abs(u6(s, 1)))
+      end do
+      do k = 2, nd
          !$omp simd
          do s = 1, ns
-            rsum_v(s) = ra(s, 1) * ra(s, 1)
-            smax_v(s) = max(abs(l5(s, 1)), abs(u6(s, 1)))
+            rsum_v(s) = rsum_v(s) + ra(s, k) * ra(s, k)
+            smax_v(s) = max(smax_v(s), abs(l5(s, k)), abs(u6(s, k)))
          end do
-         do k = 2, nd
-            !$omp simd
-            do s = 1, ns
-               rsum_v(s) = rsum_v(s) + ra(s, k) * ra(s, k)
-               smax_v(s) = max(smax_v(s), abs(l5(s, k)), abs(u6(s, k)))
-            end do
-         end do
-         !$omp simd reduction(+:bnorm) reduction(max:sig_max)
-         do s = 1, ns
-            bnorm = bnorm + rsum_v(s)
-            sig_max = max(sig_max, smax_v(s))
-         end do
-      else
-         do k = 1, nd
-            !$omp simd reduction(+:bnorm) reduction(max:sig_max)
-            do s = 1, ns
-               bnorm = bnorm + ra(s, k) * ra(s, k)
-               sig_max = max(sig_max, abs(l5(s, k)), abs(u6(s, k)))
-            end do
-         end do
-      end if
+      end do
+      !$omp simd reduction(+:bnorm) reduction(max:sig_max)
+      do s = 1, ns
+         bnorm = bnorm + rsum_v(s)
+         sig_max = max(sig_max, smax_v(s))
+      end do
       if (any_pad) then
          do s = 1, ns
             do k = 1, klo(s) - 1
@@ -375,130 +149,76 @@
    if (epslin .lt. ueps .and. bnorm .gt. 0.) epslin = ueps
 
    cd_max = 0.
-   if (use_vec) then
+   !$omp simd private(cd_val)
+   do s = 1, ns
+      cd_val = 1. / (da(s, 1) + small)
+      cd(s, 1) = cd_val
+      cu(s, 1) = ua(s, 1) * cd_val
+      smax_v(s) = abs(cd_val)
+   end do
+   do k = 2, nd
       !$omp simd private(cd_val)
       do s = 1, ns
-         cd_val = 1. / (da(s, 1) + small)
-         cd(s, 1) = cd_val
-         cu(s, 1) = ua(s, 1) * cd_val
-         smax_v(s) = abs(cd_val)
+         cd_val = 1. / (da(s, k) - la(s, k) * cu(s, k - 1) + small)
+         cd(s, k) = cd_val
+         cu(s, k) = ua(s, k) * cd_val
+         smax_v(s) = max(smax_v(s), abs(cd_val))
       end do
-      do k = 2, nd
-         !$omp simd private(cd_val)
-         do s = 1, ns
-            cd_val = 1. / (da(s, k) - la(s, k) * cu(s, k - 1) + small)
-            cd(s, k) = cd_val
-            cu(s, k) = ua(s, k) * cd_val
-            smax_v(s) = max(smax_v(s), abs(cd_val))
-         end do
-      end do
-      !$omp simd reduction(max:cd_max)
-      do s = 1, ns
-         cd_max = max(cd_max, smax_v(s))
-      end do
-   else
-      !$omp simd private(cd_val) reduction(max:cd_max)
-      do s = 1, ns
-         cd_val = 1. / (da(s, 1) + small)
-         cd(s, 1) = cd_val
-         cu(s, 1) = ua(s, 1) * cd_val
-         cd_max = max(cd_max, abs(cd_val))
-      end do
-      do k = 2, nd
-         !$omp simd private(cd_val) reduction(max:cd_max)
-         do s = 1, ns
-            cd_val = 1. / (da(s, k) - la(s, k) * cu(s, k - 1) + small)
-            cd(s, k) = cd_val
-            cu(s, k) = ua(s, k) * cd_val
-            cd_max = max(cd_max, abs(cd_val))
-         end do
-      end do
-   end if
+   end do
+   !$omp simd reduction(max:cd_max)
+   do s = 1, ns
+      cd_max = max(cd_max, smax_v(s))
+   end do
 
    iconv = 0
    if (sig_max .le. 0.) then
       rnorm = 0.
-      if (use_vec) then
+      !$omp simd private(rv)
+      do s = 1, ns
+         rv = ra(s, 1) - da(s, 1) * x(s, 1) - ua(s, 1) * x(s, 2)
+         r(s, 1) = rv * cd(s, 1)
+         rsum_v(s) = rv * rv
+      end do
+      do k = 2, nd
          !$omp simd private(rv)
          do s = 1, ns
-            rv = ra(s, 1) - da(s, 1) * x(s, 1) - ua(s, 1) * x(s, 2)
-            r(s, 1) = rv * cd(s, 1)
-            rsum_v(s) = rv * rv
+            rv = ra(s, k) - da(s, k) * x(s, k) - la(s, k) * x(s, k - 1) - ua(s, k) * x(s, k + 1)
+            r(s, k) = (rv - la(s, k) * r(s, k - 1)) * cd(s, k)
+            rsum_v(s) = rsum_v(s) + rv * rv
          end do
-         do k = 2, nd
-            !$omp simd private(rv)
-            do s = 1, ns
-               rv = ra(s, k) - da(s, k) * x(s, k) - la(s, k) * x(s, k - 1) - ua(s, k) * x(s, k + 1)
-               r(s, k) = (rv - la(s, k) * r(s, k - 1)) * cd(s, k)
-               rsum_v(s) = rsum_v(s) + rv * rv
-            end do
-         end do
-         !$omp simd reduction(+:rnorm)
-         do s = 1, ns
-            rnorm = rnorm + rsum_v(s)
-         end do
-      else
-         !$omp simd private(rv) reduction(+:rnorm)
-         do s = 1, ns
-            rv = ra(s, 1) - da(s, 1) * x(s, 1) - ua(s, 1) * x(s, 2)
-            r(s, 1) = rv * cd(s, 1)
-            rnorm = rnorm + rv * rv
-         end do
-         do k = 2, nd
-            !$omp simd private(rv) reduction(+:rnorm)
-            do s = 1, ns
-               rv = ra(s, k) - da(s, k) * x(s, k) - la(s, k) * x(s, k - 1) - ua(s, k) * x(s, k + 1)
-               r(s, k) = (rv - la(s, k) * r(s, k - 1)) * cd(s, k)
-               rnorm = rnorm + rv * rv
-            end do
-         end do
-      end if
+      end do
+      !$omp simd reduction(+:rnorm)
+      do s = 1, ns
+         rnorm = rnorm + rsum_v(s)
+      end do
       if (.not. (rnorm .le. 1.e8)) then
          iconv = 0
          line_ok = .true.
       else
          dx_max = 0.
          dx_sum = 0.
-         if (use_vec) then
+         !$omp simd private(rv)
+         do s = 1, ns
+            x(s, nd) = x(s, nd) + r(s, nd)
+            rv = abs(r(s, nd))
+            dxmax_v(s) = rv
+            dxsum_v(s) = rv
+         end do
+         do k = nd - 1, 1, -1
             !$omp simd private(rv)
             do s = 1, ns
-               x(s, nd) = x(s, nd) + r(s, nd)
-               rv = abs(r(s, nd))
-               dxmax_v(s) = rv
-               dxsum_v(s) = rv
+               r(s, k) = r(s, k) - cu(s, k) * r(s, k + 1)
+               x(s, k) = x(s, k) + r(s, k)
+               rv = abs(r(s, k))
+               dxmax_v(s) = max(dxmax_v(s), rv)
+               dxsum_v(s) = dxsum_v(s) + rv
             end do
-            do k = nd - 1, 1, -1
-               !$omp simd private(rv)
-               do s = 1, ns
-                  r(s, k) = r(s, k) - cu(s, k) * r(s, k + 1)
-                  x(s, k) = x(s, k) + r(s, k)
-                  rv = abs(r(s, k))
-                  dxmax_v(s) = max(dxmax_v(s), rv)
-                  dxsum_v(s) = dxsum_v(s) + rv
-               end do
-            end do
-            !$omp simd reduction(max:dx_max) reduction(+:dx_sum)
-            do s = 1, ns
-               dx_max = max(dx_max, dxmax_v(s))
-               dx_sum = dx_sum + dxsum_v(s)
-            end do
-         else
-            !$omp simd reduction(max:dx_max) reduction(+:dx_sum)
-            do s = 1, ns
-               x(s, nd) = x(s, nd) + r(s, nd)
-               dx_max = max(dx_max, abs(r(s, nd)))
-               dx_sum = dx_sum + abs(r(s, nd))
-            end do
-            do k = nd - 1, 1, -1
-               !$omp simd reduction(max:dx_max) reduction(+:dx_sum)
-               do s = 1, ns
-                  r(s, k) = r(s, k) - cu(s, k) * r(s, k + 1)
-                  x(s, k) = x(s, k) + r(s, k)
-                  dx_max = max(dx_max, abs(r(s, k)))
-                  dx_sum = dx_sum + abs(r(s, k))
-               end do
-            end do
-         end if
+         end do
+         !$omp simd reduction(max:dx_max) reduction(+:dx_sum)
+         do s = 1, ns
+            dx_max = max(dx_max, dxmax_v(s))
+            dx_sum = dx_sum + dxsum_v(s)
+         end do
 
          if (cd_max .le. 1.e4 .and. dx_max .le. 1.e2 .and. dx_sum .le. 1.e30 .and. &
             rnorm .le. 1.e2 .and. reps .ge. 1.e-5) then
@@ -506,31 +226,21 @@
             line_ok = .true.
          else
             rnorm = 0.
-            if (use_vec) then
-               !$omp simd
+            !$omp simd
+            do s = 1, ns
+               rsum_v(s) = 0.
+            end do
+            do k = 1, nd
+               !$omp simd private(rv)
                do s = 1, ns
-                  rsum_v(s) = 0.
+                  rv = ra(s, k) - da(s, k) * x(s, k) - la(s, k) * x(s, k - 1) - ua(s, k) * x(s, k + 1)
+                  rsum_v(s) = rsum_v(s) + rv * rv
                end do
-               do k = 1, nd
-                  !$omp simd private(rv)
-                  do s = 1, ns
-                     rv = ra(s, k) - da(s, k) * x(s, k) - la(s, k) * x(s, k - 1) - ua(s, k) * x(s, k + 1)
-                     rsum_v(s) = rsum_v(s) + rv * rv
-                  end do
-               end do
-               !$omp simd reduction(+:rnorm)
-               do s = 1, ns
-                  rnorm = rnorm + rsum_v(s)
-               end do
-            else
-               do k = 1, nd
-                  !$omp simd private(rv) reduction(+:rnorm)
-                  do s = 1, ns
-                     rv = ra(s, k) - da(s, k) * x(s, k) - la(s, k) * x(s, k - 1) - ua(s, k) * x(s, k + 1)
-                     rnorm = rnorm + rv * rv
-                  end do
-               end do
-            end if
+            end do
+            !$omp simd reduction(+:rnorm)
+            do s = 1, ns
+               rnorm = rnorm + rsum_v(s)
+            end do
             if (.not. (rnorm .le. 1.e8)) then
                iconv = 0
                line_ok = .true.
@@ -569,11 +279,7 @@
                   rsum_v(s) = rsum_v(s) + rv * rv
                end do
             end do
-            !$omp simd reduction(+:rnorm)
-            do s = 1, ns
-               rnorm = rnorm + rsum_v(s)
-            end do
-         else if (use_vec) then
+         else
             !$omp simd private(rv)
             do s = 1, ns
                rv = ra(s, 1) - da(s, 1) * x(s, 1) - l5(s, 1) * x(s - 1, 1) - &
@@ -590,28 +296,11 @@
                   rsum_v(s) = rsum_v(s) + rv * rv
                end do
             end do
-            !$omp simd reduction(+:rnorm)
-            do s = 1, ns
-               rnorm = rnorm + rsum_v(s)
-            end do
-         else
-            !$omp simd private(rv) reduction(+:rnorm)
-            do s = 1, ns
-               rv = ra(s, 1) - da(s, 1) * x(s, 1) - l5(s, 1) * x(s - 1, 1) - &
-                  u6(s, 1) * x(s + 1, 1) - ua(s, 1) * x(s, 2)
-               r(s, 1) = rv * cd(s, 1)
-               rnorm = rnorm + rv * rv
-            end do
-            do k = 2, nd
-               !$omp simd private(rv) reduction(+:rnorm)
-               do s = 1, ns
-                  rv = ra(s, k) - da(s, k) * x(s, k) - l5(s, k) * x(s - 1, k) - &
-                     u6(s, k) * x(s + 1, k) - la(s, k) * x(s, k - 1) - ua(s, k) * x(s, k + 1)
-                  r(s, k) = (rv - la(s, k) * r(s, k - 1)) * cd(s, k)
-                  rnorm = rnorm + rv * rv
-               end do
-            end do
          end if
+         !$omp simd reduction(+:rnorm)
+         do s = 1, ns
+            rnorm = rnorm + rsum_v(s)
+         end do
 
          if (.not. (rnorm .le. 1.e8)) then
             if (it .eq. 1) then
@@ -641,46 +330,28 @@
          if (converged) then
             dx_max = 0.
             dx_sum = 0.
-            if (use_vec) then
+            !$omp simd private(rv)
+            do s = 1, ns
+               x(s, nd) = x(s, nd) + r(s, nd)
+               rv = abs(r(s, nd))
+               dxmax_v(s) = rv
+               dxsum_v(s) = rv
+            end do
+            do k = nd - 1, 1, -1
                !$omp simd private(rv)
                do s = 1, ns
-                  x(s, nd) = x(s, nd) + r(s, nd)
-                  rv = abs(r(s, nd))
-                  dxmax_v(s) = rv
-                  dxsum_v(s) = rv
+                  r(s, k) = r(s, k) - cu(s, k) * r(s, k + 1)
+                  x(s, k) = x(s, k) + r(s, k)
+                  rv = abs(r(s, k))
+                  dxmax_v(s) = max(dxmax_v(s), rv)
+                  dxsum_v(s) = dxsum_v(s) + rv
                end do
-               do k = nd - 1, 1, -1
-                  !$omp simd private(rv)
-                  do s = 1, ns
-                     r(s, k) = r(s, k) - cu(s, k) * r(s, k + 1)
-                     x(s, k) = x(s, k) + r(s, k)
-                     rv = abs(r(s, k))
-                     dxmax_v(s) = max(dxmax_v(s), rv)
-                     dxsum_v(s) = dxsum_v(s) + rv
-                  end do
-               end do
-               !$omp simd reduction(max:dx_max) reduction(+:dx_sum)
-               do s = 1, ns
-                  dx_max = max(dx_max, dxmax_v(s))
-                  dx_sum = dx_sum + dxsum_v(s)
-               end do
-            else
-               !$omp simd reduction(max:dx_max) reduction(+:dx_sum)
-               do s = 1, ns
-                  x(s, nd) = x(s, nd) + r(s, nd)
-                  dx_max = max(dx_max, abs(r(s, nd)))
-                  dx_sum = dx_sum + abs(r(s, nd))
-               end do
-               do k = nd - 1, 1, -1
-                  !$omp simd reduction(max:dx_max) reduction(+:dx_sum)
-                  do s = 1, ns
-                     r(s, k) = r(s, k) - cu(s, k) * r(s, k + 1)
-                     x(s, k) = x(s, k) + r(s, k)
-                     dx_max = max(dx_max, abs(r(s, k)))
-                     dx_sum = dx_sum + abs(r(s, k))
-                  end do
-               end do
-            end if
+            end do
+            !$omp simd reduction(max:dx_max) reduction(+:dx_sum)
+            do s = 1, ns
+               dx_max = max(dx_max, dxmax_v(s))
+               dx_sum = dx_sum + dxsum_v(s)
+            end do
          else
             !$omp simd
             do s = 1, ns
@@ -725,24 +396,10 @@
             u6(1:ns, k) = u6_1d(1:ns)
          end do
       end if
-      if (nseg .eq. 1) then
-         id = idfirst(1) - 1
-         do k = 1, nd
-            do s = 1, ns
-               x(s, k) = ac2(id + k, s, igp)
-            end do
-         end do
-      else
-         do iseg = 1, nseg
-            id = idfirst(iseg) - 1
-            do k = 1, seg_len(iseg)
-               kk = off(iseg) + k
-               do s = 1, ns
-                  x(s, kk) = ac2(id + k, s, igp)
-               end do
-            end do
-         end do
-      end if
+      do iseg = 1, nseg
+         call kern_transpose_f32(ac2(idfirst(iseg), 1, igp), mdc, &
+            x(1, off(iseg) + 1), ns_ld, seg_len(iseg), ns)
+      end do
       cu(1:ns, 0) = 0.
       c6(0, 1:nd) = 0.
       do w = 2, nd + ns
@@ -764,35 +421,23 @@
          it = it + 1
          iconv = 1
          rnorm = 0.
-         if (use_vec) then
-            !$omp simd
+         !$omp simd
+         do s = 1, ns
+            rsum_v(s) = 0.
+         end do
+         do k = 1, nd
+            !$omp simd private(rv)
             do s = 1, ns
-               rsum_v(s) = 0.
+               rv = ra(s, k) - da(s, k) * x(s, k) - l5(s, k) * x(s - 1, k) - &
+                  u6(s, k) * x(s + 1, k) - la(s, k) * x(s, k - 1) - ua(s, k) * x(s, k + 1)
+               r(s, k) = rv
+               rsum_v(s) = rsum_v(s) + rv * rv
             end do
-            do k = 1, nd
-               !$omp simd private(rv)
-               do s = 1, ns
-                  rv = ra(s, k) - da(s, k) * x(s, k) - l5(s, k) * x(s - 1, k) - &
-                     u6(s, k) * x(s + 1, k) - la(s, k) * x(s, k - 1) - ua(s, k) * x(s, k + 1)
-                  r(s, k) = rv
-                  rsum_v(s) = rsum_v(s) + rv * rv
-               end do
-            end do
-            !$omp simd reduction(+:rnorm)
-            do s = 1, ns
-               rnorm = rnorm + rsum_v(s)
-            end do
-         else
-            do k = 1, nd
-               !$omp simd private(rv) reduction(+:rnorm)
-               do s = 1, ns
-                  rv = ra(s, k) - da(s, k) * x(s, k) - l5(s, k) * x(s - 1, k) - &
-                     u6(s, k) * x(s + 1, k) - la(s, k) * x(s, k - 1) - ua(s, k) * x(s, k + 1)
-                  r(s, k) = rv
-                  rnorm = rnorm + rv * rv
-               end do
-            end do
-         end if
+         end do
+         !$omp simd reduction(+:rnorm)
+         do s = 1, ns
+            rnorm = rnorm + rsum_v(s)
+         end do
 
          if (.not. (rnorm .le. 1.e8)) then
             it = maxit + 1
@@ -835,224 +480,23 @@
       mask_l = -1_int64
       any_neg = .true.
    else if (uniform_range) then
-      if (nseg .eq. 1) then
-         id = idfirst(1) - 1
-         k_end4 = 4 * (nd / 4)
-         do s = 1, ns - 3, 4
-            xmin0 = 0.; xmin1 = 0.; xmin2 = 0.; xmin3 = 0.
-            do k = 1, k_end4, 4
-               ac2(id + k,     s,     igp) = x(s,     k)
-               ac2(id + k + 1, s,     igp) = x(s,     k + 1)
-               ac2(id + k + 2, s,     igp) = x(s,     k + 2)
-               ac2(id + k + 3, s,     igp) = x(s,     k + 3)
-               xmin0 = min(xmin0, min(x(s, k), x(s, k + 1)), min(x(s, k + 2), x(s, k + 3)))
-               ac2(id + k,     s + 1, igp) = x(s + 1, k)
-               ac2(id + k + 1, s + 1, igp) = x(s + 1, k + 1)
-               ac2(id + k + 2, s + 1, igp) = x(s + 1, k + 2)
-               ac2(id + k + 3, s + 1, igp) = x(s + 1, k + 3)
-               xmin1 = min(xmin1, min(x(s + 1, k), x(s + 1, k + 1)), min(x(s + 1, k + 2), x(s + 1, k + 3)))
-               ac2(id + k,     s + 2, igp) = x(s + 2, k)
-               ac2(id + k + 1, s + 2, igp) = x(s + 2, k + 1)
-               ac2(id + k + 2, s + 2, igp) = x(s + 2, k + 2)
-               ac2(id + k + 3, s + 2, igp) = x(s + 2, k + 3)
-               xmin2 = min(xmin2, min(x(s + 2, k), x(s + 2, k + 1)), min(x(s + 2, k + 2), x(s + 2, k + 3)))
-               ac2(id + k,     s + 3, igp) = x(s + 3, k)
-               ac2(id + k + 1, s + 3, igp) = x(s + 3, k + 1)
-               ac2(id + k + 2, s + 3, igp) = x(s + 3, k + 2)
-               ac2(id + k + 3, s + 3, igp) = x(s + 3, k + 3)
-               xmin3 = min(xmin3, min(x(s + 3, k), x(s + 3, k + 1)), min(x(s + 3, k + 2), x(s + 3, k + 3)))
-            end do
-            do k = k_end4 + 1, nd
-               ac2(id + k, s,     igp) = x(s,     k); xmin0 = min(xmin0, x(s,     k))
-               ac2(id + k, s + 1, igp) = x(s + 1, k); xmin1 = min(xmin1, x(s + 1, k))
-               ac2(id + k, s + 2, igp) = x(s + 2, k); xmin2 = min(xmin2, x(s + 2, k))
-               ac2(id + k, s + 3, igp) = x(s + 3, k); xmin3 = min(xmin3, x(s + 3, k))
-            end do
-            if (ns .le. 63) then
-               if (xmin0 .lt. 0.) mask_l = ibset(mask_l, s - 1)
-               if (xmin1 .lt. 0.) mask_l = ibset(mask_l, s)
-               if (xmin2 .lt. 0.) mask_l = ibset(mask_l, s + 1)
-               if (xmin3 .lt. 0.) mask_l = ibset(mask_l, s + 2)
-            else if (min(min(xmin0, xmin1), min(xmin2, xmin3)) .lt. 0.) then
-               any_neg = .true.
-            end if
-         end do
-         do s = 4 * (ns / 4) + 1, ns
-            xmin = 0.
-            do k = 1, k_end4, 4
-               ac2(id + k,     s, igp) = x(s, k)
-               ac2(id + k + 1, s, igp) = x(s, k + 1)
-               ac2(id + k + 2, s, igp) = x(s, k + 2)
-               ac2(id + k + 3, s, igp) = x(s, k + 3)
-               xmin = min(xmin, min(x(s, k), x(s, k + 1)), min(x(s, k + 2), x(s, k + 3)))
-            end do
-            do k = k_end4 + 1, nd
-               ac2(id + k, s, igp) = x(s, k)
-               xmin = min(xmin, x(s, k))
-            end do
-            if (xmin .lt. 0.) then
-               if (ns .le. 63) then
-                  mask_l = ibset(mask_l, s - 1)
-               else
-                  any_neg = .true.
-               end if
-            end if
+      !$omp simd
+      do s = 1, ns
+         xmin_v(s) = 0.
+      end do
+      call kern_scatter_min(x(1, 1), ns_ld, ac2(1, 1, igp), mdc, ns, nseg, idfirst, off, seg_len, xmin_v)
+      if (ns .le. 63) then
+         do s = 1, ns
+            if (xmin_v(s) .lt. 0.) mask_l = ibset(mask_l, s - 1)
          end do
       else
-         do s = 1, ns - 3, 4
-            xmin0 = 0.; xmin1 = 0.; xmin2 = 0.; xmin3 = 0.
-            do iseg = 1, nseg
-               id = idfirst(iseg) - 1
-               k_end4 = 4 * (seg_len(iseg) / 4)
-               do k = 1, k_end4, 4
-                  kk = off(iseg) + k
-                  ac2(id + k,     s,     igp) = x(s,     kk)
-                  ac2(id + k + 1, s,     igp) = x(s,     kk + 1)
-                  ac2(id + k + 2, s,     igp) = x(s,     kk + 2)
-                  ac2(id + k + 3, s,     igp) = x(s,     kk + 3)
-                  xmin0 = min(xmin0, min(x(s, kk), x(s, kk + 1)), min(x(s, kk + 2), x(s, kk + 3)))
-                  ac2(id + k,     s + 1, igp) = x(s + 1, kk)
-                  ac2(id + k + 1, s + 1, igp) = x(s + 1, kk + 1)
-                  ac2(id + k + 2, s + 1, igp) = x(s + 1, kk + 2)
-                  ac2(id + k + 3, s + 1, igp) = x(s + 1, kk + 3)
-                  xmin1 = min(xmin1, min(x(s + 1, kk), x(s + 1, kk + 1)), min(x(s + 1, kk + 2), x(s + 1, kk + 3)))
-                  ac2(id + k,     s + 2, igp) = x(s + 2, kk)
-                  ac2(id + k + 1, s + 2, igp) = x(s + 2, kk + 1)
-                  ac2(id + k + 2, s + 2, igp) = x(s + 2, kk + 2)
-                  ac2(id + k + 3, s + 2, igp) = x(s + 2, kk + 3)
-                  xmin2 = min(xmin2, min(x(s + 2, kk), x(s + 2, kk + 1)), min(x(s + 2, kk + 2), x(s + 2, kk + 3)))
-                  ac2(id + k,     s + 3, igp) = x(s + 3, kk)
-                  ac2(id + k + 1, s + 3, igp) = x(s + 3, kk + 1)
-                  ac2(id + k + 2, s + 3, igp) = x(s + 3, kk + 2)
-                  ac2(id + k + 3, s + 3, igp) = x(s + 3, kk + 3)
-                  xmin3 = min(xmin3, min(x(s + 3, kk), x(s + 3, kk + 1)), min(x(s + 3, kk + 2), x(s + 3, kk + 3)))
-               end do
-               do k = k_end4 + 1, seg_len(iseg)
-                  kk = off(iseg) + k
-                  ac2(id + k, s,     igp) = x(s,     kk); xmin0 = min(xmin0, x(s,     kk))
-                  ac2(id + k, s + 1, igp) = x(s + 1, kk); xmin1 = min(xmin1, x(s + 1, kk))
-                  ac2(id + k, s + 2, igp) = x(s + 2, kk); xmin2 = min(xmin2, x(s + 2, kk))
-                  ac2(id + k, s + 3, igp) = x(s + 3, kk); xmin3 = min(xmin3, x(s + 3, kk))
-               end do
-            end do
-            if (ns .le. 63) then
-               if (xmin0 .lt. 0.) mask_l = ibset(mask_l, s - 1)
-               if (xmin1 .lt. 0.) mask_l = ibset(mask_l, s)
-               if (xmin2 .lt. 0.) mask_l = ibset(mask_l, s + 1)
-               if (xmin3 .lt. 0.) mask_l = ibset(mask_l, s + 2)
-            else if (min(min(xmin0, xmin1), min(xmin2, xmin3)) .lt. 0.) then
+         do s = 1, ns
+            if (xmin_v(s) .lt. 0.) then
                any_neg = .true.
-            end if
-         end do
-         do s = 4 * (ns / 4) + 1, ns
-            xmin = 0.
-            do iseg = 1, nseg
-               id = idfirst(iseg) - 1
-               do k = 1, seg_len(iseg)
-                  ac2(id + k, s, igp) = x(s, off(iseg) + k)
-                  xmin = min(xmin, x(s, off(iseg) + k))
-               end do
-            end do
-            if (xmin .lt. 0.) then
-               if (ns .le. 63) then
-                  mask_l = ibset(mask_l, s - 1)
-               else
-                  any_neg = .true.
-               end if
+               exit
             end if
          end do
       end if
-   else if (nseg .eq. 1) then
-      id = idfirst(1) - 1
-      do s = 1, ns - 3, 4
-         k_lo4 = max(klo(s), klo(s + 1), klo(s + 2), klo(s + 3))
-         k_hi4 = min(khi(s), khi(s + 1), khi(s + 2), khi(s + 3))
-         xmin0 = 0.; xmin1 = 0.; xmin2 = 0.; xmin3 = 0.
-         if (k_hi4 - k_lo4 .ge. 3) then
-            do k = klo(s), k_lo4 - 1
-               ac2(id + k, s, igp) = x(s, k); xmin0 = min(xmin0, x(s, k))
-            end do
-            do k = klo(s + 1), k_lo4 - 1
-               ac2(id + k, s + 1, igp) = x(s + 1, k); xmin1 = min(xmin1, x(s + 1, k))
-            end do
-            do k = klo(s + 2), k_lo4 - 1
-               ac2(id + k, s + 2, igp) = x(s + 2, k); xmin2 = min(xmin2, x(s + 2, k))
-            end do
-            do k = klo(s + 3), k_lo4 - 1
-               ac2(id + k, s + 3, igp) = x(s + 3, k); xmin3 = min(xmin3, x(s + 3, k))
-            end do
-            k_end4 = k_lo4 + 4 * ((k_hi4 - k_lo4 + 1) / 4) - 1
-            do k = k_lo4, k_end4, 4
-               ac2(id + k,     s,     igp) = x(s,     k)
-               ac2(id + k + 1, s,     igp) = x(s,     k + 1)
-               ac2(id + k + 2, s,     igp) = x(s,     k + 2)
-               ac2(id + k + 3, s,     igp) = x(s,     k + 3)
-               xmin0 = min(xmin0, min(x(s, k), x(s, k + 1)), min(x(s, k + 2), x(s, k + 3)))
-               ac2(id + k,     s + 1, igp) = x(s + 1, k)
-               ac2(id + k + 1, s + 1, igp) = x(s + 1, k + 1)
-               ac2(id + k + 2, s + 1, igp) = x(s + 1, k + 2)
-               ac2(id + k + 3, s + 1, igp) = x(s + 1, k + 3)
-               xmin1 = min(xmin1, min(x(s + 1, k), x(s + 1, k + 1)), min(x(s + 1, k + 2), x(s + 1, k + 3)))
-               ac2(id + k,     s + 2, igp) = x(s + 2, k)
-               ac2(id + k + 1, s + 2, igp) = x(s + 2, k + 1)
-               ac2(id + k + 2, s + 2, igp) = x(s + 2, k + 2)
-               ac2(id + k + 3, s + 2, igp) = x(s + 2, k + 3)
-               xmin2 = min(xmin2, min(x(s + 2, k), x(s + 2, k + 1)), min(x(s + 2, k + 2), x(s + 2, k + 3)))
-               ac2(id + k,     s + 3, igp) = x(s + 3, k)
-               ac2(id + k + 1, s + 3, igp) = x(s + 3, k + 1)
-               ac2(id + k + 2, s + 3, igp) = x(s + 3, k + 2)
-               ac2(id + k + 3, s + 3, igp) = x(s + 3, k + 3)
-               xmin3 = min(xmin3, min(x(s + 3, k), x(s + 3, k + 1)), min(x(s + 3, k + 2), x(s + 3, k + 3)))
-            end do
-            do k = k_end4 + 1, khi(s)
-               ac2(id + k, s, igp) = x(s, k); xmin0 = min(xmin0, x(s, k))
-            end do
-            do k = k_end4 + 1, khi(s + 1)
-               ac2(id + k, s + 1, igp) = x(s + 1, k); xmin1 = min(xmin1, x(s + 1, k))
-            end do
-            do k = k_end4 + 1, khi(s + 2)
-               ac2(id + k, s + 2, igp) = x(s + 2, k); xmin2 = min(xmin2, x(s + 2, k))
-            end do
-            do k = k_end4 + 1, khi(s + 3)
-               ac2(id + k, s + 3, igp) = x(s + 3, k); xmin3 = min(xmin3, x(s + 3, k))
-            end do
-         else
-            do k = klo(s), khi(s)
-               ac2(id + k, s, igp) = x(s, k); xmin0 = min(xmin0, x(s, k))
-            end do
-            do k = klo(s + 1), khi(s + 1)
-               ac2(id + k, s + 1, igp) = x(s + 1, k); xmin1 = min(xmin1, x(s + 1, k))
-            end do
-            do k = klo(s + 2), khi(s + 2)
-               ac2(id + k, s + 2, igp) = x(s + 2, k); xmin2 = min(xmin2, x(s + 2, k))
-            end do
-            do k = klo(s + 3), khi(s + 3)
-               ac2(id + k, s + 3, igp) = x(s + 3, k); xmin3 = min(xmin3, x(s + 3, k))
-            end do
-         end if
-         if (ns .le. 63) then
-            if (xmin0 .lt. 0.) mask_l = ibset(mask_l, s - 1)
-            if (xmin1 .lt. 0.) mask_l = ibset(mask_l, s)
-            if (xmin2 .lt. 0.) mask_l = ibset(mask_l, s + 1)
-            if (xmin3 .lt. 0.) mask_l = ibset(mask_l, s + 2)
-         else if (min(min(xmin0, xmin1), min(xmin2, xmin3)) .lt. 0.) then
-            any_neg = .true.
-         end if
-      end do
-      do s = 4 * (ns / 4) + 1, ns
-         xmin = 0.
-         do k = klo(s), khi(s)
-            ac2(id + k, s, igp) = x(s, k)
-            xmin = min(xmin, x(s, k))
-         end do
-         if (xmin .lt. 0.) then
-            if (ns .le. 63) then
-               mask_l = ibset(mask_l, s - 1)
-            else
-               any_neg = .true.
-            end if
-         end if
-      end do
    else
       do s = 1, ns
          xmin = 0.
@@ -1090,11 +534,11 @@ subroutine same_range_residual(sumsq)
    integer :: s_, k_
    real :: rv_, rsv_(64)
    sumsq = 0.
+   !$omp simd
+   do s_ = 1, ns
+      rsv_(s_) = 0.
+   end do
    if (use_freq_1d .and. line_ok) then
-      !$omp simd
-      do s_ = 1, ns
-         rsv_(s_) = 0.
-      end do
       do k_ = 1, nd
          !$omp simd private(rv_)
          do s_ = 1, ns
@@ -1103,15 +547,7 @@ subroutine same_range_residual(sumsq)
             rsv_(s_) = rsv_(s_) + rv_ * rv_
          end do
       end do
-      !$omp simd reduction(+:sumsq)
-      do s_ = 1, ns
-         sumsq = sumsq + rsv_(s_)
-      end do
-   else if (use_vec) then
-      !$omp simd
-      do s_ = 1, ns
-         rsv_(s_) = 0.
-      end do
+   else
       do k_ = 1, nd
          !$omp simd private(rv_)
          do s_ = 1, ns
@@ -1120,19 +556,9 @@ subroutine same_range_residual(sumsq)
             rsv_(s_) = rsv_(s_) + rv_ * rv_
          end do
       end do
-      !$omp simd reduction(+:sumsq)
-      do s_ = 1, ns
-         sumsq = sumsq + rsv_(s_)
-      end do
-   else
-      do k_ = 1, nd
-         !$omp simd private(rv_) reduction(+:sumsq)
-         do s_ = 1, ns
-            rv_ = ra(s_, k_) - da(s_, k_) * x(s_, k_) - l5(s_, k_) * x(s_ - 1, k_) - &
-               u6(s_, k_) * x(s_ + 1, k_) - la(s_, k_) * x(s_, k_ - 1) - ua(s_, k_) * x(s_, k_ + 1)
-            sumsq = sumsq + rv_ * rv_
-         end do
-      end do
    end if
+   !$omp simd reduction(+:sumsq)
+   do s_ = 1, ns
+      sumsq = sumsq + rsv_(s_)
+   end do
 end subroutine same_range_residual
-

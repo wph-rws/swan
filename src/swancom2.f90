@@ -2540,6 +2540,8 @@ SUBROUTINE SWCAP  (SPCDIR, SPCSIG, KWAVE, AC2, WINDOW, ETOT, IMATDA, IMATRA, PLW
 
 !****************************************************************
 
+   USE swan_avx2_kernels, ONLY: avx2_enabled, swcap_vdw_avx2
+   USE swan_sse2_kernels, ONLY: swcap_vdw_sse2
    USE swan_service_interfaces, ONLY: MSGERR, STRACE
    USE swan_stencil, ONLY: MICMAX
    USE swan_physics_selection
@@ -2765,6 +2767,7 @@ SUBROUTINE SWCAP  (SPCDIR, SPCSIG, KWAVE, AC2, WINDOW, ETOT, IMATDA, IMATRA, PLW
    REAL              :: EF_IS, C_K_IS, C_LH_IS, WCAP_IS, WCIMPL_IS, WCCUR_VAL
    REAL              :: STP_RATIO_N2, LH_FAC, K_RATIO, K_POW
    INTEGER           :: NSEG, ISEG, IDFIRST(2), IDLAST(2), DLO, DHI
+   REAL              :: WCAP_V(256), DELTA_C, ONE_M_D, PWC1, KM_WAM_L, SIGM10_L
 
 !     8. REMARKS
 !
@@ -2919,14 +2922,10 @@ SUBROUTINE SWCAP  (SPCDIR, SPCSIG, KWAVE, AC2, WINDOW, ETOT, IMATDA, IMATRA, PLW
 !  The ELSE branch stays for test points, ISSTOP > 256, or unallocated
 !  workspace.
 
-         IF (.NOT.TESTFL .AND. WINDOW%ISSTOP.LE.256 .AND. &
+         IF (.NOT.TESTFL .AND. WINDOW%ISSTOP.LE.64 .AND. &
             ALLOCATED(WCAP_WORKSPACE%integral_terms)) THEN
             BLOCK
-               REAL :: WCAP_V(256), FAC1_V(256), B_RAT_V(256)
-               REAL :: K_ACT(256), SIG_ACT(256), B_ACT(256), W_ACT(256)
-               INTEGER :: ACT_IS(256), NACT, IA
                REAL :: C_K_SIGM10, C_K_FAC, INV_KM_WAM, INV_BRKD, B_SCALE, PW1, PW14
-               REAL :: K_IS, SIG_IS, B_RAT, FBR_L, P_HALF, FAC1_L, FAC2_L
                LOGICAL :: DO_BUDGET, DO_WCCUR
                C_K_SIGM10 = (PWCAP1 * STP_RATIO_N2) * SIGM_10
                INV_KM_WAM = 1. / KM_WAM
@@ -2938,155 +2937,19 @@ SUBROUTINE SWCAP  (SPCDIR, SPCSIG, KWAVE, AC2, WINDOW, ETOT, IMATDA, IMATRA, PLW
                DO_BUDGET  = BUDGET_AT(IGP)
                DO_WCCUR   = (ICUR.EQ.1 .AND. IWCCUR.EQ.1)
 
-!              Per-frequency whitecapping rate WCAP_V(IS). P_HALF is P/2 from
-!              Alves & Banner (2003). Without current-induced whitecapping,
-!              FAC1_V is unused, so B_RAT**P_HALF * (FAC2_L/SIG_IS)**(P_HALF-1) * FAC2_L
-!              folds to (B_RAT * (FAC2_L / SIG_IS))**P_HALF * SIG_IS (one power
-!              instead of two), and bins with B_RAT <= 0.01 (where FBR_L = 0
-!              in single precision since 1 + TANH(-9) == 0) skip SQRT, TANH
-!              and the power call altogether.
-               IF (.NOT.DO_WCCUR) THEN
-                  !$OMP SIMD PRIVATE(K_IS, SIG_IS)
-                  DO IS = 1, WINDOW%ISSTOP
-                     K_IS        = KWAVE(IS,1)
-                     SIG_IS      = SPCSIG(IS)
-                     B_RAT_V(IS) = (CGO(IS,1) * (K_IS * K_IS * K_IS) * &
-                        WCAP_WORKSPACE%integral_terms(IS,2) * SIG_IS) * B_SCALE
-                     WCAP_V(IS)  = C_K_FAC * K_IS
-                  END DO
-                  NACT = 0
-                  DO IS = 1, WINDOW%ISSTOP
-                     IF (B_RAT_V(IS).GT.0.01) THEN
-                        NACT = NACT + 1
-                        ACT_IS(NACT)  = IS
-                        K_ACT(NACT)   = KWAVE(IS,1)
-                        SIG_ACT(NACT) = SPCSIG(IS)
-                        B_ACT(NACT)   = B_RAT_V(IS)
-                     END IF
-                  END DO
-                  IF (NACT.GT.0) THEN
-                     !$OMP SIMD PRIVATE(K_IS, SIG_IS, B_RAT, FBR_L, P_HALF, FAC2_L)
-                     DO IA = 1, NACT
-                        K_IS   = K_ACT(IA)
-                        SIG_IS = SIG_ACT(IA)
-                        B_RAT  = B_ACT(IA)
-                        FBR_L  = 0.5 * (1. + TANH(10. * (SQRT(B_RAT) - 1.)))
-                        P_HALF = 0.5 * (3. + TANH(25.76 * (UFRIC * K_IS / SIG_IS - 0.1)))
-                        FAC2_L = SQRT(GRAV * K_IS)
-                        W_ACT(IA) = FBR_L * PW1 * ((B_RAT * (FAC2_L / SIG_IS))**P_HALF) * SIG_IS + &
-                           (1. - FBR_L) * C_K_FAC * K_IS
-                     END DO
-                     DO IA = 1, NACT
-                        WCAP_V(ACT_IS(IA)) = W_ACT(IA)
-                     END DO
-                  END IF
+               IF (avx2_enabled .AND. MERGE(WINDOW%IDCMAX(1) - WINDOW%IDCMIN(1) + 1, &
+                  WINDOW%IDDTOP - WINDOW%IDDLOW + 1, WINDOW%same_range) .GE. 8) THEN
+                  CALL swcap_vdw_avx2(MDC, MSC, WINDOW%ISSTOP, WINDOW%same_range, DO_BUDGET, DO_WCCUR, &
+                     WINDOW%nseg, WINDOW%seg_first, WINDOW%seg_last, WINDOW%IDCMIN, WINDOW%IDCMAX, &
+                     GRAV, UFRIC, C_K_FAC, B_SCALE, PW1, PW14, &
+                     KWAVE(1,1), SPCSIG, CGO(1,1), WCAP_WORKSPACE%integral_terms(1,2), &
+                     CAS(1,1,1), IMATDA, DISSC1(1,1,1))
                ELSE
-                  !$OMP SIMD PRIVATE(K_IS, SIG_IS, B_RAT, FBR_L, P_HALF, FAC1_L, FAC2_L)
-                  DO IS = 1, WINDOW%ISSTOP
-                     K_IS   = KWAVE(IS,1)
-                     SIG_IS = SPCSIG(IS)
-                     B_RAT  = (CGO(IS,1) * (K_IS * K_IS * K_IS) * &
-                        WCAP_WORKSPACE%integral_terms(IS,2) * SIG_IS) * B_SCALE
-                     FBR_L  = 0.5 * (1. + TANH(10. * (SQRT(B_RAT) - 1.)))
-                     P_HALF = 0.5 * (3. + TANH(25.76 * (UFRIC * K_IS / SIG_IS - 0.1)))
-                     FAC1_L = B_RAT**P_HALF
-                     FAC2_L = SQRT(GRAV * K_IS)
-                     FAC1_V(IS) = FAC1_L
-                     WCAP_V(IS) = FBR_L * PW1 * FAC1_L * &
-                        ((FAC2_L / SIG_IS)**(P_HALF - 1.)) * FAC2_L + &
-                        (1. - FBR_L) * C_K_FAC * K_IS
-                  END DO
-               END IF
-
-!              Common case without current-induced whitecapping: every
-!              frequency uses the same precomputed directional segments.
-               IF (WINDOW%same_range .AND. .NOT.DO_WCCUR) THEN
-                  NSEG = WINDOW%nseg
-                  IDFIRST = WINDOW%seg_first
-                  IDLAST = WINDOW%seg_last
-                  IF (DO_BUDGET) THEN
-                     DO ISEG = 1, NSEG
-                        DO IS = 1, WINDOW%ISSTOP
-                           WCAP_IS = WCAP_V(IS)
-                           !$OMP SIMD
-                           DO ID = IDFIRST(ISEG), IDLAST(ISEG)
-                              IMATDA(ID,IS)   = IMATDA(ID,IS)   + WCAP_IS
-                              DISSC1(ID,IS,1) = DISSC1(ID,IS,1) + WCAP_IS
-                           END DO
-                        END DO
-                     END DO
-                  ELSE
-                     DO ISEG = 1, NSEG
-                        DO IS = 1, WINDOW%ISSTOP
-                           WCAP_IS = WCAP_V(IS)
-                           !$OMP SIMD
-                           DO ID = IDFIRST(ISEG), IDLAST(ISEG)
-                              IMATDA(ID,IS) = IMATDA(ID,IS) + WCAP_IS
-                           END DO
-                        END DO
-                     END DO
-                  END IF
-               ELSE
-                  DO IS = 1, WINDOW%ISSTOP
-                     WCAP_IS = WCAP_V(IS)
-                     IF (WINDOW%same_range) THEN
-                        NSEG = WINDOW%nseg
-                        IDFIRST = WINDOW%seg_first
-                        IDLAST = WINDOW%seg_last
-                     ELSE
-                        DLO = WINDOW%IDCMIN(IS)
-                        DHI = WINDOW%IDCMAX(IS)
-                        IF (DHI.LT.DLO) CYCLE
-                        IF (DHI - DLO + 1 .GE. MDC) THEN
-                           NSEG = 1
-                           IDFIRST(1) = 1
-                           IDLAST(1) = MDC
-                        ELSE IF (DLO.GE.1 .AND. DHI.LE.MDC) THEN
-                           NSEG = 1
-                           IDFIRST(1) = DLO
-                           IDLAST(1) = DHI
-                        ELSE
-                           CALL direction_segments(DLO, DHI, NSEG, IDFIRST, IDLAST)
-                        END IF
-                     END IF
-                     IF (DO_WCCUR) THEN
-                        FAC1 = PW14 * FAC1_V(IS)
-                        SIG_IS = SPCSIG(IS)
-                        IF (DO_BUDGET) THEN
-                           DO ISEG = 1, NSEG
-                              !$OMP SIMD PRIVATE(WCCUR_VAL)
-                              DO ID = IDFIRST(ISEG), IDLAST(ISEG)
-                                 WCCUR_VAL = FAC1 * MAX(CAS(ID,IS,1) / SIG_IS, 0.)
-                                 IMATDA(ID,IS)   = IMATDA(ID,IS)   + WCAP_IS + WCCUR_VAL
-                                 DISSC1(ID,IS,1) = DISSC1(ID,IS,1) + WCAP_IS + WCCUR_VAL
-                              END DO
-                           END DO
-                        ELSE
-                           DO ISEG = 1, NSEG
-                              !$OMP SIMD PRIVATE(WCCUR_VAL)
-                              DO ID = IDFIRST(ISEG), IDLAST(ISEG)
-                                 WCCUR_VAL = FAC1 * MAX(CAS(ID,IS,1) / SIG_IS, 0.)
-                                 IMATDA(ID,IS) = IMATDA(ID,IS) + WCAP_IS + WCCUR_VAL
-                              END DO
-                           END DO
-                        END IF
-                     ELSE IF (DO_BUDGET) THEN
-                        DO ISEG = 1, NSEG
-                           !$OMP SIMD
-                           DO ID = IDFIRST(ISEG), IDLAST(ISEG)
-                              IMATDA(ID,IS)   = IMATDA(ID,IS)   + WCAP_IS
-                              DISSC1(ID,IS,1) = DISSC1(ID,IS,1) + WCAP_IS
-                           END DO
-                        END DO
-                     ELSE
-                        DO ISEG = 1, NSEG
-                           !$OMP SIMD
-                           DO ID = IDFIRST(ISEG), IDLAST(ISEG)
-                              IMATDA(ID,IS) = IMATDA(ID,IS) + WCAP_IS
-                           END DO
-                        END DO
-                     END IF
-                  END DO
+                  CALL swcap_vdw_sse2(MDC, MSC, WINDOW%ISSTOP, WINDOW%same_range, DO_BUDGET, DO_WCCUR, &
+                     WINDOW%nseg, WINDOW%seg_first, WINDOW%seg_last, WINDOW%IDCMIN, WINDOW%IDCMAX, &
+                     GRAV, UFRIC, C_K_FAC, B_SCALE, PW1, PW14, &
+                     KWAVE(1,1), SPCSIG, CGO(1,1), WCAP_WORKSPACE%integral_terms(1,2), &
+                     CAS(1,1,1), IMATDA, DISSC1(1,1,1))
                END IF
             END BLOCK
          ELSE
@@ -3151,58 +3014,60 @@ SUBROUTINE SWCAP  (SPCDIR, SPCSIG, KWAVE, AC2, WINDOW, ETOT, IMATDA, IMATRA, PLW
 !        WINDOW's cached segments outside the IS loop.
          IF (.NOT.TESTFL .AND. (IWCAP.EQ.1 .OR. IWCAP.EQ.2) .AND. &
             WINDOW%same_range .AND. WINDOW%ISSTOP.LE.256) THEN
-            BLOCK
-               REAL :: WCAP_V(256), DELTA_C, ONE_M_D, PWC1
-               PWC1    = PWCAP(1)
-               DELTA_C = PWCAP(10)
-               ONE_M_D = 1. - DELTA_C
-               IF (N1.EQ.1.) THEN
-                  !$OMP SIMD PRIVATE(K_RATIO, C_K_IS)
+            PWC1     = PWCAP(1)
+            DELTA_C  = PWCAP(10)
+            ONE_M_D  = 1. - DELTA_C
+!           Copy ASSOCIATE names to plain scalars and avoid a nested BLOCK
+!           around these loops: Intel ifx 2026.2.1 miscompiles ASSOCIATE +
+!           nested BLOCK + !$OMP SIMD and leaves WCAP_V unwritten.
+            KM_WAM_L = KM_WAM
+            SIGM10_L = SIGM_10
+            IF (N1.EQ.1.) THEN
+               !$OMP SIMD PRIVATE(K_RATIO, C_K_IS)
+               DO IS = 1, WINDOW%ISSTOP
+                  K_RATIO = KWAVE(IS,1) / KM_WAM_L
+                  C_K_IS = PWC1 * (ONE_M_D + DELTA_C * K_RATIO) * STP_RATIO_N2
+                  WCAP_V(IS) = C_K_IS * SIGM10_L * K_RATIO
+               END DO
+            ELSE IF (N1.EQ.2.) THEN
+               !$OMP SIMD PRIVATE(K_RATIO, C_K_IS)
+               DO IS = 1, WINDOW%ISSTOP
+                  K_RATIO = KWAVE(IS,1) / KM_WAM_L
+                  C_K_IS = PWC1 * (ONE_M_D + DELTA_C * (K_RATIO * K_RATIO)) * STP_RATIO_N2
+                  WCAP_V(IS) = C_K_IS * SIGM10_L * K_RATIO
+               END DO
+            ELSE
+               DO IS = 1, WINDOW%ISSTOP
+                  K_RATIO = KWAVE(IS,1) / KM_WAM_L
+                  C_K_IS = PWC1 * (ONE_M_D + DELTA_C * (K_RATIO**N1)) * STP_RATIO_N2
+                  WCAP_V(IS) = C_K_IS * SIGM10_L * K_RATIO
+               END DO
+            END IF
+            NSEG = WINDOW%nseg
+            IDFIRST = WINDOW%seg_first
+            IDLAST = WINDOW%seg_last
+            IF (BUDGET_AT(IGP)) THEN
+               DO ISEG = 1, NSEG
                   DO IS = 1, WINDOW%ISSTOP
-                     K_RATIO = KWAVE(IS,1) / KM_WAM
-                     C_K_IS = PWC1 * (ONE_M_D + DELTA_C * K_RATIO) * STP_RATIO_N2
-                     WCAP_V(IS) = C_K_IS * SIGM_10 * K_RATIO
-                  END DO
-               ELSE IF (N1.EQ.2.) THEN
-                  !$OMP SIMD PRIVATE(K_RATIO, C_K_IS)
-                  DO IS = 1, WINDOW%ISSTOP
-                     K_RATIO = KWAVE(IS,1) / KM_WAM
-                     C_K_IS = PWC1 * (ONE_M_D + DELTA_C * (K_RATIO * K_RATIO)) * STP_RATIO_N2
-                     WCAP_V(IS) = C_K_IS * SIGM_10 * K_RATIO
-                  END DO
-               ELSE
-                  DO IS = 1, WINDOW%ISSTOP
-                     K_RATIO = KWAVE(IS,1) / KM_WAM
-                     C_K_IS = PWC1 * (ONE_M_D + DELTA_C * (K_RATIO**N1)) * STP_RATIO_N2
-                     WCAP_V(IS) = C_K_IS * SIGM_10 * K_RATIO
-                  END DO
-               END IF
-               NSEG = WINDOW%nseg
-               IDFIRST = WINDOW%seg_first
-               IDLAST = WINDOW%seg_last
-               IF (BUDGET_AT(IGP)) THEN
-                  DO ISEG = 1, NSEG
-                     DO IS = 1, WINDOW%ISSTOP
-                        WCAP_IS = WCAP_V(IS)
-                        !$OMP SIMD
-                        DO ID = IDFIRST(ISEG), IDLAST(ISEG)
-                           IMATDA(ID,IS)   = IMATDA(ID,IS)   + WCAP_IS
-                           DISSC1(ID,IS,1) = DISSC1(ID,IS,1) + WCAP_IS
-                        END DO
+                     WCAP_IS = WCAP_V(IS)
+                     !$OMP SIMD
+                     DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                        IMATDA(ID,IS)   = IMATDA(ID,IS)   + WCAP_IS
+                        DISSC1(ID,IS,1) = DISSC1(ID,IS,1) + WCAP_IS
                      END DO
                   END DO
-               ELSE
-                  DO ISEG = 1, NSEG
-                     DO IS = 1, WINDOW%ISSTOP
-                        WCAP_IS = WCAP_V(IS)
-                        !$OMP SIMD
-                        DO ID = IDFIRST(ISEG), IDLAST(ISEG)
-                           IMATDA(ID,IS) = IMATDA(ID,IS) + WCAP_IS
-                        END DO
+               END DO
+            ELSE
+               DO ISEG = 1, NSEG
+                  DO IS = 1, WINDOW%ISSTOP
+                     WCAP_IS = WCAP_V(IS)
+                     !$OMP SIMD
+                     DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                        IMATDA(ID,IS) = IMATDA(ID,IS) + WCAP_IS
                      END DO
                   END DO
-               END IF
-            END BLOCK
+               END DO
+            END IF
          ELSE
 
 ! Calculate the whitecapping source term WCAP(IS) and fill the matrix
@@ -3408,21 +3273,11 @@ SUBROUTINE SWCAP8 (SPCDIR, SPCSIG, KWAVE, AC2, WINDOW, ETOT, IMATDA, IMATRA, PLW
 !     REAL              :: CPOW, CTOT, GAMMAF
 !     REAL              :: BINSIZE
 
-   REAL              :: WCAP(MSC)
+   REAL              :: WCAP_S(64), EDENS_S(64), ANAR_S(64), FREQ_S(64)
    REAL              :: DDIR_2PI, INV_2PI, WCAP_IS
    INTEGER           :: NSEG, ISEG, IDFIRST(2), IDLAST(2), DLO, DHI
    LOGICAL           :: DO_BUDGET
-
-!     REAL              :: B, P, BRKD, FBR
-!     REAL              :: PWCAP1, PWCAP2, PWCAP9, PWCAP10, PWCAP11
-
-!     CHARACTER(LEN=20) NUMSTR, CHARS
    CHARACTER(LEN=80) MSGSTR
-
-   REAL    EDENS(MSC)
-   REAL    ANAR(MSC)
-!     REAL    RMSSPR(MSC)
-   REAL    FREQ(MSC)
 
 !NRL      REAL TAUX,TAUY,CINV,CTH,STH,EN,ENCHECK
 !
@@ -3466,130 +3321,232 @@ SUBROUTINE SWCAP8 (SPCDIR, SPCSIG, KWAVE, AC2, WINDOW, ETOT, IMATDA, IMATRA, PLW
 
 !     Reuse the raw directional action sum WCAP_WORKSPACE%integral_terms(IS,2)
 !     computed in SINTGRL instead of re-summing AC2(1:MDC,IS,IGP) per visit.
-!     WCAP(MSC) is an automatic stack array to avoid heap traffic on every point.
+!     Use fixed-size stack buffers for MSC <= 256 so gfortran does not
+!     malloc/free 4 arrays on the heap at every grid point visit.
       DDIR_2PI = DDIR * (2.0 * PI)
       INV_2PI  = 1.0 / (2.0 * PI)
-      IF (ALLOCATED(WCAP_WORKSPACE%integral_terms)) THEN
-         !$OMP SIMD
-         DO IS = 1, MSC
-            EDENS(IS) = WCAP_WORKSPACE%integral_terms(IS,2) * SPCSIG(IS) * DDIR_2PI
-            FREQ(IS)  = SPCSIG(IS) * INV_2PI
-         END DO
-      ELSE
-         DO IS = 1, MSC
-            EDENS(IS) = 0.
-            DO ID = 1, MDC
-               EDENS(IS) = EDENS(IS) + SPCSIG(IS) * AC2(ID,IS,IGP)
+      IF (MSC.LE.64) THEN
+         IF (ALLOCATED(WCAP_WORKSPACE%integral_terms)) THEN
+            !$OMP SIMD
+            DO IS = 1, MSC
+               EDENS_S(IS) = WCAP_WORKSPACE%integral_terms(IS,2) * SPCSIG(IS) * DDIR_2PI
+               FREQ_S(IS)  = SPCSIG(IS) * INV_2PI
+               ANAR_S(IS)  = 1.0
             END DO
-            EDENS(IS) = EDENS(IS) * DDIR_2PI
-            FREQ(IS)  = SPCSIG(IS) * INV_2PI
-         END DO
+         ELSE
+            DO IS = 1, MSC
+               EDENS_S(IS) = 0.
+               DO ID = 1, MDC
+                  EDENS_S(IS) = EDENS_S(IS) + SPCSIG(IS) * AC2(ID,IS,IGP)
+               END DO
+               EDENS_S(IS) = EDENS_S(IS) * DDIR_2PI
+               FREQ_S(IS)  = SPCSIG(IS) * INV_2PI
+               ANAR_S(IS)  = 1.0
+            END DO
+         END IF
+         CALL CALC_SDS(MSC, EDENS_S(1:MSC), FREQ_S(1:MSC), WCAP_S(1:MSC), ANAR_S(1:MSC), TESTFL, KWAVE, CGO)
+         IF (.NOT.TESTFL) THEN
+            DO_BUDGET = BUDGET_AT(IGP)
+            IF (WINDOW%same_range) THEN
+               NSEG = WINDOW%nseg
+               IDFIRST = WINDOW%seg_first
+               IDLAST = WINDOW%seg_last
+               IF (DO_BUDGET) THEN
+                  DO IS = 1, WINDOW%ISSTOP
+                     WCAP_IS = WCAP_S(IS)
+                     DO ISEG = 1, NSEG
+                        !$OMP SIMD
+                        DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                           IMATDA(ID,IS)   = IMATDA(ID,IS)   + WCAP_IS
+                           DISSC1(ID,IS,1) = DISSC1(ID,IS,1) + WCAP_IS
+                        END DO
+                     END DO
+                  END DO
+               ELSE
+                  DO IS = 1, WINDOW%ISSTOP
+                     WCAP_IS = WCAP_S(IS)
+                     DO ISEG = 1, NSEG
+                        !$OMP SIMD
+                        DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                           IMATDA(ID,IS) = IMATDA(ID,IS) + WCAP_IS
+                        END DO
+                     END DO
+                  END DO
+               END IF
+            ELSE
+               DO IS = 1, WINDOW%ISSTOP
+                  DLO = WINDOW%IDCMIN(IS)
+                  DHI = WINDOW%IDCMAX(IS)
+                  IF (DHI.LT.DLO) CYCLE
+                  IF (DHI - DLO + 1 .GE. MDC) THEN
+                     NSEG = 1
+                     IDFIRST(1) = 1
+                     IDLAST(1) = MDC
+                  ELSE IF (DLO.GE.1 .AND. DHI.LE.MDC) THEN
+                     NSEG = 1
+                     IDFIRST(1) = DLO
+                     IDLAST(1) = DHI
+                  ELSE
+                     CALL direction_segments(DLO, DHI, NSEG, IDFIRST, IDLAST)
+                  END IF
+                  WCAP_IS = WCAP_S(IS)
+                  IF (DO_BUDGET) THEN
+                     DO ISEG = 1, NSEG
+                        !$OMP SIMD
+                        DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                           IMATDA(ID,IS)   = IMATDA(ID,IS)   + WCAP_IS
+                           DISSC1(ID,IS,1) = DISSC1(ID,IS,1) + WCAP_IS
+                        END DO
+                     END DO
+                  ELSE
+                     DO ISEG = 1, NSEG
+                        !$OMP SIMD
+                        DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                           IMATDA(ID,IS) = IMATDA(ID,IS) + WCAP_IS
+                        END DO
+                     END DO
+                  END IF
+               END DO
+            END IF
+         ELSE
+            DO IS = 1, WINDOW%ISSTOP
+               DO IDDUM = WINDOW%IDCMIN(IS), WINDOW%IDCMAX(IS)
+                  ID = IDDUM
+                  IF (ID.LT.1) ID = ID + MDC
+                  IF (ID.GT.MDC) ID = ID - MDC
+                  IMATDA(ID,IS)   = IMATDA(ID,IS)   + WCAP_S(IS)
+                  PLWCAP(ID,IS,IPTST) = -1.*WCAP_S(IS)
+                  DISSC1(ID,IS,1) = DISSC1(ID,IS,1) + WCAP_S(IS)
+               END DO
+            END DO
+         END IF
+         RETURN
       END IF
 
-      ! BEGIN Calculations for ANAR
-      !
-      ! Here, we have 4 options
-      !  1) Use Babanin calculation for ANAR, which is the amplitude of
-      !  2) Use more conventional RMS spreading calculation, but convert
-      !      2a) Erick's regression
-      !      2b) David's regression
-      !  3) Use ANAR=1.0, which basically means omitting the effect of s
-      !
-      ! At revision 358, we have 2a commented and 2b used...but ANAR is
-      ! At revision >358, we use (3) here , thus no longer wasting compu
+      BLOCK
+         REAL :: WCAP(MSC), EDENS(MSC), ANAR(MSC), FREQ(MSC)
+         IF (ALLOCATED(WCAP_WORKSPACE%integral_terms)) THEN
+            !$OMP SIMD
+            DO IS = 1, MSC
+               EDENS(IS) = WCAP_WORKSPACE%integral_terms(IS,2) * SPCSIG(IS) * DDIR_2PI
+               FREQ(IS)  = SPCSIG(IS) * INV_2PI
+            END DO
+         ELSE
+            DO IS = 1, MSC
+               EDENS(IS) = 0.
+               DO ID = 1, MDC
+                  EDENS(IS) = EDENS(IS) + SPCSIG(IS) * AC2(ID,IS,IGP)
+               END DO
+               EDENS(IS) = EDENS(IS) * DDIR_2PI
+               FREQ(IS)  = SPCSIG(IS) * INV_2PI
+            END DO
+         END IF
 
-      ANAR(1:MSC) = 1.0
+         ! BEGIN Calculations for ANAR
+         !
+         ! Here, we have 4 options
+         !  1) Use Babanin calculation for ANAR, which is the amplitude of
+         !  2) Use more conventional RMS spreading calculation, but convert
+         !      2a) Erick's regression
+         !      2b) David's regression
+         !  3) Use ANAR=1.0, which basically means omitting the effect of s
+         !
+         ! At revision 358, we have 2a commented and 2b used...but ANAR is
+         ! At revision >358, we use (3) here , thus no longer wasting compu
 
-      ! END  Calculations for ANAR
+         ANAR(1:MSC) = 1.0
+
+         ! END  Calculations for ANAR
 !
 !
 ! Calculate the whitecapping source term WCAP(IS)
 
-      CALL CALC_SDS(MSC,EDENS,FREQ,WCAP,ANAR,TESTFL,KWAVE,CGO)
+         CALL CALC_SDS(MSC,EDENS,FREQ,WCAP,ANAR,TESTFL,KWAVE,CGO)
 
 ! Fill the diagonal of the matrix and the PLWCAP-array.
 ! Fast path skips DISSC1 writes when BUDGET_AT(IGP) is false, hoists cached
 ! WINDOW%same_range segments outside DO IS, and walks contiguous direction
 ! segments in SIMD. The ELSE branch stays for test points.
 
-      IF (.NOT.TESTFL) THEN
-         DO_BUDGET = BUDGET_AT(IGP)
-         IF (WINDOW%same_range) THEN
-            NSEG = WINDOW%nseg
-            IDFIRST = WINDOW%seg_first
-            IDLAST = WINDOW%seg_last
-            IF (DO_BUDGET) THEN
-               DO IS = 1, WINDOW%ISSTOP
-                  WCAP_IS = WCAP(IS)
-                  DO ISEG = 1, NSEG
-                     !$OMP SIMD
-                     DO ID = IDFIRST(ISEG), IDLAST(ISEG)
-                        IMATDA(ID,IS)   = IMATDA(ID,IS)   + WCAP_IS
-                        DISSC1(ID,IS,1) = DISSC1(ID,IS,1) + WCAP_IS
+         IF (.NOT.TESTFL) THEN
+            DO_BUDGET = BUDGET_AT(IGP)
+            IF (WINDOW%same_range) THEN
+               NSEG = WINDOW%nseg
+               IDFIRST = WINDOW%seg_first
+               IDLAST = WINDOW%seg_last
+               IF (DO_BUDGET) THEN
+                  DO IS = 1, WINDOW%ISSTOP
+                     WCAP_IS = WCAP(IS)
+                     DO ISEG = 1, NSEG
+                        !$OMP SIMD
+                        DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                           IMATDA(ID,IS)   = IMATDA(ID,IS)   + WCAP_IS
+                           DISSC1(ID,IS,1) = DISSC1(ID,IS,1) + WCAP_IS
+                        END DO
                      END DO
                   END DO
-               END DO
+               ELSE
+                  DO IS = 1, WINDOW%ISSTOP
+                     WCAP_IS = WCAP(IS)
+                     DO ISEG = 1, NSEG
+                        !$OMP SIMD
+                        DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                           IMATDA(ID,IS) = IMATDA(ID,IS) + WCAP_IS
+                        END DO
+                     END DO
+                  END DO
+               END IF
             ELSE
                DO IS = 1, WINDOW%ISSTOP
+                  DLO = WINDOW%IDCMIN(IS)
+                  DHI = WINDOW%IDCMAX(IS)
+                  IF (DHI.LT.DLO) CYCLE
+                  IF (DHI - DLO + 1 .GE. MDC) THEN
+                     NSEG = 1
+                     IDFIRST(1) = 1
+                     IDLAST(1) = MDC
+                  ELSE IF (DLO.GE.1 .AND. DHI.LE.MDC) THEN
+                     NSEG = 1
+                     IDFIRST(1) = DLO
+                     IDLAST(1) = DHI
+                  ELSE
+                     CALL direction_segments(DLO, DHI, NSEG, IDFIRST, IDLAST)
+                  END IF
                   WCAP_IS = WCAP(IS)
-                  DO ISEG = 1, NSEG
-                     !$OMP SIMD
-                     DO ID = IDFIRST(ISEG), IDLAST(ISEG)
-                        IMATDA(ID,IS) = IMATDA(ID,IS) + WCAP_IS
+                  IF (DO_BUDGET) THEN
+                     DO ISEG = 1, NSEG
+                        !$OMP SIMD
+                        DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                           IMATDA(ID,IS)   = IMATDA(ID,IS)   + WCAP_IS
+                           DISSC1(ID,IS,1) = DISSC1(ID,IS,1) + WCAP_IS
+                        END DO
                      END DO
-                  END DO
+                  ELSE
+                     DO ISEG = 1, NSEG
+                        !$OMP SIMD
+                        DO ID = IDFIRST(ISEG), IDLAST(ISEG)
+                           IMATDA(ID,IS) = IMATDA(ID,IS) + WCAP_IS
+                        END DO
+                     END DO
+                  END IF
                END DO
             END IF
          ELSE
             DO IS = 1, WINDOW%ISSTOP
-               DLO = WINDOW%IDCMIN(IS)
-               DHI = WINDOW%IDCMAX(IS)
-               IF (DHI.LT.DLO) CYCLE
-               IF (DHI - DLO + 1 .GE. MDC) THEN
-                  NSEG = 1
-                  IDFIRST(1) = 1
-                  IDLAST(1) = MDC
-               ELSE IF (DLO.GE.1 .AND. DHI.LE.MDC) THEN
-                  NSEG = 1
-                  IDFIRST(1) = DLO
-                  IDLAST(1) = DHI
-               ELSE
-                  CALL direction_segments(DLO, DHI, NSEG, IDFIRST, IDLAST)
-               END IF
-               WCAP_IS = WCAP(IS)
-               IF (DO_BUDGET) THEN
-                  DO ISEG = 1, NSEG
-                     !$OMP SIMD
-                     DO ID = IDFIRST(ISEG), IDLAST(ISEG)
-                        IMATDA(ID,IS)   = IMATDA(ID,IS)   + WCAP_IS
-                        DISSC1(ID,IS,1) = DISSC1(ID,IS,1) + WCAP_IS
-                     END DO
-                  END DO
-               ELSE
-                  DO ISEG = 1, NSEG
-                     !$OMP SIMD
-                     DO ID = IDFIRST(ISEG), IDLAST(ISEG)
-                        IMATDA(ID,IS) = IMATDA(ID,IS) + WCAP_IS
-                     END DO
-                  END DO
-               END IF
-            END DO
-         END IF
-      ELSE
-         DO IS = 1, WINDOW%ISSTOP
 
 !            Only fill the values for the current sweep
 
-            DO IDDUM = WINDOW%IDCMIN(IS), WINDOW%IDCMAX(IS)
-               ID = IDDUM
-               IF (ID.LT.1) ID = ID + MDC
-               IF (ID.GT.MDC) ID = ID - MDC
-               IMATDA(ID,IS)   = IMATDA(ID,IS)   + WCAP(IS)
-               DISSC1(ID,IS,1) = DISSC1(ID,IS,1) + WCAP(IS)
-               IF (TESTFL) PLWCAP(ID,IS,IPTST) = -1.*(WCAP(IS))
+               DO IDDUM = WINDOW%IDCMIN(IS), WINDOW%IDCMAX(IS)
+                  ID = IDDUM
+                  IF (ID.LT.1) ID = ID + MDC
+                  IF (ID.GT.MDC) ID = ID - MDC
+                  IMATDA(ID,IS)   = IMATDA(ID,IS)   + WCAP(IS)
+                  DISSC1(ID,IS,1) = DISSC1(ID,IS,1) + WCAP(IS)
+                  IF (TESTFL) PLWCAP(ID,IS,IPTST) = -1.*(WCAP(IS))
+               END DO
             END DO
-         END DO
-      END IF
+         END IF
+      END BLOCK
 
    END ASSOCIATE
    RETURN

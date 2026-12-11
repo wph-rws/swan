@@ -2417,7 +2417,7 @@ SUBROUTINE SWTRCF (DEP2  , WLEV2 , CHS   , &
       FAC1, FAC2, &
       POWN, OGAM, REFLCOEF, &
       X1, X2, X3, X4, Y1, Y2, Y3, Y4, WATHIG
-   REAL       TRCF(MSC,MDC)
+   REAL       TRCF11
    REAL       FD1, FD2, FD3, FD4
    REAL       GAMR, GAMT, FBR, FBT
    REAL       ALPHA, AIG, ACOEF, SIG, SFAC, FRQD, FIGSRC, HSS, TSS
@@ -2471,7 +2471,7 @@ SUBROUTINE SWTRCF (DEP2  , WLEV2 , CHS   , &
    REFLTST = .TRUE.
    link_loop: do ILINK = 1 ,2
 !       default transmission coefficient
-      TRCF = 1.
+      TRCF11 = 1.
       NMPO = LINK(ILINK)
       IF (NMPO .EQ. 0) THEN
          OBREDF(1:MDC,1:MSC,ILINK) = 1.
@@ -2520,7 +2520,7 @@ SUBROUTINE SWTRCF (DEP2  , WLEV2 , CHS   , &
 !         User defined transmission coefficient concerns ratio of         40.09
 !         wave heights, so                                                40.09
          OBHKT = MIN(1.,FBT * COBST%TRCOEF(1))
-         TRCF(1,1) = OBHKT * OBHKT
+         TRCF11 = OBHKT * OBHKT
       ELSE IF (ITRAS .EQ. 1) THEN
 !       transmission coefficient according to Goda and Seelig
          HGT    =  COBST%TRCOEF(1)
@@ -2547,7 +2547,7 @@ SUBROUTINE SWTRCF (DEP2  , WLEV2 , CHS   , &
 
 !         Formulation of Goda/Seelig concerns ratio of waveheights.       40.09
 !         Here we use action density, so                                  40.09
-         TRCF(1,1) = OBHKT * OBHKT
+         TRCF11 = OBHKT * OBHKT
       ELSE IF (ITRAS.EQ.2) THEN
 !       d'Angremond and Van der Meer formulae (1996)                      40.66
          HGT   = COBST%TRCOEF(1)
@@ -2618,42 +2618,34 @@ SUBROUTINE SWTRCF (DEP2  , WLEV2 , CHS   , &
 
 !         Formulation of d'Angremond concerns ratio of waveheights
 !         Here we use action density, so
-         TRCF(1,1) = OBHKT * OBHKT
-      ELSE IF (ITRAS .EQ. 11) THEN
-!       frequency dependent transmission coefficients                     41.65
-!       user defined values concerns ratio of wave heights, so            41.65
-         DO IS = 1, MSC
-            OBHKT      = COBST%TRCF1D(IS)
-            TRCF(IS,1) = OBHKT * OBHKT
-         ENDDO
-      ELSE IF (ITRAS .EQ. 12) THEN
-!       frequency and direction dependent transmission coefficients       41.65
-!       user defined values concerns ratio of wave heights, so            41.65
-         DO ID = 1, MDC
-            DO IS = 1, MSC
-               OBHKT       = COBST%TRCF2D(ID,IS)
-               TRCF(IS,ID) = OBHKT * OBHKT
-            ENDDO
-         ENDDO
+         TRCF11 = OBHKT * OBHKT
       ENDIF
 
 !       assign values to array OBREDF
       IF (ITRAS.EQ.11) THEN
+!       frequency dependent transmission coefficients                     41.65
+!       user defined values concerns ratio of wave heights, so            41.65
          DO IS = 1, MSC
+            OBHKT = COBST%TRCF1D(IS)
             DO ID = 1, MDC
-               OBREDF(ID,IS,ILINK) = TRCF(IS,1)
+               OBREDF(ID,IS,ILINK) = OBHKT * OBHKT
             ENDDO
          ENDDO
+         TRCF11 = OBREDF(1,1,ILINK)
       ELSE IF (ITRAS.EQ.12) THEN
+!       frequency and direction dependent transmission coefficients       41.65
+!       user defined values concerns ratio of wave heights, so            41.65
          DO IS = 1, MSC
             DO ID = 1, MDC
-               OBREDF(ID,IS,ILINK) = TRCF(IS,ID)
+               OBHKT = COBST%TRCF2D(ID,IS)
+               OBREDF(ID,IS,ILINK) = OBHKT * OBHKT
             ENDDO
          ENDDO
+         TRCF11 = OBREDF(1,1,ILINK)
       ELSE
          DO IS = 1, MSC
             DO ID = 1, MDC
-               OBREDF(ID,IS,ILINK) = TRCF(1,1)
+               OBREDF(ID,IS,ILINK) = TRCF11
             ENDDO
          ENDDO
       ENDIF
@@ -2834,7 +2826,7 @@ SUBROUTINE SWTRCF (DEP2  , WLEV2 , CHS   , &
       ENDIF
 
       IF (ITEST .GE. 120)  WRITE (PRTEST, &
-            "(' SWTRCF: Point=', 2I5, ' NMPO  = ', I5, ' transm ', F8.3)")IXCGRD(1)-1, IYCGRD(1)-1, NMPO, TRCF(1,1)
+            "(' SWTRCF: Point=', 2I5, ' NMPO  = ', I5, ' transm ', F8.3)")IXCGRD(1)-1, IYCGRD(1)-1, NMPO, TRCF11
    end do link_loop
    IF (.NOT.REFLTST) THEN
       CALL MSGERR(3,'Kt^2 + Kr^2 > 1 ')
@@ -3000,7 +2992,10 @@ SUBROUTINE REFLECT (AC2, REFLSO, X1, Y1, X2, Y2, X3, Y3, &
    REAL :: AC2REF ! reflected action density of one spectral bin
    REAL :: BETA ! local angle of obstacle
    REAL :: X, Y
-   REAL, ALLOCATABLE :: PRDIF(:) ! scattering filter
+   INTEGER, PARAMETER :: MAX_PRDIF = 360
+   REAL, TARGET :: PRDIF_S(0:MAX_PRDIF)
+   REAL, ALLOCATABLE, TARGET :: PRDIF_D(:)
+   REAL, POINTER :: PRDIF(:) ! scattering filter
    REAL    :: TH_INC ! direction of incident wave
    REAL    :: TH_NORM ! direction of normal to obstacle
    REAL    :: TH_OUT ! direction of outgoing wave
@@ -3067,12 +3062,17 @@ SUBROUTINE REFLECT (AC2, REFLSO, X1, Y1, X2, Y2, X3, Y3, &
    CALL STRACE (IENT, 'REFLECT')
 
    IF ( LREFDIFF.EQ.0 ) THEN
-      ALLOCATE (PRDIF(0:0))
       MAXIDR = 0
+      PRDIF(0:0) => PRDIF_S(0:0)
       PRDIF(0) = 1.
    ELSE
       MAXIDR = MDC/2
-      ALLOCATE (PRDIF(0:MDC/2))
+      IF ( MAXIDR.LE.MAX_PRDIF ) THEN
+         PRDIF(0:MAXIDR) => PRDIF_S(0:MAXIDR)
+      ELSE
+         ALLOCATE (PRDIF_D(0:MAXIDR))
+         PRDIF(0:MAXIDR) => PRDIF_D(0:MAXIDR)
+      ENDIF
    ENDIF
 
 !     determine angle of obstacle BETA                                    40.09
@@ -3194,7 +3194,7 @@ SUBROUTINE REFLECT (AC2, REFLSO, X1, Y1, X2, Y2, X3, Y3, &
       END DO
    END DO
 
-   IF (LREFDIFF .GT. 0) DEALLOCATE (PRDIF)
+   IF (ALLOCATED(PRDIF_D)) DEALLOCATE (PRDIF_D)
    RETURN
 !     End of subroutine REFLECT                                           40.09
 end subroutine REFLECT

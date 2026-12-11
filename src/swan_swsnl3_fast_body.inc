@@ -13,20 +13,21 @@
    real, intent(inout) :: sa2(msc4mi:msc4ma, mdc4mi:mdc4ma)
    real, intent(inout) :: sfnl(msc4mi:msc4ma, mdc4mi:mdc4ma)
    real, intent(inout) :: memnl4(mdc, msc, mcgrd)
+   real, intent(inout) :: up(64, 96), um(64, 96)
+   real, intent(inout) :: sp1(64, 64), sp2(64, 64), sm1(64, 64), sm2(64, 64)
 
-   integer :: is, id, id0, i, j, k, ntail, k_off, id_shift
+   integer :: is, id, id0, i, j, k, ntail, k_off, id_shift, ue_ld
    integer :: jp_lo, jp_hi, jm_lo, jm_hi
    integer :: j_mp1, j_mp, j_pp1, j_pp, j_pm1, j_pm, j_mm1, j_mm
    real :: wisp, wisp1, widp, widp1, wism, wism1, widm, widm1
-   real :: sig_j, u_top, inv_si
+   real :: u_top
    real :: e00, ep1, em1, ep2, em2, factor, sa1a, sa1b, sa2a, sa2b
-   real :: tail_fac(64), fac_is(64), inv_sigpi(64)
-   real :: up(64, 96), um(64, 96)
-   real :: sp1(64, 64), sp2(64, 64), sm1(64, 64), sm2(64, 64)
+   real :: tail_fac(64), fac_is(64), sig_j(64), inv_sigpi(64)
 
    k_off = isclw - 1
    id_shift = 1 - idlow
    ntail = ishgh - msc
+   ue_ld = msc4ma - msc4mi + 1
 
 !     Zero only the low-frequency halo rows read before assignment.
    do id = idlow, idhgh
@@ -43,19 +44,18 @@
       end do
    end do
 
-!     Copy the interior spectrum with 4-direction unrolling, then fill the
-!     periodic directional halos from contiguous UE columns instead of
-!     strided gathers from AC2.
+!     Transpose AC2(1:MDC, 1:MSC, IGP) -> UE(1:MSC, 1:MDC) with register
+!     8x4/4x4 shuffles (zero vpermd) and scale each frequency column at unit
+!     stride, then fill periodic directional halos from contiguous UE columns.
+   call kern_transpose_f32(ac2(1, 1, igp), mdc, ue(1, 1), ue_ld, mdc, msc)
+   !$omp simd
    do is = 1, msc
-      sig_j = spcsig(is) * jacobi
-      do id = 1, mdc - 3, 4
-         ue(is, id)     = ac2(id,     is, igp) * sig_j
-         ue(is, id + 1) = ac2(id + 1, is, igp) * sig_j
-         ue(is, id + 2) = ac2(id + 2, is, igp) * sig_j
-         ue(is, id + 3) = ac2(id + 3, is, igp) * sig_j
-      end do
-      do id = 4 * (mdc / 4) + 1, mdc
-         ue(is, id) = ac2(id, is, igp) * sig_j
+      sig_j(is) = spcsig(is) * jacobi
+   end do
+   do id = 1, mdc
+      !$omp simd
+      do is = 1, msc
+         ue(is, id) = ue(is, id) * sig_j(is)
       end do
    end do
 
@@ -180,37 +180,12 @@
       end do
    end do
 
-!     4x4 tiled transpose into MEMNL4(J, I, IGP) with unit-stride writes.
-   do i = 1, msc - 3, 4
-      inv_si = inv_sigpi(i)
-      do j = 1, mdc - 3, 4
-         memnl4(j,     i,     igp) = sfnl(i,     j    ) * inv_si
-         memnl4(j + 1, i,     igp) = sfnl(i,     j + 1) * inv_si
-         memnl4(j + 2, i,     igp) = sfnl(i,     j + 2) * inv_si
-         memnl4(j + 3, i,     igp) = sfnl(i,     j + 3) * inv_si
-         memnl4(j,     i + 1, igp) = sfnl(i + 1, j    ) * inv_sigpi(i + 1)
-         memnl4(j + 1, i + 1, igp) = sfnl(i + 1, j + 1) * inv_sigpi(i + 1)
-         memnl4(j + 2, i + 1, igp) = sfnl(i + 1, j + 2) * inv_sigpi(i + 1)
-         memnl4(j + 3, i + 1, igp) = sfnl(i + 1, j + 3) * inv_sigpi(i + 1)
-         memnl4(j,     i + 2, igp) = sfnl(i + 2, j    ) * inv_sigpi(i + 2)
-         memnl4(j + 1, i + 2, igp) = sfnl(i + 2, j + 1) * inv_sigpi(i + 2)
-         memnl4(j + 2, i + 2, igp) = sfnl(i + 2, j + 2) * inv_sigpi(i + 2)
-         memnl4(j + 3, i + 2, igp) = sfnl(i + 2, j + 3) * inv_sigpi(i + 2)
-         memnl4(j,     i + 3, igp) = sfnl(i + 3, j    ) * inv_sigpi(i + 3)
-         memnl4(j + 1, i + 3, igp) = sfnl(i + 3, j + 1) * inv_sigpi(i + 3)
-         memnl4(j + 2, i + 3, igp) = sfnl(i + 3, j + 2) * inv_sigpi(i + 3)
-         memnl4(j + 3, i + 3, igp) = sfnl(i + 3, j + 3) * inv_sigpi(i + 3)
-      end do
-      do j = 4 * (mdc / 4) + 1, mdc
-         memnl4(j, i,     igp) = sfnl(i,     j) * inv_si
-         memnl4(j, i + 1, igp) = sfnl(i + 1, j) * inv_sigpi(i + 1)
-         memnl4(j, i + 2, igp) = sfnl(i + 2, j) * inv_sigpi(i + 2)
-         memnl4(j, i + 3, igp) = sfnl(i + 3, j) * inv_sigpi(i + 3)
+!     Scale SFNL(1:MSC, 1:MDC) in-place at unit stride and transpose into
+!     MEMNL4(1:MDC, 1:MSC, IGP) via register 8x4/4x4 shuffles (zero vpermd).
+   do j = 1, mdc
+      !$omp simd
+      do i = 1, msc
+         sfnl(i, j) = sfnl(i, j) * inv_sigpi(i)
       end do
    end do
-   do i = 4 * (msc / 4) + 1, msc
-      inv_si = inv_sigpi(i)
-      do j = 1, mdc
-         memnl4(j, i, igp) = sfnl(i, j) * inv_si
-      end do
-   end do
+   call kern_transpose_f32(sfnl(1, 1), ue_ld, memnl4(1, 1, igp), mdc, msc, mdc)

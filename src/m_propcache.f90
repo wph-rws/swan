@@ -81,8 +81,12 @@ module m_propcache
    real, public, allocatable, save :: swp_tan_lat_r(:)
    real, public, allocatable, save :: swp_refr(:,:,:)
    integer(int16), public, allocatable, save :: swp_is_refr_max(:)
+   real, public, allocatable, save :: strssi_pnh(:), strssi_pn1(:), strssi_pn2(:)
+   real, save :: strssi_css_cached = -999.
+   real, save :: strssi_sig1_cached = -1., strssi_sign_cached = -1.
 
-   public :: prop_cache_reset, swp_cache_reset, bottom_motion_factors, bottom_sinh2
+   public :: prop_cache_reset, swp_cache_reset, ensure_strssi_weights
+   public :: bottom_motion_factors, bottom_sinh2
 
 contains
 
@@ -138,6 +142,12 @@ subroutine prop_cache_reset()
    if (allocated(prop_tanh2))     deallocate(prop_tanh2)
    if (allocated(prop_sinh2kd))   deallocate(prop_sinh2kd)
    if (allocated(prop_dep))       deallocate(prop_dep)
+   if (allocated(strssi_pnh))     deallocate(strssi_pnh)
+   if (allocated(strssi_pn1))     deallocate(strssi_pn1)
+   if (allocated(strssi_pn2))     deallocate(strssi_pn2)
+   strssi_css_cached = -999.
+   strssi_sig1_cached = -1.
+   strssi_sign_cached = -1.
    if (allocated(prop_mud))       deallocate(prop_mud)
    if (allocated(prop_spcsig))    deallocate(prop_spcsig)
    if (allocated(prop_dep_old))   deallocate(prop_dep_old)
@@ -160,5 +170,37 @@ pure subroutine bottom_sinh2(n, kwave, depth, sinh2)
 
    sinh2(:) = sinh(min(30., kwave(:)*depth))**2
 end subroutine bottom_sinh2
+
+subroutine ensure_strssi_weights(msc, spcsig, css)
+   integer, intent(in) :: msc
+   real, intent(in) :: spcsig(msc), css
+
+   integer :: is
+   real :: css_m, css_p
+
+   if (msc .lt. 2) return
+   if (allocated(strssi_pnh)) then
+      if (size(strssi_pnh) .eq. msc .and. strssi_css_cached .eq. css .and. &
+         strssi_sig1_cached .eq. spcsig(1) .and. strssi_sign_cached .eq. spcsig(msc)) return
+      deallocate(strssi_pnh, strssi_pn1, strssi_pn2)
+   end if
+   allocate(strssi_pnh(msc), strssi_pn1(msc), strssi_pn2(msc))
+   css_m = 1. - css
+   css_p = 1. + css
+   strssi_pnh(1) = 1. / (2. * (spcsig(2) - spcsig(1)))
+   strssi_pn1(1) = css_m * strssi_pnh(1)
+   strssi_pn2(1) = css_p * strssi_pnh(1)
+   do is = 2, msc - 1
+      strssi_pnh(is) = 1. / (2. * (0.5 * (spcsig(is + 1) - spcsig(is - 1))))
+      strssi_pn1(is) = css_m * strssi_pnh(is)
+      strssi_pn2(is) = css_p * strssi_pnh(is)
+   end do
+   strssi_pnh(msc) = 1. / (2. * (spcsig(msc) - spcsig(msc - 1)))
+   strssi_pn1(msc) = css_m * strssi_pnh(msc)
+   strssi_pn2(msc) = css_p * strssi_pnh(msc)
+   strssi_css_cached = css
+   strssi_sig1_cached = spcsig(1)
+   strssi_sign_cached = spcsig(msc)
+end subroutine ensure_strssi_weights
 
 end module m_propcache

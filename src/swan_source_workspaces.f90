@@ -29,8 +29,14 @@ module swan_source_workspaces
       real(swan_real) :: mean_frequency_01
 !     SINTGRL fills these temporary frequency integrands at each point.
       real(swan_real), allocatable :: integral_terms(:,:)
+!     ST6/Babanin per-thread scratch (allocated lazily once per thread when
+!     ST6 wind input is active, avoiding both per-point heap allocations and
+!     large >4 KB stack frames on Windows).
+      real, allocatable :: st6_sina(:,:), st6_sin(:,:), st6_lfac(:,:)
+      real, allocatable :: st6_fbuf(:,:), st6_dbuf(:)
    contains
    procedure :: begin_point => begin_wcap_point
+   procedure :: ensure_st6 => ensure_wcap_st6
    end type wcap_workspace_t
 
    type :: dia_workspace_t
@@ -44,10 +50,17 @@ module swan_source_workspaces
       real, dimension(:,:), allocatable :: ue, sa1, sa2, sfnl, dsnl
       real, dimension(:,:), allocatable :: da1c, da1p, da1m, da2c, da2p, da2m
       real :: up(64, 64), um(64, 64)
+!     Lazy per-thread scratch for triads (SWLTA/SWDCTA/SWFTIM) and full-circle
+!     quadruplets (SWSNL3/SWSNL4), avoiding 18..114 KB stack probing on Windows.
+      real, dimension(:,:), allocatable :: tri_b1, tri_b2, tri_b3
+      real, dimension(:,:), allocatable :: snl3_up, snl3_um
+      real, dimension(:,:), allocatable :: snl3_sp1, snl3_sp2, snl3_sm1, snl3_sm2
       integer :: wwint(24)
       real :: wwawg(8), wwswg(8)
       real :: snlc1, dal1, dal2, dal3
    contains
+   procedure :: ensure_triad => ensure_dia_triad
+   procedure :: ensure_snl3 => ensure_dia_snl3
    procedure :: release => release_dia_workspace
    end type dia_workspace_t
 
@@ -205,6 +218,21 @@ subroutine begin_wcap_point(self)
    self%mean_frequency_10 = 10.0_swan_real
 end subroutine begin_wcap_point
 
+subroutine ensure_wcap_st6(self, mdc, msc)
+   class(wcap_workspace_t), intent(inout) :: self
+   integer, intent(in) :: mdc, msc
+   integer :: nf_max
+
+   nf_max = msc + 100
+   if (allocated(self%st6_sina)) then
+      if (size(self%st6_sina, 1) == mdc .and. size(self%st6_sina, 2) == msc .and. &
+         size(self%st6_lfac, 1) >= nf_max) return
+      deallocate(self%st6_sina, self%st6_sin, self%st6_lfac, self%st6_fbuf, self%st6_dbuf)
+   end if
+   allocate(self%st6_sina(mdc, msc), self%st6_sin(mdc, msc), self%st6_lfac(nf_max, 8), &
+      self%st6_fbuf(msc, 2), self%st6_dbuf(mdc))
+end subroutine ensure_wcap_st6
+
 subroutine ensure_structured(self, count)
    class(thread_workspaces_t), intent(inout) :: self
    integer, intent(in) :: count
@@ -259,6 +287,26 @@ subroutine ensure_structured_sweep(self, mdc, msc, mcgrd, micmax, mswmatr, mlswm
    allocate(self%obredf(mdc,msc,2), self%reflso(mdc,msc))
 end subroutine ensure_structured_sweep
 
+subroutine ensure_dia_triad(self, n1, n2)
+   class(dia_workspace_t), intent(inout) :: self
+   integer, intent(in) :: n1, n2
+
+   if (allocated(self%tri_b1)) then
+      if (size(self%tri_b1, 1) >= n1 .and. size(self%tri_b1, 2) >= n2) return
+      deallocate(self%tri_b1, self%tri_b2, self%tri_b3)
+   end if
+   allocate(self%tri_b1(n1, n2), self%tri_b2(n1, n2), self%tri_b3(n1, n2))
+end subroutine ensure_dia_triad
+
+subroutine ensure_dia_snl3(self)
+   class(dia_workspace_t), intent(inout) :: self
+
+   if (allocated(self%snl3_up)) return
+   allocate(self%snl3_up(64, 96), self%snl3_um(64, 96), &
+      self%snl3_sp1(64, 64), self%snl3_sp2(64, 64), &
+      self%snl3_sm1(64, 64), self%snl3_sm2(64, 64))
+end subroutine ensure_dia_snl3
+
 subroutine release_dia_workspace(self)
 !     Mirror of the per-thread DEALLOCATE block that SWCOMP and
 !     SwanCompUnstruc used to spell out member by member.
@@ -275,6 +323,9 @@ subroutine release_dia_workspace(self)
    if (allocated(self%da2c)) deallocate(self%da2c)
    if (allocated(self%da2p)) deallocate(self%da2p)
    if (allocated(self%da2m)) deallocate(self%da2m)
+   if (allocated(self%tri_b1)) deallocate(self%tri_b1, self%tri_b2, self%tri_b3)
+   if (allocated(self%snl3_up)) deallocate(self%snl3_up, self%snl3_um, &
+      self%snl3_sp1, self%snl3_sp2, self%snl3_sm1, self%snl3_sm2)
 end subroutine release_dia_workspace
 
 subroutine release_fft_workspace(self)

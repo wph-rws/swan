@@ -12,7 +12,7 @@
 
    integer :: is, k, iseg, len_seg, id, off
    real :: rxi, ryi, c1, c2
-   real :: c_loc(0:257), f1(0:257), f2(0:257)
+   real :: c_loc(0:73), f1(0:73), f2(0:73)
    logical :: pos, neg
 
    if (is_max .gt. 0) then
