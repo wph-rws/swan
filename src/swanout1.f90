@@ -2993,10 +2993,10 @@ SUBROUTINE SWOEXA (OQPROC     ,BKC        , &
    MIP        ,XC         , &
    YC         ,VOQR       , &
    VOQ        ,AC2        , &
-   ACLOC      ,SPCSIG     , &
-   WK         ,CG         , &
-   SPCDIR     ,NE         , &
-   NED        ,KGRPNT     , &
+   ACLOC_IN   ,SPCSIG     , &
+   WK_IN      ,CG_IN      , &
+   SPCDIR     ,NE_IN      , &
+   NED_IN     ,KGRPNT     , &
    DEPXY      ,CROSS      )
 !                                                                      *
 !************************************************************************
@@ -3176,9 +3176,9 @@ SUBROUTINE SWOEXA (OQPROC     ,BKC        , &
    INTEGER    MIP
    REAL       XC(MIP)        ,YC(MIP)       ,AC2(MDC,MSC,MCGRD), &
       VOQ(MIP,*)     , &
-      WK(MSC)        , &
-      CG(MSC)        ,ACLOC(MDC,MSC), &
-      NE(MSC)        ,NED(MSC)      ,DEPXY(MCGRD), ECS(MDC)
+      WK_IN(MSC)     , &
+      CG_IN(MSC)     ,ACLOC_IN(MDC,MSC), &
+      NE_IN(MSC)     ,NED_IN(MSC)   ,DEPXY(MCGRD)
    LOGICAL    CROSS(4,MIP)
 
    INTEGER    VOQR(*), BKC, KGRPNT(MXC,MYC)
@@ -3208,12 +3208,13 @@ SUBROUTINE SWOEXA (OQPROC     ,BKC        , &
    REAL       SIG, SIG1, SIG2, SIG2P, SIG3, SIGP
    REAL       SINFN1, SINFN2, SINFND, SKK, STPNS, SX, SY, T
    REAL       THETA, TM02, TPER, UXD, UXLOC, UYLOC, WLMEAN, XP, YP
-   REAL, ALLOCATABLE :: XPT(:,:)
-
-   REAL, ALLOCATABLE :: FLUX(:,:,:), FLOC(:,:)
+   REAL, ALLOCATABLE :: FLUX(:,:,:)
    REAL, ALLOCATABLE :: EBLOC(:,:)
-   REAL, ALLOCATABLE :: E_IS(:), EAD_DIR(:)
+   REAL, ALLOCATABLE, TARGET :: FLOC_ARR(:,:,:), XPT_ARR(:,:,:)
+   TYPE(swpart_ws_t), ALLOCATABLE :: PART_WS_ARR(:)
    REAL              :: SIG_P(MSC)
+   INTEGER           :: NTHR_OUT, TID_OUT
+   !$ INTEGER, EXTERNAL :: OMP_GET_MAX_THREADS, OMP_GET_THREAD_NUM
 
    LOGICAL    OQPROC(*)
    LOGICAL :: EXCPT, VALID_OUTPUT ! interpolation status for this point
@@ -3275,23 +3276,27 @@ SUBROUTINE SWOEXA (OQPROC     ,BKC        , &
 
    IF ((OQPROC(15).OR.OQPROC(19)) .AND. .NOT.SKIP_FLUX_ARRAY) THEN
       IF(.NOT.ALLOCATED(FLUX)) ALLOCATE(FLUX(MDC,MSC,MCGRD))
-      !$OMP PARALLEL DO DEFAULT(SHARED) &
-         !$OMP PRIVATE(IP, DEPLOC, WK, CG, IS) &
-         !$OMP SCHEDULE(STATIC) IF(MCGRD.GE.64 .AND. .NOT.LTRACE)
-      DO IP=1, MCGRD
-         DEPLOC = DEPXY(IP)
-         IF (USE_PROPCACHE .AND. DEPLOC.EQ.prop_dep(IP)) THEN
-            DO IS=1, MSC
-               FLUX(:,IS,IP) = prop_cgo(IS,IP)*AC2(:,IS,IP)
-            ENDDO
-         ELSE
-            CALL KSCIP1 (MSC, SPCSIG, DEPLOC, WK, CG)
-            DO IS=1, MSC
-               FLUX(:,IS,IP) = CG(IS)*AC2(:,IS,IP)
-            ENDDO
-         ENDIF
-      ENDDO
-      !$OMP END PARALLEL DO
+      !$OMP PARALLEL DEFAULT(SHARED) PRIVATE(IP, DEPLOC, IS) &
+         !$OMP IF(MCGRD.GE.64 .AND. .NOT.LTRACE)
+      BLOCK
+         REAL :: WK(MSC), CG(MSC)
+         !$OMP DO SCHEDULE(STATIC)
+         DO IP=1, MCGRD
+            DEPLOC = DEPXY(IP)
+            IF (USE_PROPCACHE .AND. DEPLOC.EQ.prop_dep(IP)) THEN
+               DO IS=1, MSC
+                  FLUX(:,IS,IP) = prop_cgo(IS,IP)*AC2(:,IS,IP)
+               ENDDO
+            ELSE
+               CALL KSCIP1 (MSC, SPCSIG, DEPLOC, WK, CG)
+               DO IS=1, MSC
+                  FLUX(:,IS,IP) = CG(IS)*AC2(:,IS,IP)
+               ENDDO
+            ENDIF
+         ENDDO
+         !$OMP END DO
+      END BLOCK
+      !$OMP END PARALLEL
    ENDIF
 
 !     in case of surfbeat, allocate help array for interpolation of bound infragravity energy
@@ -3349,9 +3354,21 @@ SUBROUTINE SWOEXA (OQPROC     ,BKC        , &
 
 !     loop over all output points
 
+   NTHR_OUT = 1
+   !$ IF (USE_OMP) NTHR_OUT = OMP_GET_MAX_THREADS()
+   IF ((OQPROC(15).OR.OQPROC(19)) .AND. .NOT.SKIP_FLUX_ARRAY) THEN
+      ALLOCATE(FLOC_ARR(MDC,MSC,NTHR_OUT))
+   END IF
+   IF (DO_PART) THEN
+      ALLOCATE(XPT_ARR(7,0:DIMXPT,NTHR_OUT))
+      ALLOCATE(PART_WS_ARR(NTHR_OUT))
+      DO II = 1, NTHR_OUT
+         CALL SWPART_WS_ENSURE (PART_WS_ARR(II), MSC, MDC, DIMXPT)
+      END DO
+   END IF
+
    !$OMP PARALLEL DEFAULT(SHARED) &
-      !$OMP PRIVATE(ACLOC, WK, CG, NE, NED, ECS, FLOC, XPT, E_IS, EAD_DIR, &
-      !$OMP NP, ITMP1, ID, IDIRM, II, IP, IPT, IPTSW, IS, ISC, ISIGM, &
+      !$OMP PRIVATE(TID_OUT, NP, ITMP1, ID, IDIRM, II, IP, IPT, IPTSW, IS, ISC, ISIGM, &
       !$OMP ITP, IVTYPE, NOSWLL, IGP_NODE, IX_NODE, IY_NODE, DIRECT_NODE, &
       !$OMP DIR_ETOT, DIR_EEX, DIR_EEY, DS_HALF, W_IS, W_ISM1, &
       !$OMP WLEN_ETOT, WLEN_EKTOT, HAVE_WLEN, &
@@ -3367,18 +3384,18 @@ SUBROUTINE SWOEXA (OQPROC     ,BKC        , &
       !$OMP TPER, UXD, UXLOC, UYLOC, WLMEAN, XP, YP, EXCPT, VALID_OUTPUT) &
       !$OMP IF(USE_OMP)
    omp_part_ws: BLOCK
-      TYPE(swpart_ws_t) :: PART_WS
-      IF ((OQPROC(15).OR.OQPROC(19)) .AND. .NOT.SKIP_FLUX_ARRAY) ALLOCATE(FLOC(MDC,MSC))
-      IF (DO_PART) THEN
-         ALLOCATE(XPT(7,0:DIMXPT))
-         CALL SWPART_WS_ENSURE (PART_WS, MSC, MDC, DIMXPT)
-      ENDIF
-      IF (NEED_E_IS) ALLOCATE(E_IS(MSC))
-      IF (NEED_DIR_INT) ALLOCATE(EAD_DIR(MDC))
+      REAL :: ACLOC(MDC,MSC), WK(MSC), CG(MSC), NE(MSC), NED(MSC), ECS(MDC)
+      REAL :: E_IS(MSC), EAD_DIR(MDC)
+      REAL, POINTER :: XPT(:,:), FLOC(:,:)
+      TID_OUT = 1
+      !$ IF (USE_OMP) TID_OUT = OMP_GET_THREAD_NUM() + 1
+      NULLIFY(FLOC, XPT)
+      IF (ALLOCATED(FLOC_ARR)) FLOC => FLOC_ARR(:,:,TID_OUT)
+      IF (ALLOCATED(XPT_ARR)) XPT(1:,0:) => XPT_ARR(:,:,TID_OUT)
       !$OMP DO SCHEDULE(DYNAMIC, 64)
       do IP=1,MIP
          VALID_OUTPUT = .FALSE.
-         point_output: BLOCK
+         point_output: DO
             DEP = VOQ(IP,VOQR(4))
 
 !       assign exception value if depth is negative or point is outside grid
@@ -4854,7 +4871,7 @@ SUBROUTINE SWOEXA (OQPROC     ,BKC        , &
 !
 !         compute partitioning and integral parameters per partition      41.62
                CALL SWPART_ACLOC (ACLOC, UABS, UDIR, VOQ(IP,VOQR(4)), &
-                  WK, SPCSIG, SPCDIR, NP, XPT, DIMXPT, PART_WS)
+                  WK, SPCSIG, SPCDIR, NP, XPT, DIMXPT, PART_WS_ARR(TID_OUT))
 
 !         requested number of swells
                NOSWLL = INT(OUTPAR(51))
@@ -4954,7 +4971,8 @@ SUBROUTINE SWOEXA (OQPROC     ,BKC        , &
             ENDIF
 
             VALID_OUTPUT = .TRUE.
-         END BLOCK point_output
+            EXIT point_output
+         END DO point_output
 
 !       points on land: assign exception value
 
@@ -4971,13 +4989,16 @@ SUBROUTINE SWOEXA (OQPROC     ,BKC        , &
          END IF
       end do
       !$OMP END DO
-      IF (DO_PART) CALL SWPART_WS_FREE (PART_WS)
-      IF (ALLOCATED(E_IS)) DEALLOCATE(E_IS)
-      IF (ALLOCATED(EAD_DIR)) DEALLOCATE(EAD_DIR)
-      IF (ALLOCATED(XPT)) DEALLOCATE(XPT)
-      IF (ALLOCATED(FLOC)) DEALLOCATE(FLOC)
    END BLOCK omp_part_ws
    !$OMP END PARALLEL
+
+   IF (DO_PART) THEN
+      DO II = 1, NTHR_OUT
+         CALL SWPART_WS_FREE (PART_WS_ARR(II))
+      END DO
+      DEALLOCATE(PART_WS_ARR, XPT_ARR)
+   END IF
+   IF (ALLOCATED(FLOC_ARR)) DEALLOCATE(FLOC_ARR)
 
    IF (ALLOCATED(FLUX)) DEALLOCATE(FLUX)
 
@@ -4990,8 +5011,8 @@ end subroutine SWOEXA
 !                                                                      *
 SUBROUTINE SWOEXF (MIP      ,XC       ,YC       ,VOQR     , &
    VOQ      ,AC2      ,DEP2     ,SPCSIG   , &
-   WK       ,CG       ,SPCDIR   ,NE       , &
-   NED      ,KGRPNT   ,XCGRID   ,YCGRID   , &
+   WK_IN    ,CG_IN    ,SPCDIR   ,NE_IN    , &
+   NED_IN   ,KGRPNT   ,XCGRID   ,YCGRID   , &
    HS       ,IONOD &
    )
 !                                                                      *
@@ -5128,13 +5149,13 @@ SUBROUTINE SWOEXF (MIP      ,XC       ,YC       ,VOQR     , &
 
    INTEGER MIP, VOQR(*) ,KGRPNT(MXC,MYC)
    INTEGER IONOD(*)
-   REAL    AC2(MDC,MSC,MCGRD), CG(MSC), DEP2(MCGRD), NE(MSC), NED(MSC)
+   REAL    AC2(MDC,MSC,MCGRD), CG_IN(MSC), DEP2(MCGRD), NE_IN(MSC), NED_IN(MSC)
    REAL    HS(MCGRD)
    REAL    SPCDIR(MDC,6)
    REAL    SPCSIG(MSC)
    REAL    XC(MIP), YC(MIP)
    REAL    XCGRID(MXC,MYC), YCGRID(MXC,MYC)
-   REAL    VOQ(MIP,*), WK(MSC)
+   REAL    VOQ(MIP,*), WK_IN(MSC)
 
 !  5. Parameter variables
 !
@@ -5196,7 +5217,6 @@ SUBROUTINE SWOEXF (MIP      ,XC       ,YC       ,VOQR     , &
       SIG, SXLO, SXUP, SYLO, SYUP, CSLAT
    REAL        ROOT_DG, SND, WK_IS, NE_IS, FAC1, FAC2, FAC3, KND
    REAL        SIG2, W_I_X, W_J_X, W_I_Y, W_J_Y, W_DX, W_DY, W_AC_X, W_AC_Y
-   REAL, ALLOCATABLE :: S_NAX(:), S_NAY(:), S_ACWX(:), S_ACWY(:)
    INTEGER, SAVE :: IENT = 0
    INTEGER     ID, IND1, IND2, IND3, IND4, IND5, IND6, IND7, &
       IND8, IND9, IP, IS, IVTYPE, JX, JXLO, JXUP, JY, &
@@ -5281,8 +5301,7 @@ SUBROUTINE SWOEXF (MIP      ,XC       ,YC       ,VOQR     , &
    ENDIF
 
    !$OMP PARALLEL DEFAULT(SHARED) &
-      !$OMP PRIVATE(WK, CG, NE, NED, S_NAX, S_NAY, S_ACWX, S_ACWY, &
-      !$OMP ACWAV, ACWI, ACWJ, ACWX, ACWY, DDET, DDI, &
+      !$OMP PRIVATE(ACWAV, ACWI, ACWJ, ACWX, ACWY, DDET, DDI, &
       !$OMP DDJ, DDX, DDY, DIX, DIY, DJX, DJY, DS2, DXI, DXJ, DYI, DYJ, &
       !$OMP DEP, DEPLOC, FX, FY, FXADD, FYADD, NAX, NAY, RRDI, RRDJ, &
       !$OMP SIG, SIG2, SXLO, SXUP, SYLO, SYUP, CSLAT, ID, IND1, IND2, IND3, &
@@ -5291,331 +5310,333 @@ SUBROUTINE SWOEXF (MIP      ,XC       ,YC       ,VOQR     , &
       !$OMP ROOT_DG, SND, WK_IS, NE_IS, FAC1, FAC2, FAC3, KND, &
       !$OMP W_I_X, W_J_X, W_I_Y, W_J_Y, W_DX, W_DY, W_AC_X, W_AC_Y) &
       !$OMP IF(MIP.GE.64 .AND. .NOT.LTRACE .AND. ITEST.LT.80 .AND. IOUTES.LT.20)
-   ALLOCATE(S_NAX(MDC), S_NAY(MDC), S_ACWX(MDC), S_ACWY(MDC))
-   !$OMP DO SCHEDULE(DYNAMIC, 64)
-   do IP=1,MIP
-      VALID_FORCE = .FALSE.
-      force_point: BLOCK
-         DEP = VOQ(IP,VOQR(4))
-         IF (DEP.LE.0.)                  EXIT force_point
-         IF (EQREAL(DEP,OVEXCV(4)))      EXIT force_point
-         IF (KREPTX .EQ. 0) THEN
-            IF (XC(IP).LT.-0.01)            EXIT force_point
-            IF (XC(IP).GT.REAL(MXC-1)+0.01) EXIT force_point
-         ENDIF
-         IF (YC(IP).LT.-0.01)            EXIT force_point
-         IF (YC(IP).GT.REAL(MYC-1)+0.01) EXIT force_point
-         IF (PARLL .AND. IONOD(IP).NE.INODE) EXIT force_point
+   omp_force_ws: BLOCK
+      REAL :: WK(MSC), CG(MSC), NE(MSC), NED(MSC)
+      REAL :: S_NAX(MDC), S_NAY(MDC), S_ACWX(MDC), S_ACWY(MDC)
+      !$OMP DO SCHEDULE(DYNAMIC, 64)
+      do IP=1,MIP
+         VALID_FORCE = .FALSE.
+         force_point: DO
+            DEP = VOQ(IP,VOQR(4))
+            IF (DEP.LE.0.)                  EXIT force_point
+            IF (EQREAL(DEP,OVEXCV(4)))      EXIT force_point
+            IF (KREPTX .EQ. 0) THEN
+               IF (XC(IP).LT.-0.01)            EXIT force_point
+               IF (XC(IP).GT.REAL(MXC-1)+0.01) EXIT force_point
+            ENDIF
+            IF (YC(IP).LT.-0.01)            EXIT force_point
+            IF (YC(IP).GT.REAL(MYC-1)+0.01) EXIT force_point
+            IF (PARLL .AND. IONOD(IP).NE.INODE) EXIT force_point
 
 !       first the action density spectrum is interpolated
 
-         FX  = 0.
-         FY  = 0.
-         JX  = NINT(XC(IP))
-         RRDI = 1.
-         ONX = .FALSE.
-         IF (KREPTX.EQ.0 .AND. JX.EQ.0) THEN
-            JXLO = 1
-            JXUP = 2
-            JX   = 1
-            SXUP = XC(IP)
-            SXLO = 1.-SXUP
-         ELSE IF (KREPTX.EQ.0 .AND. JX.EQ.MXC-1) THEN
-            JXLO = MXC-1
-            JXUP = MXC
-            SXLO = REAL(MXC-1)-XC(IP)
-            SXUP = 1.-SXLO
-            JX   = JX+1
-         ELSE IF (XC(IP).LT.REAL(JX)-0.01) THEN
-            JXLO = JX
-            JXUP = JX+1
-            SXLO = REAL(JX)-XC(IP)
-            SXUP = 1.-SXLO
-            JX   = JX+1
-         ELSE IF (XC(IP).GT.REAL(JX)+0.01) THEN
-            JXLO = JX+1
-            JXUP = JX+2
-            SXUP = XC(IP)-REAL(JX)
-            SXLO = 1.-SXUP
-            JX   = JX+1
-         ELSE
-            JXLO = JX
-            JXUP = JX+2
-            RRDI = 0.5
-            JX   = JX+1
-            ONX  = .TRUE.
-         ENDIF
-         IF (KREPTX .GT. 0) THEN
-            JX   = 1 + MODULO (JX-1, MXC)
-            JXLO = 1 + MODULO (JXLO-1, MXC)
-            JXUP = 1 + MODULO (JXUP-1, MXC)
-         ENDIF
-         IF (ONED) THEN
-            JYLO = 1
-            JYUP = 1
-            JY   = 1
-            RRDJ = 0.
-            ONY  = .TRUE.
-         ELSE
-            JY   = NINT(YC(IP))
-            RRDJ = 1.
-            ONY  = .FALSE.
-            IF (JY.EQ.0) THEN
-               JYLO = 1
-               JYUP = 2
-               JY   = 1
-               SYUP = YC(IP)
-               SYLO = 1.-SYUP
-            ELSE IF (JY.EQ.MYC-1) THEN
-               JYLO = MYC-1
-               JYUP = MYC
-               SYLO = REAL(MYC-1)-YC(IP)
-               SYUP = 1.-SYLO
-               JY   = JY+1
-            ELSE IF (YC(IP).LT.REAL(JY)-0.01) THEN
-               JYLO = JY
-               JYUP = JY+1
-               SYLO = REAL(JY)-YC(IP)
-               SYUP = 1.-SYLO
-               JY   = JY+1
-            ELSE IF (YC(IP).GT.REAL(JY)+0.01) THEN
-               JYLO = JY+1
-               JYUP = JY+2
-               SYUP = YC(IP)-REAL(JY)
-               SYLO = 1.-SYUP
-               JY   = JY+1
+            FX  = 0.
+            FY  = 0.
+            JX  = NINT(XC(IP))
+            RRDI = 1.
+            ONX = .FALSE.
+            IF (KREPTX.EQ.0 .AND. JX.EQ.0) THEN
+               JXLO = 1
+               JXUP = 2
+               JX   = 1
+               SXUP = XC(IP)
+               SXLO = 1.-SXUP
+            ELSE IF (KREPTX.EQ.0 .AND. JX.EQ.MXC-1) THEN
+               JXLO = MXC-1
+               JXUP = MXC
+               SXLO = REAL(MXC-1)-XC(IP)
+               SXUP = 1.-SXLO
+               JX   = JX+1
+            ELSE IF (XC(IP).LT.REAL(JX)-0.01) THEN
+               JXLO = JX
+               JXUP = JX+1
+               SXLO = REAL(JX)-XC(IP)
+               SXUP = 1.-SXLO
+               JX   = JX+1
+            ELSE IF (XC(IP).GT.REAL(JX)+0.01) THEN
+               JXLO = JX+1
+               JXUP = JX+2
+               SXUP = XC(IP)-REAL(JX)
+               SXLO = 1.-SXUP
+               JX   = JX+1
             ELSE
-               JYLO = JY
-               JYUP = JY+2
-               RRDJ = 0.5
-               JY  = JY+1
-               ONY = .TRUE.
+               JXLO = JX
+               JXUP = JX+2
+               RRDI = 0.5
+               JX   = JX+1
+               ONX  = .TRUE.
             ENDIF
-         ENDIF
+            IF (KREPTX .GT. 0) THEN
+               JX   = 1 + MODULO (JX-1, MXC)
+               JXLO = 1 + MODULO (JXLO-1, MXC)
+               JXUP = 1 + MODULO (JXUP-1, MXC)
+            ENDIF
+            IF (ONED) THEN
+               JYLO = 1
+               JYUP = 1
+               JY   = 1
+               RRDJ = 0.
+               ONY  = .TRUE.
+            ELSE
+               JY   = NINT(YC(IP))
+               RRDJ = 1.
+               ONY  = .FALSE.
+               IF (JY.EQ.0) THEN
+                  JYLO = 1
+                  JYUP = 2
+                  JY   = 1
+                  SYUP = YC(IP)
+                  SYLO = 1.-SYUP
+               ELSE IF (JY.EQ.MYC-1) THEN
+                  JYLO = MYC-1
+                  JYUP = MYC
+                  SYLO = REAL(MYC-1)-YC(IP)
+                  SYUP = 1.-SYLO
+                  JY   = JY+1
+               ELSE IF (YC(IP).LT.REAL(JY)-0.01) THEN
+                  JYLO = JY
+                  JYUP = JY+1
+                  SYLO = REAL(JY)-YC(IP)
+                  SYUP = 1.-SYLO
+                  JY   = JY+1
+               ELSE IF (YC(IP).GT.REAL(JY)+0.01) THEN
+                  JYLO = JY+1
+                  JYUP = JY+2
+                  SYUP = YC(IP)-REAL(JY)
+                  SYLO = 1.-SYUP
+                  JY   = JY+1
+               ELSE
+                  JYLO = JY
+                  JYUP = JY+2
+                  RRDJ = 0.5
+                  JY  = JY+1
+                  ONY = .TRUE.
+               ENDIF
+            ENDIF
 
 !       *** Using indirect addressing for arrays AC2 and DEP2 ***
-         IND1 = KGRPNT(JXLO,JYLO)
-         IND2 = KGRPNT(JXUP,JYLO)
-         IND3 = KGRPNT(JXUP,JYUP)
-         IND4 = KGRPNT(JXLO,JYUP)
-         IND5 = KGRPNT(JXLO,JY  )
-         IND6 = KGRPNT(JXUP,JY  )
-         IND7 = KGRPNT(JX  ,JYLO)
-         IND8 = KGRPNT(JX  ,JYUP)
-         IND9 = KGRPNT(JX  ,JY  )
-         IF (ONY) THEN
-            IF (DEP2(IND5).LE.DEPMIN .OR. .NOT. HS(IND5).NE.0.) EXIT force_point
-            IF (DEP2(IND6).LE.DEPMIN .OR. .NOT. HS(IND6).NE.0.) EXIT force_point
-         ELSE
-            IF (DEP2(IND1).LE.DEPMIN .OR. .NOT. HS(IND1).NE.0.) EXIT force_point
-            IF (DEP2(IND2).LE.DEPMIN .OR. .NOT. HS(IND2).NE.0.) EXIT force_point
-            IF (DEP2(IND3).LE.DEPMIN .OR. .NOT. HS(IND3).NE.0.) EXIT force_point
-            IF (DEP2(IND4).LE.DEPMIN .OR. .NOT. HS(IND4).NE.0.) EXIT force_point
-         ENDIF
-         IF (ONX) THEN
-            IF (DEP2(IND7).LE.DEPMIN .OR. .NOT. HS(IND7).NE.0.) EXIT force_point
-            IF (DEP2(IND8).LE.DEPMIN .OR. .NOT. HS(IND8).NE.0.) EXIT force_point
-         ELSE
-            IF (DEP2(IND1).LE.DEPMIN .OR. .NOT. HS(IND1).NE.0.) EXIT force_point
-            IF (DEP2(IND2).LE.DEPMIN .OR. .NOT. HS(IND2).NE.0.) EXIT force_point
-            IF (DEP2(IND3).LE.DEPMIN .OR. .NOT. HS(IND3).NE.0.) EXIT force_point
-            IF (DEP2(IND4).LE.DEPMIN .OR. .NOT. HS(IND4).NE.0.) EXIT force_point
-         ENDIF
+            IND1 = KGRPNT(JXLO,JYLO)
+            IND2 = KGRPNT(JXUP,JYLO)
+            IND3 = KGRPNT(JXUP,JYUP)
+            IND4 = KGRPNT(JXLO,JYUP)
+            IND5 = KGRPNT(JXLO,JY  )
+            IND6 = KGRPNT(JXUP,JY  )
+            IND7 = KGRPNT(JX  ,JYLO)
+            IND8 = KGRPNT(JX  ,JYUP)
+            IND9 = KGRPNT(JX  ,JY  )
+            IF (ONY) THEN
+               IF (DEP2(IND5).LE.DEPMIN .OR. .NOT. HS(IND5).NE.0.) EXIT force_point
+               IF (DEP2(IND6).LE.DEPMIN .OR. .NOT. HS(IND6).NE.0.) EXIT force_point
+            ELSE
+               IF (DEP2(IND1).LE.DEPMIN .OR. .NOT. HS(IND1).NE.0.) EXIT force_point
+               IF (DEP2(IND2).LE.DEPMIN .OR. .NOT. HS(IND2).NE.0.) EXIT force_point
+               IF (DEP2(IND3).LE.DEPMIN .OR. .NOT. HS(IND3).NE.0.) EXIT force_point
+               IF (DEP2(IND4).LE.DEPMIN .OR. .NOT. HS(IND4).NE.0.) EXIT force_point
+            ENDIF
+            IF (ONX) THEN
+               IF (DEP2(IND7).LE.DEPMIN .OR. .NOT. HS(IND7).NE.0.) EXIT force_point
+               IF (DEP2(IND8).LE.DEPMIN .OR. .NOT. HS(IND8).NE.0.) EXIT force_point
+            ELSE
+               IF (DEP2(IND1).LE.DEPMIN .OR. .NOT. HS(IND1).NE.0.) EXIT force_point
+               IF (DEP2(IND2).LE.DEPMIN .OR. .NOT. HS(IND2).NE.0.) EXIT force_point
+               IF (DEP2(IND3).LE.DEPMIN .OR. .NOT. HS(IND3).NE.0.) EXIT force_point
+               IF (DEP2(IND4).LE.DEPMIN .OR. .NOT. HS(IND4).NE.0.) EXIT force_point
+            ENDIF
 
 !       determine depth and (x,y) derivatives w.r.t. i and j
 
-         IF (ONY) THEN
-            DDI = RRDI * (DEP2(IND6)-DEP2(IND5))
-            DXI = RRDI * (XCGRID(JXUP,JY)-XCGRID(JXLO,JY))
-            DYI = RRDI * (YCGRID(JXUP,JY)-YCGRID(JXLO,JY))
-         ELSE
-            DDI = RRDI * (SYUP*(DEP2(IND3)-DEP2(IND4)) + &
-               SYLO*(DEP2(IND2)-DEP2(IND1)))
-            DXI = RRDI * (SYUP*(XCGRID(JXUP,JYUP)-XCGRID(JXLO,JYUP)) + &
-               SYLO*(XCGRID(JXUP,JYLO)-XCGRID(JXLO,JYLO)))
-            DYI = RRDI * (SYUP*(YCGRID(JXUP,JYUP)-YCGRID(JXLO,JYUP)) + &
-               SYLO*(YCGRID(JXUP,JYLO)-YCGRID(JXLO,JYLO)))
-         ENDIF
-         IF (ONX) THEN
-            DDJ = RRDJ * (DEP2(IND8)-DEP2(IND7))
-            DXJ = RRDJ * (XCGRID(JX,JYUP)-XCGRID(JX,JYLO))
-            DYJ = RRDJ * (YCGRID(JX,JYUP)-YCGRID(JX,JYLO))
-         ELSE
-            DDJ = RRDJ * (SXUP*(DEP2(IND3)-DEP2(IND2)) + &
-               SXLO*(DEP2(IND4)-DEP2(IND1)))
-            DXJ = RRDJ * (SXUP*(XCGRID(JXUP,JYUP)-XCGRID(JXUP,JYLO)) + &
-               SXLO*(XCGRID(JXLO,JYUP)-XCGRID(JXLO,JYLO)))
-            DYJ = RRDJ * (SXUP*(YCGRID(JXUP,JYUP)-YCGRID(JXUP,JYLO)) + &
-               SXLO*(YCGRID(JXLO,JYUP)-YCGRID(JXLO,JYLO)))
-         ENDIF
-         IF (KSPHER.GT.0) THEN
+            IF (ONY) THEN
+               DDI = RRDI * (DEP2(IND6)-DEP2(IND5))
+               DXI = RRDI * (XCGRID(JXUP,JY)-XCGRID(JXLO,JY))
+               DYI = RRDI * (YCGRID(JXUP,JY)-YCGRID(JXLO,JY))
+            ELSE
+               DDI = RRDI * (SYUP*(DEP2(IND3)-DEP2(IND4)) + &
+                  SYLO*(DEP2(IND2)-DEP2(IND1)))
+               DXI = RRDI * (SYUP*(XCGRID(JXUP,JYUP)-XCGRID(JXLO,JYUP)) + &
+                  SYLO*(XCGRID(JXUP,JYLO)-XCGRID(JXLO,JYLO)))
+               DYI = RRDI * (SYUP*(YCGRID(JXUP,JYUP)-YCGRID(JXLO,JYUP)) + &
+                  SYLO*(YCGRID(JXUP,JYLO)-YCGRID(JXLO,JYLO)))
+            ENDIF
+            IF (ONX) THEN
+               DDJ = RRDJ * (DEP2(IND8)-DEP2(IND7))
+               DXJ = RRDJ * (XCGRID(JX,JYUP)-XCGRID(JX,JYLO))
+               DYJ = RRDJ * (YCGRID(JX,JYUP)-YCGRID(JX,JYLO))
+            ELSE
+               DDJ = RRDJ * (SXUP*(DEP2(IND3)-DEP2(IND2)) + &
+                  SXLO*(DEP2(IND4)-DEP2(IND1)))
+               DXJ = RRDJ * (SXUP*(XCGRID(JXUP,JYUP)-XCGRID(JXUP,JYLO)) + &
+                  SXLO*(XCGRID(JXLO,JYUP)-XCGRID(JXLO,JYLO)))
+               DYJ = RRDJ * (SXUP*(YCGRID(JXUP,JYUP)-YCGRID(JXUP,JYLO)) + &
+                  SXLO*(YCGRID(JXLO,JYUP)-YCGRID(JXLO,JYLO)))
+            ENDIF
+            IF (KSPHER.GT.0) THEN
 !         spherical coordinates are used; first compute cos(latitude)     40.13
-            CSLAT = COS(DEGRAD*(YOFFS+YCGRID(JX,JY)))
+               CSLAT = COS(DEGRAD*(YOFFS+YCGRID(JX,JY)))
 !         LENDEG is the length of one degree of the sphere                40.13
-            DXI = DXI * LENDEG * CSLAT
-            DYI = DYI * LENDEG
-            DXJ = DXJ * LENDEG * CSLAT
-            DYJ = DYJ * LENDEG
-         ENDIF
+               DXI = DXI * LENDEG * CSLAT
+               DYI = DYI * LENDEG
+               DXJ = DXJ * LENDEG * CSLAT
+               DYJ = DYJ * LENDEG
+            ENDIF
 
 !       coefficients from transformation from (i,j)-gradients to (x,y)-gradients
 
-         IF (JXUP.EQ.JXLO .AND. JYUP.EQ.JYLO) THEN
+            IF (JXUP.EQ.JXLO .AND. JYUP.EQ.JYLO) THEN
 !         point surrounded by dry points                                  30.81
-            DIX  = 0.
-            DIY  = 0.
-            DJX  = 0.
-            DJY  = 0.
-         ELSE IF (JXUP.EQ.JXLO) THEN
+               DIX  = 0.
+               DIY  = 0.
+               DJX  = 0.
+               DJY  = 0.
+            ELSE IF (JXUP.EQ.JXLO) THEN
 !         no forces in i-direction                                        30.81
-            DS2  = DXJ**2 + DYJ**2
-            DIX  = 0.
-            DIY  = 0.
-            DJX  = DXJ/DS2
-            DJY  = DYJ/DS2
-         ELSE IF (JYUP.EQ.JYLO) THEN
+               DS2  = DXJ**2 + DYJ**2
+               DIX  = 0.
+               DIY  = 0.
+               DJX  = DXJ/DS2
+               DJY  = DYJ/DS2
+            ELSE IF (JYUP.EQ.JYLO) THEN
 !         no forces in j-direction                                        30.81
-            DS2  = DXI**2 + DYI**2
-            DIX  = DXI/DS2
-            DIY  = DYI/DS2
-            DJX  = 0.
-            DJY  = 0.
-         ELSE
+               DS2  = DXI**2 + DYI**2
+               DIX  = DXI/DS2
+               DIY  = DYI/DS2
+               DJX  = 0.
+               DJY  = 0.
+            ELSE
 !         coefficients for transformation from                            30.81
 !         (i,j)-gradients to (x,y)-gradients                              30.81
-            DDET = DXI*DYJ - DXJ*DYI
-            DIX  =  DYJ / DDET
-            DIY  = -DXJ / DDET
-            DJX  = -DYI / DDET
-            DJY  =  DXI / DDET
-         ENDIF
+               DDET = DXI*DYJ - DXJ*DYI
+               DIX  =  DYJ / DDET
+               DIY  = -DXJ / DDET
+               DJX  = -DYI / DDET
+               DJY  =  DXI / DDET
+            ENDIF
 !       spatial depth gradients:
-         DDX  = DDI*DIX + DDJ*DJX
-         DDY  = DDI*DIY + DDJ*DJY
+            DDX  = DDI*DIX + DDJ*DJX
+            DDY  = DDI*DIY + DDJ*DJY
 
-         IF (ITEST.GE.80 .OR. IOUTES .GE. 20) WRITE (PRTEST, "(' SWOEXF ', 5I6, 2X, 4F7.4, 2X, 4E12.4)") IP, &
-            JXLO, JXUP, JYLO, JYUP ,SXLO, SXUP, SYLO, SYUP, &
-            DIX, DIY, DJX, DJY
+            IF (ITEST.GE.80 .OR. IOUTES .GE. 20) WRITE (PRTEST, "(' SWOEXF ', 5I6, 2X, 4F7.4, 2X, 4E12.4)") IP, &
+               JXLO, JXUP, JYLO, JYUP ,SXLO, SXUP, SYLO, SYUP, &
+               DIX, DIY, DJX, DJY
 
 !       compute NE and NED
 
-         DEPLOC = VOQ(IP,VOQR(4))
-         CACHE_HIT = .FALSE.
-         IF (USE_PROPCACHE .AND. ONX .AND. ONY .AND. IND9.GT.1) THEN
-            IF (DEPLOC.EQ.prop_dep(IND9)) THEN
-               CACHE_HIT = .TRUE.
-               ROOT_DG = SQRT(DEPLOC / GRAV)
-               DO IS = 1, MSC
-                  SND = SPCSIG(IS) * ROOT_DG
-                  IF (SND .GE. 2.5) THEN
-                     NE(IS)  = 0.5
-                     NED(IS) = 0.
-                  ELSE IF (SND .LT. 1.E-6) THEN
-                     NE(IS)  = 1.0
-                     NED(IS) = 0.
-                  ELSE
-                     WK_IS   = prop_kwave(IS, IND9)
-                     NE_IS   = prop_cgo(IS, IND9) * WK_IS / SPCSIG(IS)
-                     NE(IS)  = NE_IS
-                     FAC1    = 2. * NE_IS - 1.
-                     KND     = WK_IS * DEPLOC
-                     FAC2    = (SND * SND) / KND
-                     FAC3    = 2. * FAC2 / (1. + FAC2 * FAC2)
-                     FAC2    = -WK_IS * FAC1 / (2. * DEPLOC * NE_IS)
-                     NED(IS) = FAC1 * (0.5 / DEPLOC - WK_IS / FAC3 + &
-                        FAC2 * (0.5 / WK_IS - DEPLOC / FAC3))
-                  END IF
-               END DO
+            DEPLOC = VOQ(IP,VOQR(4))
+            CACHE_HIT = .FALSE.
+            IF (USE_PROPCACHE .AND. ONX .AND. ONY .AND. IND9.GT.1) THEN
+               IF (DEPLOC.EQ.prop_dep(IND9)) THEN
+                  CACHE_HIT = .TRUE.
+                  ROOT_DG = SQRT(DEPLOC / GRAV)
+                  DO IS = 1, MSC
+                     SND = SPCSIG(IS) * ROOT_DG
+                     IF (SND .GE. 2.5) THEN
+                        NE(IS)  = 0.5
+                        NED(IS) = 0.
+                     ELSE IF (SND .LT. 1.E-6) THEN
+                        NE(IS)  = 1.0
+                        NED(IS) = 0.
+                     ELSE
+                        WK_IS   = prop_kwave(IS, IND9)
+                        NE_IS   = prop_cgo(IS, IND9) * WK_IS / SPCSIG(IS)
+                        NE(IS)  = NE_IS
+                        FAC1    = 2. * NE_IS - 1.
+                        KND     = WK_IS * DEPLOC
+                        FAC2    = (SND * SND) / KND
+                        FAC3    = 2. * FAC2 / (1. + FAC2 * FAC2)
+                        FAC2    = -WK_IS * FAC1 / (2. * DEPLOC * NE_IS)
+                        NED(IS) = FAC1 * (0.5 / DEPLOC - WK_IS / FAC3 + &
+                           FAC2 * (0.5 / WK_IS - DEPLOC / FAC3))
+                     END IF
+                  END DO
+               ENDIF
             ENDIF
-         ENDIF
-         IF (.NOT.CACHE_HIT) CALL KSCIP1 (MSC, SPCSIG, DEPLOC, WK, CG, NE, NED)
-         IF (ITEST.GE.100 .OR. IOUTES .GE. 20) THEN
-            WRITE (PRTEST, "(' depth & gradient ', 4(1X,F9.4))")  DEPLOC, DDX, DDY
-            do IS = 1, MIN(MSC,20)
-               WRITE (PRTEST, "(' i, SPCSIG, N, Nd ', I2, 3(1X, E12.4))") IS, SPCSIG(IS), NE(IS), &
-                  NED(IS)
-            end do
-         ENDIF
+            IF (.NOT.CACHE_HIT) CALL KSCIP1 (MSC, SPCSIG, DEPLOC, WK, CG, NE, NED)
+            IF (ITEST.GE.100 .OR. IOUTES .GE. 20) THEN
+               WRITE (PRTEST, "(' depth & gradient ', 4(1X,F9.4))")  DEPLOC, DDX, DDY
+               do IS = 1, MIN(MSC,20)
+                  WRITE (PRTEST, "(' i, SPCSIG, N, Nd ', I2, 3(1X, E12.4))") IS, SPCSIG(IS), NE(IS), &
+                     NED(IS)
+               end do
+            ENDIF
 
-         IF (ONX .AND. ONY) THEN
-            S_NAX  = 0.
-            S_NAY  = 0.
-            S_ACWX = 0.
-            S_ACWY = 0.
-            DO IS = 1, MSC
-               SIG2   = SPCSIG(IS) * SPCSIG(IS)
-               W_I_X  = SIG2 * RRDI * DIX
-               W_J_X  = SIG2 * RRDJ * DJX
-               W_I_Y  = SIG2 * RRDI * DIY
-               W_J_Y  = SIG2 * RRDJ * DJY
-               W_AC_X = NE(IS)
-               W_AC_Y = NE(IS)
-               W_DX   = SIG2 * NED(IS) * DDX
-               W_DY   = SIG2 * NED(IS) * DDY
-               !$OMP SIMD
-               DO ID = 1, MDC
-                  ACWI       = AC2(ID,IS,IND6) - AC2(ID,IS,IND5)
-                  ACWJ       = AC2(ID,IS,IND8) - AC2(ID,IS,IND7)
-                  ACWX       = ACWI*W_I_X + ACWJ*W_J_X
-                  ACWY       = ACWI*W_I_Y + ACWJ*W_J_Y
-                  ACWAV      = AC2(ID,IS,IND9)
-                  S_ACWX(ID) = S_ACWX(ID) + ACWX
-                  S_ACWY(ID) = S_ACWY(ID) + ACWY
-                  S_NAX(ID)  = S_NAX(ID)  + W_AC_X*ACWX + W_DX*ACWAV
-                  S_NAY(ID)  = S_NAY(ID)  + W_AC_Y*ACWY + W_DY*ACWAV
+            IF (ONX .AND. ONY) THEN
+               S_NAX  = 0.
+               S_NAY  = 0.
+               S_ACWX = 0.
+               S_ACWY = 0.
+               DO IS = 1, MSC
+                  SIG2   = SPCSIG(IS) * SPCSIG(IS)
+                  W_I_X  = SIG2 * RRDI * DIX
+                  W_J_X  = SIG2 * RRDJ * DJX
+                  W_I_Y  = SIG2 * RRDI * DIY
+                  W_J_Y  = SIG2 * RRDJ * DJY
+                  W_AC_X = NE(IS)
+                  W_AC_Y = NE(IS)
+                  W_DX   = SIG2 * NED(IS) * DDX
+                  W_DY   = SIG2 * NED(IS) * DDY
+                  !$OMP SIMD
+                  DO ID = 1, MDC
+                     ACWI       = AC2(ID,IS,IND6) - AC2(ID,IS,IND5)
+                     ACWJ       = AC2(ID,IS,IND8) - AC2(ID,IS,IND7)
+                     ACWX       = ACWI*W_I_X + ACWJ*W_J_X
+                     ACWY       = ACWI*W_I_Y + ACWJ*W_J_Y
+                     ACWAV      = AC2(ID,IS,IND9)
+                     S_ACWX(ID) = S_ACWX(ID) + ACWX
+                     S_ACWY(ID) = S_ACWY(ID) + ACWY
+                     S_NAX(ID)  = S_NAX(ID)  + W_AC_X*ACWX + W_DX*ACWAV
+                     S_NAY(ID)  = S_NAY(ID)  + W_AC_Y*ACWY + W_DY*ACWAV
+                  END DO
                END DO
-            END DO
-            !$OMP SIMD REDUCTION(+:FX, FY)
-            DO ID = 1, MDC
-               FX = FX - ((SPCDIR(ID,4) + 1.) * S_NAX(ID) - 0.5 * S_ACWX(ID) + &
-                  SPCDIR(ID,5) * S_NAY(ID))
-               FY = FY - ((SPCDIR(ID,6) + 1.) * S_NAY(ID) - 0.5 * S_ACWY(ID) + &
-                  SPCDIR(ID,5) * S_NAX(ID))
-            END DO
-         ELSE
-            do ID  = 1, MDC
-               do IS = 1, MSC
-                  SIG = SPCSIG(IS)
+               !$OMP SIMD REDUCTION(+:FX, FY)
+               DO ID = 1, MDC
+                  FX = FX - ((SPCDIR(ID,4) + 1.) * S_NAX(ID) - 0.5 * S_ACWX(ID) + &
+                     SPCDIR(ID,5) * S_NAY(ID))
+                  FY = FY - ((SPCDIR(ID,6) + 1.) * S_NAY(ID) - 0.5 * S_ACWY(ID) + &
+                     SPCDIR(ID,5) * S_NAX(ID))
+               END DO
+            ELSE
+               do ID  = 1, MDC
+                  do IS = 1, MSC
+                     SIG = SPCSIG(IS)
 
 !           ACWAV is local action density
 
-                  IF (ONX) THEN
-                     ACWAV = SYLO * AC2(ID,IS,IND7) + &
-                        SYUP * AC2(ID,IS,IND8)
-                  ELSE IF (ONY) THEN
-                     ACWAV = SXLO * AC2(ID,IS,IND5) + &
-                        SXUP * AC2(ID,IS,IND6)
-                  ELSE
-                     ACWAV = SXLO * (SYLO * AC2(ID,IS,IND1) + &
-                        SYUP * AC2(ID,IS,IND4)) + &
-                        SXUP * (SYLO * AC2(ID,IS,IND2) + &
-                        SYUP * AC2(ID,IS,IND3))
-                  ENDIF
+                     IF (ONX) THEN
+                        ACWAV = SYLO * AC2(ID,IS,IND7) + &
+                           SYUP * AC2(ID,IS,IND8)
+                     ELSE IF (ONY) THEN
+                        ACWAV = SXLO * AC2(ID,IS,IND5) + &
+                           SXUP * AC2(ID,IS,IND6)
+                     ELSE
+                        ACWAV = SXLO * (SYLO * AC2(ID,IS,IND1) + &
+                           SYUP * AC2(ID,IS,IND4)) + &
+                           SXUP * (SYLO * AC2(ID,IS,IND2) + &
+                           SYUP * AC2(ID,IS,IND3))
+                     ENDIF
 
 !           ACWX is X-gradient of local action density, ACWY is Y-gradient
 
-                  IF (ONY) THEN
-                     ACWI = RRDI * (AC2(ID,IS,IND6) - &
-                        AC2(ID,IS,IND5))
-                  ELSE
-                     ACWI = RRDI * (SYLO * (AC2(ID,IS,IND2) - &
-                        AC2(ID,IS,IND1)) + &
-                        SYUP * (AC2(ID,IS,IND3) - &
-                        AC2(ID,IS,IND4)))
-                  ENDIF
-                  IF (ONX) THEN
-                     ACWJ = RRDJ * (AC2(ID,IS,IND8) - &
-                        AC2(ID,IS,IND7))
-                  ELSE
-                     ACWJ = RRDJ * (SXLO * (AC2(ID,IS,IND4) - &
-                        AC2(ID,IS,IND1)) + &
-                        SXUP * (AC2(ID,IS,IND3) - &
-                        AC2(ID,IS,IND2)))
-                  ENDIF
+                     IF (ONY) THEN
+                        ACWI = RRDI * (AC2(ID,IS,IND6) - &
+                           AC2(ID,IS,IND5))
+                     ELSE
+                        ACWI = RRDI * (SYLO * (AC2(ID,IS,IND2) - &
+                           AC2(ID,IS,IND1)) + &
+                           SYUP * (AC2(ID,IS,IND3) - &
+                           AC2(ID,IS,IND4)))
+                     ENDIF
+                     IF (ONX) THEN
+                        ACWJ = RRDJ * (AC2(ID,IS,IND8) - &
+                           AC2(ID,IS,IND7))
+                     ELSE
+                        ACWJ = RRDJ * (SXLO * (AC2(ID,IS,IND4) - &
+                           AC2(ID,IS,IND1)) + &
+                           SXUP * (AC2(ID,IS,IND3) - &
+                           AC2(ID,IS,IND2)))
+                     ENDIF
 
 !           spatial action density gradients:                             30.55
-                  ACWX = ACWI*DIX + ACWJ*DJX
-                  ACWY = ACWI*DIY + ACWJ*DJY
+                     ACWX = ACWI*DIX + ACWJ*DJX
+                     ACWY = ACWI*DIY + ACWJ*DJY
 
 !           NAX is the derivative of N * Ac.dens.  w.r.t. X
 !           So NAX = @(N*Ac)/@X =Ac*@N/@X +N*@Ac/@X
@@ -5627,38 +5648,39 @@ SUBROUTINE SWOEXF (MIP      ,XC       ,YC       ,VOQR     , &
 !
 !           Anologously for NAY.
 
-                  NAX = NE(IS) * ACWX + NED(IS) * DDX * ACWAV
-                  NAY = NE(IS) * ACWY + NED(IS) * DDY * ACWAV
-                  FXADD = - ( (SPCDIR(ID,4) + 1.) * NAX - 0.5 * ACWX + &
-                     SPCDIR(ID,5) * NAY ) * SIG
-                  FYADD = - ( (SPCDIR(ID,6) + 1.) * NAY - 0.5 * ACWY + &
-                     SPCDIR(ID,5) * NAX ) * SIG
+                     NAX = NE(IS) * ACWX + NED(IS) * DDX * ACWAV
+                     NAY = NE(IS) * ACWY + NED(IS) * DDY * ACWAV
+                     FXADD = - ( (SPCDIR(ID,4) + 1.) * NAX - 0.5 * ACWX + &
+                        SPCDIR(ID,5) * NAY ) * SIG
+                     FYADD = - ( (SPCDIR(ID,6) + 1.) * NAY - 0.5 * ACWY + &
+                        SPCDIR(ID,5) * NAX ) * SIG
 
 !           integration
 
-                  FX = FX + SIG * FXADD
-                  FY = FY + SIG * FYADD
+                     FX = FX + SIG * FXADD
+                     FY = FY + SIG * FYADD
+                  end do
                end do
-            end do
-         END IF
+            END IF
 
-         FX = RHO * GRAV * FX * DDIR * FRINTF
-         FY = RHO * GRAV * FY * DDIR * FRINTF
-         VOQ(IP,VOQR(IVTYPE))   = (COSCQ*FX - SINCQ*FY)
-         VOQ(IP,VOQR(IVTYPE)+1) = (SINCQ*FX + COSCQ*FY)
-         VALID_FORCE = .TRUE.
-      END BLOCK force_point
+            FX = RHO * GRAV * FX * DDIR * FRINTF
+            FY = RHO * GRAV * FY * DDIR * FRINTF
+            VOQ(IP,VOQR(IVTYPE))   = (COSCQ*FX - SINCQ*FY)
+            VOQ(IP,VOQR(IVTYPE)+1) = (SINCQ*FX + COSCQ*FY)
+            VALID_FORCE = .TRUE.
+            EXIT force_point
+         END DO force_point
 
 !       points on land: assign exception value
 
-      IF (.NOT. VALID_FORCE) THEN
-         VOQ(IP,VOQR(IVTYPE))   = OVEXCV(IVTYPE)
-         VOQ(IP,VOQR(IVTYPE)+1) = OVEXCV(IVTYPE)
-      END IF
+         IF (.NOT. VALID_FORCE) THEN
+            VOQ(IP,VOQR(IVTYPE))   = OVEXCV(IVTYPE)
+            VOQ(IP,VOQR(IVTYPE)+1) = OVEXCV(IVTYPE)
+         END IF
 
-   end do
-   !$OMP END DO
-   DEALLOCATE(S_NAX, S_NAY, S_ACWX, S_ACWY)
+      end do
+      !$OMP END DO
+   END BLOCK omp_force_ws
    !$OMP END PARALLEL
 
    RETURN

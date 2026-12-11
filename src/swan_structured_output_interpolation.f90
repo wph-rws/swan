@@ -172,18 +172,16 @@ SUBROUTINE SWIPOL (FINP, EXCVAL, XC, YC, MIP, CROSS, FOUTP, &
       !$OMP JX, JY, WW, INDX, JC, SUMWW) &
       !$OMP SCHEDULE(STATIC) IF(MIP.GE.256 .AND. ITEST.LT.150)
    do IP=1,MIP
-      point_interpolation: BLOCK
-         IF (XC(IP) .LE. -0.5 .OR. YC(IP) .LE. -0.5) THEN
-            FOUTP(IP) = EXCVAL
-            JX1   = 0
-            JY1   = 0
-            JX2   = 0
-            JY2   = 0
-            SX1   = 0.
-            SX2   = 0.
-            INDX(1:4) = 0
-            EXIT point_interpolation
-         ENDIF
+      IF (XC(IP) .LE. -0.5 .OR. YC(IP) .LE. -0.5) THEN
+         FOUTP(IP) = EXCVAL
+         JX1   = 0
+         JY1   = 0
+         JX2   = 0
+         JY2   = 0
+         SX1   = 0.
+         SX2   = 0.
+         INDX(1:4) = 0
+      ELSE
          OUTSID = .FALSE.
          FOUTP(IP) = 0.
          JX1 = INT(XC(IP)+3.001) - 2
@@ -254,7 +252,7 @@ SUBROUTINE SWIPOL (FINP, EXCVAL, XC, YC, MIP, CROSS, FOUTP, &
                ENDIF
             ENDIF
          ENDIF
-      END BLOCK point_interpolation
+      END IF
       IF (ITEST.GE.150) WRITE (PRTEST, "(2(F7.1,1X),4I5, 4(1X,F5.2), 3X,4(2X,I5), 3X, 4(1X,E9.3))") &
          XC(IP) , YC(IP) ,JX1, JY1, JX2,JY2, (WW(JC),JC=1,4), &
          (INDX(JC), JC=1,4), (FINP(INDX(JC)), JC=1,4)

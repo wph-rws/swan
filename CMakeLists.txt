@@ -133,6 +133,7 @@ elseif( CMAKE_Fortran_COMPILER_ID STREQUAL "IntelLLVM" )
     target_compile_options( swan_build_options INTERFACE
       /warn:all /assume:byterecl /traceback /stand:f2018 /nologo /fp:precise
     )
+    target_link_options( swan_build_options INTERFACE "LINKER:/STACK:33554432" )
   endif()
   message( STATUS "IntelLLVM (ifx) recognised: second implementation, qualification required (language probes + serial, then OpenMP/MPI/netCDF); see doc/support-matrix.md" )
 elseif( CMAKE_Fortran_COMPILER_ID STREQUAL "Intel" )
@@ -265,6 +266,27 @@ endif()
 # src/swan_prefetch.c holds the one routine in C: a software prefetch for
 # the sweep (see that file). It is built when a C compiler is found; without
 # one the build takes src/swan_prefetch_none.f90, which does nothing.
+# When gfortran is selected explicitly for a native build (for example
+# gfortran-16 on a host whose default cc is an older GCC), prefer the matching
+# gcc-<major> in the same directory so the binary does not mix compiler
+# versions across Fortran and C objects. Skip during cross-compilation or when
+# the Fortran compiler carries a target triplet prefix.
+if( NOT CMAKE_C_COMPILER AND NOT DEFINED ENV{CC} AND
+    NOT CMAKE_CROSSCOMPILING AND CMAKE_Fortran_COMPILER_ID STREQUAL "GNU" )
+  get_filename_component( _swan_fc_dir "${CMAKE_Fortran_COMPILER}" DIRECTORY )
+  get_filename_component( _swan_fc_name "${CMAKE_Fortran_COMPILER}" NAME )
+  if( _swan_fc_name MATCHES "^(gfortran|mpifort)" )
+    string( REGEX MATCH "^[0-9]+" _swan_gnu_major "${CMAKE_Fortran_COMPILER_VERSION}" )
+    find_program( _swan_matching_gcc
+      NAMES "gcc-${_swan_gnu_major}"
+      HINTS "${_swan_fc_dir}"
+      NO_DEFAULT_PATH
+    )
+    if( _swan_matching_gcc )
+      set( CMAKE_C_COMPILER "${_swan_matching_gcc}" CACHE FILEPATH "C compiler matching gfortran" FORCE )
+    endif()
+  endif()
+endif()
 include( CheckLanguage )
 check_language( C )
 if( CMAKE_C_COMPILER )
@@ -696,6 +718,14 @@ if( BUILD_TESTING )
     COMMAND ${CMAKE_COMMAND} -E env ${SWAN_PYTEST_ENVIRONMENT}
             ${Python3_EXECUTABLE} -m pytest
             ${CMAKE_SOURCE_DIR}/tests/test_st6_land_boundary.py -q
+  )
+
+  # Partitioned wave output (PTHSIGN, PTRTP, PTWFRAC) must keep XPT lower bound 0.
+  add_test(
+    NAME partition_output
+    COMMAND ${CMAKE_COMMAND} -E env ${SWAN_PYTEST_ENVIRONMENT}
+            ${Python3_EXECUTABLE} -m pytest
+            ${CMAKE_SOURCE_DIR}/tests/test_partition_output.py -q
   )
 
   # BF-72: a dry point gave the DCTA triads a NaN that wave set-up can wake.

@@ -746,24 +746,6 @@
    "category": "maybe-uninitialized",
    "file": "swanout1.f90",
    "routine": "swoexa",
-   "message": "‘floc.dim[1].stride’ may be used uninitialized",
-   "count": 1,
-   "verdict": "harmless",
-   "reason": "FLOC/FLUX are allocated under OQPROC(15).OR.OQPROC(19) and used under the same condition, EBLOC under OQPROC(81); artefact of array descriptors."
-  },
-  {
-   "category": "maybe-uninitialized",
-   "file": "swanout1.f90",
-   "routine": "swoexa",
-   "message": "‘floc.offset’ may be used uninitialized",
-   "count": 1,
-   "verdict": "harmless",
-   "reason": "FLOC/FLUX are allocated under OQPROC(15).OR.OQPROC(19) and used under the same condition, EBLOC under OQPROC(81); artefact of array descriptors."
-  },
-  {
-   "category": "maybe-uninitialized",
-   "file": "swanout1.f90",
-   "routine": "swoexa",
    "message": "‘flux.dim[0].ubound’ may be used uninitialized",
    "count": 1,
    "verdict": "harmless",

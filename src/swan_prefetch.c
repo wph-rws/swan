@@ -17,6 +17,9 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
+#if defined(_MSC_VER)
+#include <xmmintrin.h>
+#endif
 
 void swan_prefetch_range(const void *addr, size_t nbytes)
 {
@@ -25,6 +28,12 @@ void swan_prefetch_range(const void *addr, size_t nbytes)
     const char *end = (const char *)addr + nbytes;
     for (; p < end; p += 64) {
         __builtin_prefetch(p, 0, 2);
+    }
+#elif defined(_MSC_VER)
+    const char *p = (const char *)((uintptr_t)addr & ~(uintptr_t)63);
+    const char *end = (const char *)addr + nbytes;
+    for (; p < end; p += 64) {
+        _mm_prefetch(p, _MM_HINT_T1);
     }
 #else
     (void)addr;
